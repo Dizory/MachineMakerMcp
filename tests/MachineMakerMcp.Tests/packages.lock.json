@@ -418,7 +418,7 @@
       "machinemakermcp": {
         "type": "Project",
         "dependencies": {
-          "Microsoft.Extensions.Hosting": "[10.*, )",
+          "Microsoft.Extensions.Hosting": "[10.0.16, )",
           "ModelContextProtocol": "[2.4.1, )"
         }
       }

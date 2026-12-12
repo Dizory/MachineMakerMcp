@@ -1,0 +1,104 @@
+using System.Buffers.Binary;
+using System.ComponentModel;
+using System.Reflection;
+using System.Text.Json;
+using ModelContextProtocol.Server;
+
+namespace MachineMakerMcp;
+
+[McpServerToolType]
+public static class MachineTools
+{
+    public static string Version => typeof(MachineTools).Assembly.GetName().Version!.ToString(3);
+    static readonly string Root = Environment.GetEnvironmentVariable("MM19_HOME") ??
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "Sprut Technology", "SprutCAM", "Version 19", "MachineMaker");
+    static readonly string Managed = Path.Combine(Root, "MachineMaker_Data", "Managed");
+    static readonly string[] Libraries = ["MachineCore.Math.dll", "Newtonsoft.Json.dll", "MachineCore.dll"];
+    static readonly SemaphoreSlim Gate = new(1, 1);
+    static readonly Lazy<MethodInfo> Reader = new(() =>
+    {
+        foreach (var lib in Libraries)
+            Assembly.LoadFrom(Path.Combine(Managed, lib));
+        var type = Assembly.LoadFrom(Path.Combine(Managed, "MachineCore.dll"))
+            .GetType("Assets.Scripts.Model.OSD.OSDReader", throwOnError: true)!;
+        return type.GetMethod("Read", [typeof(byte[]), typeof(CancellationToken)]) ??
+            throw new MissingMethodException("MachineCore OSDReader.Read");
+    });
+
+    [McpServerTool(Name = "machine_status", ReadOnly = true),
+     Description("Проверить версию MCP и наличие библиотек MachineMaker 19 без запуска графического интерфейса.")]
+    public static string Status() => JsonSerializer.Serialize(new
+    {
+        version = Version, installation = Root,
+        readerAvailable = Libraries.All(name => File.Exists(Path.Combine(Managed, name))),
+        osdMaker = File.Exists(Path.Combine(Root, "OSDMaker", "bin", "OSDMaker.dll")),
+        chMaker = File.Exists(Path.Combine(Root, "CHMaker", "CHMaker.dll"))
+    });
+
+    [McpServerTool(Name = "inspect_osd", ReadOnly = true),
+     Description("Прочитать локальную геометрию OSD v2 через MachineCore 19. Возвращает статистику сетки и матрицу по строкам.")]
+    public static async Task<string> Inspect(
+        [Description("Полный локальный путь к существующему файлу .osd")] string path,
+        CancellationToken cancellationToken)
+    {
+        if (!Path.IsPathFullyQualified(path) || !Path.GetExtension(path).Equals(".osd", StringComparison.OrdinalIgnoreCase)
+            || Path.GetFullPath(path).StartsWith(@"\\", StringComparison.Ordinal))
+            throw new ArgumentException("Нужен абсолютный локальный путь к .osd");
+        await Gate.WaitAsync(cancellationToken);
+        try
+        {
+            await using var file = File.OpenRead(path);
+            if (file.Length is < 105 or > 32 * 1024 * 1024)
+                throw new InvalidDataException("Допустимый размер OSD от 105 байт до 32 МиБ.");
+            var bytes = new byte[(int)file.Length];
+            await file.ReadExactlyAsync(bytes, cancellationToken);
+            CheckStream(bytes);
+            var task = (Task)Reader.Value.Invoke(null, [bytes, cancellationToken])!;
+            await task.ConfigureAwait(false);
+            dynamic mesh = task.GetType().GetProperty("Result")!.GetValue(task)!;
+            var matrix = new double[16];
+            for (int i = 0; i < 16; i++) matrix[i] = mesh.Matrix[i / 4, i % 4];
+            return JsonSerializer.Serialize(new
+            {
+                version = (int)mesh.OGLVersion, vertices = (int)mesh.Vertices.Count,
+                normals = (int)mesh.Normals.Count, groups = (int)mesh.GroupedIndicesByColor.Count,
+                lines = (int)mesh.Lines.Count, snaps = (int)mesh.SnapObjects.Count,
+                matrixRowMajor = matrix
+            });
+        }
+        finally { Gate.Release(); }
+    }
+
+    // Validate record boundaries before handing the stream to the native-format reader.
+    static void CheckStream(ReadOnlySpan<byte> data)
+    {
+        if (data[..100].IndexOf("OpenGL stream file (version 2.00)"u8) < 0)
+            throw new InvalidDataException("Поддерживается OSD версии 2.");
+        ReadOnlySpan<int> sizes = [4, 0, 12, 12, 12, 1, 64, 128, 48, 72, 104];
+        int mode = 0, vertices = 0, primitives = 0;
+        for (int i = 105; i < data.Length;)
+        {
+            int op = data[i++];
+            if (op >= sizes.Length || data.Length - i < sizes[op])
+                throw new InvalidDataException($"Некорректная запись OSD по смещению {i-1}.");
+            if (op == 0)
+            {
+                int next = BinaryPrimitives.ReadInt32LittleEndian(data[i..]);
+                if (mode != 0 || next is < 1 or > 6 || ++primitives > 250_000)
+                    throw new InvalidDataException("Недопустимый примитив OSD.");
+                mode = next;
+                vertices = 0;
+            }
+            if (op == 3 && mode != 0) vertices++;
+            if (op == 1)
+            {
+                if (mode == 0 || (mode >= 4 && vertices < 3) || (mode == 4 && vertices % 3 != 0))
+                    throw new InvalidDataException("Недопустимое окончание примитива.");
+                mode = 0;
+            }
+            i += sizes[op];
+        }
+        if (mode != 0 || primitives == 0) throw new InvalidDataException("Нет завершённой сетки OSD.");
+    }
+}
