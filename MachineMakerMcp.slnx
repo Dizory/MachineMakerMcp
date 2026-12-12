@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MachineMakerMcp/MachineMakerMcp.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MachineMakerMcp.Tests/MachineMakerMcp.Tests.csproj" />
+  </Folder>
+</Solution>

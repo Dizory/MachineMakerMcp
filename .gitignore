@@ -1,0 +1,16 @@
+bin/
+obj/
+TestResults/
+*.user
+.vs/
+.env
+.local/
+artifacts/
+*.osd
+*.ch
+*.dll
+*.exe
+*.zip
+*.pfx
+*.key
+*.pem
