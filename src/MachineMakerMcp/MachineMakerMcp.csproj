@@ -17,6 +17,7 @@
     <EmbeddedResource Include="knowledge/osd.no_primitives.json" LogicalName="knowledge.osd.no_primitives.json" />
     <EmbeddedResource Include="knowledge/step.assembly.json" LogicalName="knowledge.step.assembly.json" />
     <EmbeddedResource Include="knowledge/swiss.manual_b.json" LogicalName="knowledge.swiss.manual_b.json" />
+    <EmbeddedResource Include="knowledge/swiss.tool_connectors.json" LogicalName="knowledge.swiss.tool_connectors.json" />
     <None Update="knowledge/NOTICE.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 

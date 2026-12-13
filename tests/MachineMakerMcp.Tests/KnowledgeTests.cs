@@ -7,29 +7,32 @@ namespace MachineMakerMcp.Tests;
 
 public class KnowledgeTests
 {
-    const string Commit = "7ea663225446b800da4ea3680a231fada5dcf8ed";
+    const string Commit = "a80263d5a3e8ec73bbe55bb732a399df7ea387b1";
+    const string SixTopicCommit = "7ea663225446b800da4ea3680a231fada5dcf8ed";
     const string OriginalCommit = "81535d455b20fa839ee65c6b85d9294a1b62b366";
     const string Id = "osd.no_primitives";
-    static readonly Dictionary<string, string> Approved = new(StringComparer.Ordinal)
+    static readonly Dictionary<string, (string Hash, string Source)> Approved = new(StringComparer.Ordinal)
     {
-        ["assembly.exchange"] = "6955c327f45886ca614160fb8fff80d7f25d8ba2cbfaf7a9dc24632d12c01856",
-        ["cldata.axis_matching"] = "b3b7dad94339144a923da216b00a7cbc1bcff72a03a9302d3643f14e1ae4eff2",
-        ["geometry.collision_hulls"] = "5cfea64afaa4633637a53dc697e8b2f2b2adc5e1bc1d24ac5d22f0fd8bb1e299",
-        ["osd.no_primitives"] = "49bfba0a1b590cc2e35d73b911290728c6fe97574c015d62871f0bd083ca3894",
-        ["step.assembly"] = "318b53c121d3e3ffebe8dcd7bdf63dd8692908c5cad200873028ac6f92392901",
-        ["swiss.manual_b"] = "b9fea671c7fe564a4f8c51f35f835f915b5ff58b8d966310dc1f498fa244ddd8",
+        ["assembly.exchange"] = ("6955c327f45886ca614160fb8fff80d7f25d8ba2cbfaf7a9dc24632d12c01856", SixTopicCommit),
+        ["cldata.axis_matching"] = ("b3b7dad94339144a923da216b00a7cbc1bcff72a03a9302d3643f14e1ae4eff2", SixTopicCommit),
+        ["geometry.collision_hulls"] = ("5cfea64afaa4633637a53dc697e8b2f2b2adc5e1bc1d24ac5d22f0fd8bb1e299", SixTopicCommit),
+        ["osd.no_primitives"] = ("49bfba0a1b590cc2e35d73b911290728c6fe97574c015d62871f0bd083ca3894", OriginalCommit),
+        ["step.assembly"] = ("318b53c121d3e3ffebe8dcd7bdf63dd8692908c5cad200873028ac6f92392901", SixTopicCommit),
+        ["swiss.manual_b"] = ("b9fea671c7fe564a4f8c51f35f835f915b5ff58b8d966310dc1f498fa244ddd8", SixTopicCommit),
+        ["swiss.tool_connectors"] = ("94e803acfcf833c9c2cf4e59a6d7a41aee6320ecaa342876d9fa84ab6b584d76", Commit),
     };
 
     [Fact]
     public void EmbeddedFilesMatchApprovedBytesAndHaveAttribution()
     {
         var notice = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "knowledge", "NOTICE.md"));
-        foreach (var (id, hash) in Approved)
+        Assert.Contains(Commit, notice);
+        foreach (var (id, approval) in Approved)
         {
             using var stream = typeof(KnowledgeTools).Assembly.GetManifestResourceStream($"knowledge.{id}.json");
             Assert.NotNull(stream);
-            Assert.Equal(hash, Convert.ToHexStringLower(SHA256.HashData(stream)));
-            var source = id == Id ? OriginalCommit : Commit;
+            Assert.Equal(approval.Hash, Convert.ToHexStringLower(SHA256.HashData(stream)));
+            var source = approval.Source;
             Assert.Contains($"[`{id}`](https://github.com/anzory/MachineMaker19-Research/blob/{source}/knowledge/topics/{id}.json) | anzory | 1 |", notice);
         }
     }
@@ -73,12 +76,13 @@ public class KnowledgeTests
         Assert.Equal("assembly.exchange", Assert.Single(Find("MISSING_AT_EXPORT")));
         Assert.Empty(Find("missing_at_export"));
         Assert.Empty(Find("converter"));
-        foreach (var id in new[] { "geometry.collision_hulls", "swiss.manual_b", "cldata.axis_matching" })
+        foreach (var id in new[] { "geometry.collision_hulls", "swiss.manual_b", "cldata.axis_matching", "swiss.tool_connectors" })
             Assert.Empty(summaries[id].GetProperty("codes").EnumerateArray());
-        foreach (var unknown in new[] { "OSD.NO_PRIMITIVES", "../knowledge/NOTICE.md" })
+        foreach (var unknown in new[] { "OSD.NO_PRIMITIVES", "../knowledge/NOTICE.md", "swiss.unknown" })
             Assert.Contains(unknown, await Call("mm_knowledge", unknown, true));
 
-        foreach (var (id, summary) in summaries)
+        // Request the new topic immediately after three errors in the same session.
+        foreach (var (id, summary) in summaries.OrderByDescending(pair => pair.Key == "swiss.tool_connectors"))
         {
             Assert.Equal(4, summary.EnumerateObject().Count());
             Assert.Equal(1, summary.GetProperty("revision").GetInt32());
