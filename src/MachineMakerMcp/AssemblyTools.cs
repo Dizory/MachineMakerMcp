@@ -1,0 +1,131 @@
+using System.ComponentModel;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using ModelContextProtocol;
+using ModelContextProtocol.Server;
+
+namespace MachineMakerMcp;
+
+[McpServerToolType]
+public static class AssemblyTools
+{
+    private sealed record Manifest(string Schema, string Units, Node[] Nodes, Asset[] Models, Diagnostic[] Diagnostics);
+    private sealed record Node(string Id, string? Parent, string? Name, string? Model);
+    private sealed record Asset(string Path, string? Sha256, string Ch);
+    private sealed record Diagnostic(string Code, int? Line);
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        AllowDuplicateProperties = false
+    };
+
+    [McpServerTool(Name = "inspect_assembly", ReadOnly = true),
+     Description("Проверить сборку из mm.assembly/1, ссылки, SHA-256 и сетки OSD через MachineCore. В ответе смотреть complete и статусы каждой модели. CH и движения не проверяются.")]
+    public static async Task<string> InspectAssembly(
+        [Description("Полный локальный путь к файлу *.mm.json рядом с OSD")] string path,
+        CancellationToken cancellationToken)
+    {
+        if (!Path.IsPathFullyQualified(path) || !path.EndsWith(".mm.json", StringComparison.OrdinalIgnoreCase)
+            || Path.GetFullPath(path).StartsWith(@"\\", StringComparison.Ordinal))
+            throw new McpException("ASSEMBLY_PATH");
+        var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        await using var file = File.OpenRead(path);
+        if (file.Length is < 2 or > 4 * 1024 * 1024) throw new McpException("ASSEMBLY_SIZE");
+        Manifest document;
+        try
+        {
+            document = await JsonSerializer.DeserializeAsync<Manifest>(file, Json, cancellationToken)
+                ?? throw new JsonException();
+        }
+        catch (JsonException) { throw new McpException("ASSEMBLY_FORMAT"); }
+        Validate(document);
+
+        var results = new List<object>();
+        bool complete = document.Diagnostics.Length == 0 && document.Models.Length > 0;
+        foreach (var model in document.Models)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string status;
+            JsonElement? mesh = null;
+            try
+            {
+                if (model.Sha256 == null) status = "MISSING_AT_EXPORT";
+                else
+                {
+                    var absolute = LocalFile(folder, model.Path);
+                    var response = await MachineTools.ReadOsd(absolute, model.Sha256, cancellationToken);
+                    mesh = JsonSerializer.Deserialize<JsonElement>(response);
+                    status = "ok";
+                }
+            }
+            catch (McpException ex) { status = ex.Message.Split(':')[0]; }
+            catch (FileNotFoundException ex) when (ex.FileName?.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) == true)
+            { status = "READER_UNAVAILABLE"; }
+            catch (FileNotFoundException) { status = "FILE_NOT_FOUND"; }
+            catch (DirectoryNotFoundException) { status = "FILE_NOT_FOUND"; }
+            catch (InvalidDataException) { status = "OSD_INVALID"; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { status = "READ_FAILED"; }
+            catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+            { status = "READER_FAILED"; }
+            results.Add(new { model.Path, model.Ch, status, mesh });
+            complete &= status == "ok" && model.Ch != "error";
+        }
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.inspection/1", complete, document.Units, document.Nodes, models = results, document.Diagnostics
+        }, Json);
+    }
+
+    private static string LocalFile(string folder, string relative)
+    {
+        var current = folder;
+        foreach (var part in relative.Split('/'))
+        {
+            current = Path.Combine(current, part);
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                throw new McpException("MODEL_LINK");
+        }
+        return current;
+    }
+
+    private static void Validate(Manifest doc)
+    {
+        if (doc.Schema != "mm.assembly/1" || doc.Units is not ("unknown" or "mm") ||
+            doc.Models.Length > 512 || doc.Nodes.Length is < 1 or > 4096 ||
+            doc.Diagnostics.Any(d => d == null || string.IsNullOrWhiteSpace(d.Code) || d.Line is <= 0))
+            throw new McpException("ASSEMBLY_FORMAT");
+
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var unused = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var asset in doc.Models)
+        {
+            if (asset == null || !paths.Add(asset.Path) ||
+                asset.Ch is not ("ok" or "error" or "not_requested") ||
+                asset.Sha256 != null && !Regex.IsMatch(asset.Sha256, @"\A[0-9a-f]{64}\z") ||
+                !asset.Path.EndsWith(".osd", StringComparison.OrdinalIgnoreCase) ||
+                asset.Path.Contains('\\') || asset.Path.Contains(':') ||
+                asset.Path.Split('/').Any(s => s is "" or "." or ".." || s.EndsWith('.') || s.EndsWith(' ') ||
+                    s.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                    Regex.IsMatch(s, @"^(?:con|nul|prn|aux|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)", RegexOptions.IgnoreCase)))
+                throw new McpException("ASSEMBLY_MODEL");
+            unused.Add(asset.Path);
+        }
+        var keys = new HashSet<string>(unused, StringComparer.Ordinal);
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in doc.Nodes)
+        {
+            if (node == null || (node.Parent == null
+                ? ids.Count != 0 || node.Id != ""
+                : !ids.Contains(node.Parent) || !node.Id.StartsWith(node.Parent, StringComparison.Ordinal)
+                    || !Regex.IsMatch(node.Id[node.Parent.Length..], @"\A/Items/(0|[1-9][0-9]*)\z"))
+                || !ids.Add(node.Id) || (node.Model != null && !keys.Contains(node.Model)))
+                throw new McpException("ASSEMBLY_NODE");
+            if (node.Model != null) unused.Remove(node.Model);
+        }
+        if (unused.Count > 0) throw new McpException("ASSEMBLY_UNUSED_MODEL");
+    }
+}

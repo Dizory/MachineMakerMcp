@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
@@ -42,6 +43,9 @@ public static class MachineTools
     public static async Task<string> Inspect(
         [Description("Полный локальный путь к существующему файлу .osd")] string path,
         CancellationToken cancellationToken)
+        => await ReadOsd(path, null, cancellationToken);
+
+    internal static async Task<string> ReadOsd(string path, string? expectedHash, CancellationToken cancellationToken)
     {
         if (!Path.IsPathFullyQualified(path) || !Path.GetExtension(path).Equals(".osd", StringComparison.OrdinalIgnoreCase)
             || Path.GetFullPath(path).StartsWith(@"\\", StringComparison.Ordinal))
@@ -54,6 +58,8 @@ public static class MachineTools
                 throw new InvalidDataException("Допустимый размер OSD от 105 байт до 32 МиБ.");
             var bytes = new byte[(int)file.Length];
             await file.ReadExactlyAsync(bytes, cancellationToken);
+            if (expectedHash != null && Convert.ToHexStringLower(SHA256.HashData(bytes)) != expectedHash)
+                throw new McpException("OSD_DIGEST_MISMATCH");
             CheckStream(bytes);
             var task = (Task)Reader.Value.Invoke(null, [bytes, cancellationToken])!;
             await task.ConfigureAwait(false);

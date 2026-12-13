@@ -1,6 +1,16 @@
 # MachineMakerMcp
 
-Локальный MCP-сервер для MachineMaker 19 и SprutCAM под Windows x64. Работает через stdio. Исследование форматов и кинематики находится в [отдельном приватном репозитории](https://github.com/Dizory/MachineMaker19-Research).
+Локальный MCP-сервер для MachineMaker 19 и SprutCAM под Windows x64. Работает через stdio. Исследование форматов и кинематики находится в [отдельном репозитории](https://github.com/Dizory/MachineMaker19-Research).
+
+## Интеграционная ветка mm-tools-v1
+
+В эту ветку вошли диагностика из [PR №1](https://github.com/Dizory/MachineMakerMcp/pull/1) и новый инструмент `inspect_assembly`. Изменения пока не опубликованы в stable. Для проверки соберите решение в Release и запускайте через `dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll`.
+
+Передайте полный путь к локальному файлу `*.mm.json` в аргументе `path`. Файл готовит `audit_assembly.py --exchange` в [ветке Research](https://github.com/Dizory/MachineMaker19-Research/tree/integration/mm-tools-v1/contracts). В этом каталоге есть JSON Schema, пример сборки, правила обмена и команда сквозной проверки. Для установки 20 в отдельном процессе можно задать `MM19_HOME` с путём к её MachineMaker.
+
+Сервер проверяет структуру дерева и загрузку каждой уникальной модели, сохраняя все её вхождения. Сверяются SHA-256 именно тех байтов, которые передаются MachineCore. У корректного манифеста с проблемными деталями в отчёте будет `complete=false`. Смотрите массивы `models` и `diagnostics`. Состояние CH берётся из входного отчёта. Наличие OSD не доказывает правильность кинематики или точность CH.
+
+[Ход совместной проверки и следующие задачи](https://github.com/Dizory/MachineMaker19-Research/blob/integration/mm-tools-v1/INTEGRATION.md)
 
 ## Возможности версии 0.1.0
 
