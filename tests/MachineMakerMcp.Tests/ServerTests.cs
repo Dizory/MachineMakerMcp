@@ -76,6 +76,7 @@ public class ServerTests
         var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
         Assert.Contains(tools, t => t.Name == "machine_status");
         Assert.Contains(tools, t => t.Name == "inspect_osd");
+        Assert.Contains(tools, t => t.Name == "inspect_assembly");
         var empty = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.osd");
         try
         {
@@ -84,6 +85,11 @@ public class ServerTests
                 new Dictionary<string, object?> { ["path"] = empty }, cancellationToken: timeout.Token);
             Assert.True(diagnostic.IsError);
             Assert.Contains("OSD_NO_PRIMITIVES", diagnostic.Content.OfType<TextContentBlock>().Single().Text);
+            await File.WriteAllBytesAsync(empty, EmptyOsd()[..^1]);
+            var broken = await client.CallToolAsync("inspect_osd",
+                new Dictionary<string, object?> { ["path"] = empty }, cancellationToken: timeout.Token);
+            Assert.True(broken.IsError);
+            Assert.DoesNotContain("OSD_NO_PRIMITIVES", broken.Content.OfType<TextContentBlock>().Single().Text);
         }
         finally { File.Delete(empty); }
 
