@@ -11,8 +11,8 @@ builder.Logging.AddConsole(options => options.LogToStandardErrorThreshold = LogL
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.Services.AddMcpServer(options =>
 {
-    options.ServerInstructions = "Для автономной справки вызовите mm_knowledge_list(), найдите точное совпадение " +
-        "кода диагностики в codes и передайте id темы в mm_knowledge(id).";
+    options.ServerInstructions = "Для автономной справки вызовите mm_knowledge_list(). Найдите точное совпадение " +
+        "кода диагностики в codes или выберите тему по ID или заголовку. Передайте её ID в mm_knowledge(id).";
 }).WithStdioServerTransport().WithToolsFromAssembly();
 using var host = builder.Build();
 if (args is ["--self-test"])

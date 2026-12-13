@@ -7,20 +7,31 @@ namespace MachineMakerMcp.Tests;
 
 public class KnowledgeTests
 {
-    const string Commit = "81535d455b20fa839ee65c6b85d9294a1b62b366";
+    const string Commit = "7ea663225446b800da4ea3680a231fada5dcf8ed";
+    const string OriginalCommit = "81535d455b20fa839ee65c6b85d9294a1b62b366";
     const string Id = "osd.no_primitives";
+    static readonly Dictionary<string, string> Approved = new(StringComparer.Ordinal)
+    {
+        ["assembly.exchange"] = "6955c327f45886ca614160fb8fff80d7f25d8ba2cbfaf7a9dc24632d12c01856",
+        ["cldata.axis_matching"] = "b3b7dad94339144a923da216b00a7cbc1bcff72a03a9302d3643f14e1ae4eff2",
+        ["geometry.collision_hulls"] = "5cfea64afaa4633637a53dc697e8b2f2b2adc5e1bc1d24ac5d22f0fd8bb1e299",
+        ["osd.no_primitives"] = "49bfba0a1b590cc2e35d73b911290728c6fe97574c015d62871f0bd083ca3894",
+        ["step.assembly"] = "318b53c121d3e3ffebe8dcd7bdf63dd8692908c5cad200873028ac6f92392901",
+        ["swiss.manual_b"] = "b9fea671c7fe564a4f8c51f35f835f915b5ff58b8d966310dc1f498fa244ddd8",
+    };
 
     [Fact]
-    public void EmbeddedFileMatchesApprovedBytesAndHasAttribution()
+    public void EmbeddedFilesMatchApprovedBytesAndHaveAttribution()
     {
-        using var stream = typeof(KnowledgeTools).Assembly.GetManifestResourceStream("knowledge.osd.no_primitives.json");
-        Assert.NotNull(stream);
-        Assert.Equal("49bfba0a1b590cc2e35d73b911290728c6fe97574c015d62871f0bd083ca3894",
-                     Convert.ToHexStringLower(SHA256.HashData(stream)));
         var notice = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "knowledge", "NOTICE.md"));
-        Assert.Contains("Автор — anzory", notice);
-        Assert.Contains("Редакция — 1", notice);
-        Assert.Contains($"https://github.com/anzory/MachineMaker19-Research/blob/{Commit}/knowledge/topics/{Id}.json", notice);
+        foreach (var (id, hash) in Approved)
+        {
+            using var stream = typeof(KnowledgeTools).Assembly.GetManifestResourceStream($"knowledge.{id}.json");
+            Assert.NotNull(stream);
+            Assert.Equal(hash, Convert.ToHexStringLower(SHA256.HashData(stream)));
+            var source = id == Id ? OriginalCommit : Commit;
+            Assert.Contains($"[`{id}`](https://github.com/anzory/MachineMaker19-Research/blob/{source}/knowledge/topics/{id}.json) | anzory | 1 |", notice);
+        }
     }
 
     [Fact]
@@ -52,21 +63,32 @@ public class KnowledgeTests
 
         var list = JsonSerializer.Deserialize<JsonElement>(await Call("mm_knowledge_list"));
         Assert.Equal(Commit, list.GetProperty("sourceCommit").GetString());
-        var summary = Assert.Single(list.GetProperty("topics").EnumerateArray());
-        Assert.Equal(4, summary.EnumerateObject().Count());
-        Assert.Equal(1, summary.GetProperty("revision").GetInt32());
-        Assert.Contains(summary.GetProperty("codes").EnumerateArray(),
-                        code => code.GetString() == "OSD_NO_PRIMITIVES");
-        Assert.Equal(Id, summary.GetProperty("id").GetString());
+        var summaries = list.GetProperty("topics").EnumerateArray()
+            .ToDictionary(t => t.GetProperty("id").GetString()!, StringComparer.Ordinal);
+        Assert.Equal(Approved.Keys.Order(), summaries.Keys.Order());
+        string[] Find(string code) => summaries.Where(pair => pair.Value.GetProperty("codes")
+            .EnumerateArray().Any(item => item.GetString() == code)).Select(pair => pair.Key).ToArray();
+        Assert.Equal(Id, Assert.Single(Find("OSD_NO_PRIMITIVES")));
+        Assert.Equal("step.assembly", Assert.Single(Find("converter_error")));
+        Assert.Equal("assembly.exchange", Assert.Single(Find("MISSING_AT_EXPORT")));
+        Assert.Empty(Find("missing_at_export"));
+        Assert.Empty(Find("converter"));
+        foreach (var id in new[] { "geometry.collision_hulls", "swiss.manual_b", "cldata.axis_matching" })
+            Assert.Empty(summaries[id].GetProperty("codes").EnumerateArray());
         foreach (var unknown in new[] { "OSD.NO_PRIMITIVES", "../knowledge/NOTICE.md" })
             Assert.Contains(unknown, await Call("mm_knowledge", unknown, true));
 
-        var full = JsonSerializer.Deserialize<JsonElement>(await Call("mm_knowledge", summary.GetProperty("id").GetString()));
-        Assert.Equal(Commit, full.GetProperty("sourceCommit").GetString());
-        var topic = full.GetProperty("topic");
-        foreach (var key in new[] { "id", "revision", "title", "codes" })
-            Assert.True(JsonElement.DeepEquals(summary.GetProperty(key), topic.GetProperty(key)));
-        using var stream = typeof(KnowledgeTools).Assembly.GetManifestResourceStream("knowledge.osd.no_primitives.json")!;
-        Assert.True(JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(stream), topic));
+        foreach (var (id, summary) in summaries)
+        {
+            Assert.Equal(4, summary.EnumerateObject().Count());
+            Assert.Equal(1, summary.GetProperty("revision").GetInt32());
+            var full = JsonSerializer.Deserialize<JsonElement>(await Call("mm_knowledge", id));
+            Assert.Equal(Commit, full.GetProperty("sourceCommit").GetString());
+            var topic = full.GetProperty("topic");
+            foreach (var key in new[] { "id", "revision", "title", "codes" })
+                Assert.True(JsonElement.DeepEquals(summary.GetProperty(key), topic.GetProperty(key)));
+            using var stream = typeof(KnowledgeTools).Assembly.GetManifestResourceStream($"knowledge.{id}.json")!;
+            Assert.True(JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(stream), topic));
+        }
     }
 }
