@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Reflection;
 using System.Text.Json;
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
 namespace MachineMakerMcp;
@@ -37,7 +38,7 @@ public static class MachineTools
     });
 
     [McpServerTool(Name = "inspect_osd", ReadOnly = true),
-     Description("Прочитать локальную геометрию OSD v2 через MachineCore 19. Возвращает статистику сетки и матрицу по строкам.")]
+     Description("Прочитать локальную геометрию OSD v2 через MachineCore 19. Возвращает статистику сетки и матрицу по строкам. Для потока только с метаданными сообщает OSD_NO_PRIMITIVES.")]
     public static async Task<string> Inspect(
         [Description("Полный локальный путь к существующему файлу .osd")] string path,
         CancellationToken cancellationToken)
@@ -77,11 +78,14 @@ public static class MachineTools
             throw new InvalidDataException("Поддерживается OSD версии 2.");
         ReadOnlySpan<int> sizes = [4, 0, 12, 12, 12, 1, 64, 128, 48, 72, 104];
         int mode = 0, vertices = 0, primitives = 0;
+        bool metadataOnly = data.Length > 105;
         for (int i = 105; i < data.Length;)
         {
             int op = data[i++];
             if (op >= sizes.Length || data.Length - i < sizes[op])
                 throw new InvalidDataException($"Некорректная запись OSD по смещению {i-1}.");
+            // Box, Matrix and ShadeWireMode can occur without a mesh (Mira2).
+            if (op is not (5 or 6 or 7)) metadataOnly = false;
             if (op == 0)
             {
                 int next = BinaryPrimitives.ReadInt32LittleEndian(data[i..]);
@@ -99,6 +103,9 @@ public static class MachineTools
             }
             i += sizes[op];
         }
+        // Only report an empty stream after validating every record boundary.
+        if (metadataOnly && BinaryPrimitives.ReadInt32LittleEndian(data[101..]) == 2)
+            throw new McpException("OSD_NO_PRIMITIVES: поток OSD содержит только метаданные без геометрии.");
         if (mode != 0 || primitives == 0) throw new InvalidDataException("Нет завершённой сетки OSD.");
     }
 }

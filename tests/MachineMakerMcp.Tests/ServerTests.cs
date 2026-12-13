@@ -6,6 +6,49 @@ namespace MachineMakerMcp.Tests;
 
 public class ServerTests
 {
+    // Same record layout as Mira2/Images/AxisY.osd, without the vendor model.
+    static byte[] EmptyOsd()
+    {
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        writer.Write("+ The CAM: OpenGL stream file (version 2.00)"u8);
+        buffer.Position = 101;
+        writer.Write(2);
+        writer.Write((byte)6); // Box
+        writer.Write(new byte[64]);
+        writer.Write((byte)7); // Matrix
+        for (int i = 0; i < 16; ++i) writer.Write(i % 5 == 0 ? 1.0 : 0.0);
+        writer.Write(new byte[] { 5, 1, 5, 0 }); // ShadeWireMode
+        return buffer.ToArray();
+    }
+
+    [Fact]
+    public async Task RejectsIncompleteOrInvalidStreamsEvenAfterMetadata()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.osd");
+        try
+        {
+            var empty = EmptyOsd();
+            var wrongVersion = (byte[])empty.Clone();
+            wrongVersion[101] = 1;
+            byte[][] invalid =
+            [
+                wrongVersion,                 // Not a v2 stream
+                empty[..105],                 // Header only
+                empty[..^1],                  // Truncated ShadeWireMode
+                [.. empty, 0, 4, 0, 0, 0],   // Begin without End
+                [.. empty, 3, .. new byte[12]], // Vertex outside a primitive
+                [.. empty, 255]               // Unknown record
+            ];
+            foreach (var bytes in invalid)
+            {
+                await File.WriteAllBytesAsync(path, bytes);
+                await Assert.ThrowsAsync<InvalidDataException>(() => MachineTools.Inspect(path, default));
+            }
+        }
+        finally { File.Delete(path); }
+    }
+
     [Fact]
     public async Task RejectsTruncatedRecordsBeforeLoadingMachineCore()
     {
@@ -33,6 +76,17 @@ public class ServerTests
         var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
         Assert.Contains(tools, t => t.Name == "machine_status");
         Assert.Contains(tools, t => t.Name == "inspect_osd");
+        var empty = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.osd");
+        try
+        {
+            await File.WriteAllBytesAsync(empty, EmptyOsd());
+            var diagnostic = await client.CallToolAsync("inspect_osd",
+                new Dictionary<string, object?> { ["path"] = empty }, cancellationToken: timeout.Token);
+            Assert.True(diagnostic.IsError);
+            Assert.Contains("OSD_NO_PRIMITIVES", diagnostic.Content.OfType<TextContentBlock>().Single().Text);
+        }
+        finally { File.Delete(empty); }
+
         var status = await client.CallToolAsync("machine_status", cancellationToken: timeout.Token);
         var info = JsonDocument.Parse(status.Content.OfType<TextContentBlock>().Single().Text!).RootElement;
         Assert.Equal(MachineTools.Version, info.GetProperty("version").GetString());
