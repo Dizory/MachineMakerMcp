@@ -756,6 +756,18 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 Для оси без модели передайте в её записи `allowEmptyAxis=true` вместе с корректным OSD из одних метаданных. Пакет сохраняет его как `EMPTY_AXIS`. При проверке экспорта и создании черновика явно перечислите такие оси в `allowEmptyAxes`. Нулевой файл недопустим.
 
+### Привязки OSD
+
+`inspect_osd_snaps(path, sourceSha256?, placed=false, firstSnap=0, snapCount=64)` возвращает до 512 записей в порядке файла, включая повторы. Для следующей страницы передайте `sourceSha256` первого ответа и `firstSnap=nextSnap`. Нумерация с нуля. Поле `offset` указывает байт кода. Поля `summary` и `snapCount` в ответе относятся ко всему файлу.
+
+| Код | Тип | Поля geometry |
+|---|---|---|
+| 8 | point | position, normal |
+| 9 | line | start, end, normal |
+| 10 | arc | center, normal, radius, start, end |
+
+`geometry.normal` сохраняет знак нормали в файле. `readerNormal` показывает противоположный знак, как при чтении MachineCore. При `placed=true` Matrix файла применяется один раз. Центр и концы дуги преобразуются как точки. Для обеих нормалей применяется только поворот. Радиус остаётся прежним. При масштабе, отражении и сдвиге формы используйте локальный режим. Размещение в этих случаях возвращает `OSD_SNAP_MATRIX`, при переполнении координат — `OSD_SNAP_OVERFLOW`. Единицы неизвестны, позы осей XML не участвуют.
+
 ### Сравнение двух OSD
 
 `compare_osd_placement(beforePath, beforeSha256, afterPath, afterSha256)` сравнивает два локальных OSD 2.00 до 32 МиБ каждый без CAD и MachineCore. Укажите два абсолютных пути и SHA-256 всех байтов в нижнем регистре. Метод принимает подписи `+SprutCAM`, `+ The CAM` и короткий заголовок нашего STEP-конвертера. Допускаются Box и Matrix либо сразу Matrix. Повторные Box и Matrix отклоняются.
@@ -764,7 +776,7 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 - Если обе поверхности отсутствуют, `boundsMatch` и `maxBoundsDelta` равны `null`. При наличии поверхности только в одном файле `boundsMatch=false`.
 - `emptyPreserved=true` требует двух идентичных потоков только с метаданными. Для сборки станка по-прежнему укажите ось в `allowEmptyAxes`.
-- `snapCountChanged` показывает изменение числа записей Snap. При равном количестве содержимое привязок тоже может измениться.
+- `snapCountChanged` показывает изменение числа записей Snap. В `beforeSnaps` и `afterSnaps` даны количества по типам и SHA-256. `sameRawSnaps` сравнивает байты записей. `sameOrderedPlacedSnaps` сравнивает типы и координаты после Matrix в исходном порядке по float64 без допуска, приравнивая −0 к +0. Изменение количества по любому типу даёт false. При равных количествах и недоступном размещении результат равен null. Если у обоих файлов нет привязок, оба поля сравнения равны null. Перенос изображения обычно сохраняет исходные байты Snap и меняет размещённые точки.
 
 `sameOrderedSurfaceF32` сверяет упорядоченные координаты поверхности после размещения и округления до float32. Отдельно проверяйте `beforeSurface`, `afterSurface` и число Snap. При восстановлении оригинала используется точное сравнение координат до этого округления. [Примеры с поворотом, срезом и привязками](https://github.com/Dizory/MachineMaker19-Research/blob/integration/mm-tools-v1/contracts/osd-exchange/README.md).
 

@@ -168,7 +168,7 @@ public static class MachineTools
     }
 
     [McpServerTool(Name = "compare_osd_placement", ReadOnly = true, Destructive = false, Idempotent = true),
-     Description("Сравнить два OSD 2.00 без внешнего ПО. Проверить SHA-256, Matrix, поток, число Snap, " +
+     Description("Сравнить два OSD 2.00 без внешнего ПО. Проверить SHA-256, Matrix, поток, типы и размещение Snap, " +
         "границы и упорядоченные вершины треугольников после Matrix и округления до float32. " +
         "Иной порядок треугольников может описывать ту же форму. Схема станка не применяется.")]
     public static async Task<string> CompareOsdPlacement(

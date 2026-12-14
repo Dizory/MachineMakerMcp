@@ -18,6 +18,8 @@ internal static class OsdExchange
         var second = Read(after, token, out int b);
         var sourceOrder = OsdSurfaceOrder.Measure(before, a, first.matrixRowMajor, token);
         var resultOrder = OsdSurfaceOrder.Measure(after, b, second.matrixRowMajor, token);
+        var beforeSnaps = OsdSnaps.Scan(before, a, first, token);
+        var afterSnaps = OsdSnaps.Scan(after, b, second, token);
         bool sameBytes = before.AsSpan().SequenceEqual(after);
         double? maxBoundsDelta = null;
         bool? boundsMatch = null;
@@ -58,6 +60,11 @@ internal static class OsdExchange
                 ? (bool?)null : sourceOrder.OrderedSha256 == resultOrder.OrderedSha256,
             emptyPreserved = first.metadataOnly && second.metadataOnly && sameBytes,
             snapCountChanged = first.snapCount != second.snapCount,
+            beforeSnaps,
+            afterSnaps,
+            sameRawSnaps = first.snapCount == 0 && second.snapCount == 0
+                ? (bool?)null : beforeSnaps.RawSha256 == afterSnaps.RawSha256,
+            sameOrderedPlacedSnaps = OsdSnaps.SamePlaced(beforeSnaps, afterSnaps),
             topologyChecked = false
         }, JsonSerializerOptions.Web);
     }

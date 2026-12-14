@@ -148,6 +148,54 @@ public class OsdExchangeTests
         Flag(result, "boundsMatch", true);
     }
 
+    static byte[] Point(double x, double y, double z, double nx, double ny, double nz)
+    {
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        writer.Write((byte)8);
+        foreach (var value in new[] {x,y,z,nx,ny,nz}) writer.Write(value);
+        return buffer.ToArray();
+    }
+
+    [Fact]
+    public void SamePlacedSnapsAcrossDifferentMatricesPreserveOrderAndNormalSign()
+    {
+        byte[] mesh = Primitive(4, (0,0,0), (1,0,0), (0,1,0));
+        byte[] a = Point(1,2,3,1,0,0), b = Point(1,3,4,0,1,0);
+        byte[] c = Point(8,21,33,-0d,1,0), d = Point(7,21,34,-1,0,0);
+        byte[] before = Osd("+SprutCAM", Placement, [..mesh, ..a, ..b, ..a]);
+        var same = Compare(before, Osd("+ The CAM", Identity, [..mesh, ..c, ..d, ..c]));
+        Flag(same, "sameRawSnaps", false);
+        Flag(same, "sameOrderedPlacedSnaps", true);
+        Assert.Equal(3, same.GetProperty("beforeSnaps").GetProperty("points").GetInt32());
+        var reordered = Compare(before, Osd("+ The CAM", Identity, [..mesh, ..d, ..c, ..c]));
+        Flag(reordered, "sameOrderedPlacedSnaps", false);
+        Flag(reordered, "snapCountChanged", false);
+        var flipped = Compare(before, Osd("+ The CAM", Identity, [..mesh, ..c, ..d, ..Point(8,21,33,0,-1,0)]));
+        Flag(flipped, "sameOrderedPlacedSnaps", false);
+    }
+
+    [Fact]
+    public void UnavailableSnapPlacementDoesNotHideLocalComparison()
+    {
+        byte[] mesh = Primitive(4, (0,0,0), (1,0,0), (0,1,0));
+        byte[] plain = Osd("+SprutCAM", Identity, mesh);
+        var empty = Compare(plain, plain);
+        Assert.Equal(JsonValueKind.Null, empty.GetProperty("sameOrderedPlacedSnaps").ValueKind);
+        Assert.Equal(JsonValueKind.Null, empty.GetProperty("sameRawSnaps").ValueKind);
+        double[] scaled = [..Identity], overflow = [..Identity];
+        scaled[0] = 2;
+        overflow[3] = double.MaxValue;
+        foreach (double[] matrix in new[] {scaled, overflow})
+        {
+            byte[] data = Osd("+SprutCAM", matrix, [..mesh, ..Point(double.MaxValue,2,3,1,0,0)]);
+            var result = Compare(data, data);
+            Assert.Equal(JsonValueKind.Null, result.GetProperty("sameOrderedPlacedSnaps").ValueKind);
+            Flag(result, "sameRawSnaps", true);
+            Flag(Compare(plain, data), "sameOrderedPlacedSnaps", false);
+        }
+    }
+
     static JsonElement Compare(byte[] before, byte[] after)
     {
         using JsonDocument document = JsonDocument.Parse(OsdExchange.Compare(before, after, default));

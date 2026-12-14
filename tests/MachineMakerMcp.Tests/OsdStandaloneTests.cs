@@ -81,6 +81,41 @@ public sealed class OsdStandaloneTests
             byte[] tetra = Tetrahedron();
             const string digest = "17184c06def304ae57bf65e7c88dfc8070157448e8fa8e22a859aa9301df0733";
             Assert.Equal(digest, OsdTools.Hash(tetra));
+            // Same three records as Research/tools/osd_snap_fixture.py.
+            string allSnaps = Path.Combine(folder.FullName, "snaps.osd");
+            using (var file = new BinaryWriter(File.Create(allSnaps)))
+            {
+                file.Write(tetra, 0, 474);
+                file.Write((byte)8);
+                foreach (double value in new double[] {1,2,3, 1,0,0}) file.Write(value);
+                file.Write((byte)9);
+                foreach (double value in new double[] {1,2,3, 1,2,14, 0,1,0}) file.Write(value);
+                file.Write((byte)10);
+                foreach (double value in new double[] {1,2,3, 0,0,1, 5, 6,2,3, 1,7,3}) file.Write(value);
+            }
+            const string snapsDigest = "f0bfa45f3e60d7e44fb7fe05251507ca8b73e8272b906a7b47ee5b62624708eb";
+            var local = await Call("inspect_osd_snaps", new { path = allSnaps, snapCount = 1 });
+            Assert.Equal(snapsDigest, local.GetProperty("sourceSha256").GetString());
+            Assert.Equal(1, local.GetProperty("nextSnap").GetInt32());
+            var point = local.GetProperty("records")[0];
+            Assert.Equal(474, point.GetProperty("offset").GetInt32());
+            Assert.Equal(new double[] {-1,0,0}, point.GetProperty("readerNormal").Deserialize<double[]>());
+            var next = await Call("inspect_osd_snaps", new
+            {
+                path = allSnaps, sourceSha256 = snapsDigest, firstSnap = 1, placed = true
+            });
+            Assert.Equal(JsonValueKind.Null, next.GetProperty("nextSnap").ValueKind);
+            var line = next.GetProperty("records")[0];
+            Assert.Equal(new double[] {1,0,0}, line.GetProperty("readerNormal").Deserialize<double[]>());
+            Assert.Equal(new double[] {18,-29,64}, line.GetProperty("geometry").GetProperty("end").Deserialize<double[]>());
+            var arc = next.GetProperty("records")[1].GetProperty("geometry");
+            Assert.Equal(new double[] {18,-29,53}, arc.GetProperty("center").Deserialize<double[]>());
+            Assert.Equal(new double[] {18,-24,53}, arc.GetProperty("start").Deserialize<double[]>());
+            Assert.Equal(new double[] {13,-29,53}, arc.GetProperty("end").Deserialize<double[]>());
+            Assert.Equal(5d, arc.GetProperty("radius").GetDouble());
+            await Call("inspect_osd_snaps", new { path = allSnaps, snapCount = 513 }, "OSD_PAGE_RANGE");
+            await Call("inspect_osd_snaps", new { path = allSnaps, firstSnap = 4 }, "OSD_PAGE_RANGE");
+            await Call("inspect_osd_snaps", new { path = allSnaps, sourceSha256 = digest }, "OSD_DIGEST_MISMATCH");
             string reference = Path.Combine(folder.FullName, "tetra.osd");
             await File.WriteAllBytesAsync(reference, tetra, token);
             var exported = await Call("export_osd_to_sc", new { path = reference, sourceSha256 = digest, units = "mm" });
@@ -163,6 +198,13 @@ public sealed class OsdStandaloneTests
             });
             Assert.True(compared.GetProperty("sameOrderedSurfaceF32").GetBoolean());
             Assert.True(compared.GetProperty("snapCountChanged").GetBoolean());
+            Assert.False(compared.GetProperty("sameOrderedPlacedSnaps").GetBoolean());
+            var relocated = await Call("compare_osd_placement", new
+            {
+                beforePath = path, beforeSha256 = sourceSha256, afterPath = movedPath, afterSha256 = movedHash
+            });
+            Assert.True(relocated.GetProperty("sameRawSnaps").GetBoolean());
+            Assert.False(relocated.GetProperty("sameOrderedPlacedSnaps").GetBoolean());
             Assert.False(compared.GetProperty("sameMatrix").GetBoolean());
 
             string empty = Path.Combine(folder.FullName, "empty.osd");
