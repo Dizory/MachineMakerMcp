@@ -1,0 +1,152 @@
+using System.Text.Json;
+using ModelContextProtocol;
+
+namespace MachineMakerMcp;
+
+// Triangle and convex quadrilateral subset. This resolves the referenced loops, without trying
+// to tessellate curved surfaces or infer a closed body from a shell name.
+internal sealed class StepFacets
+{
+    private const int MaxRecords = 100_000;
+    internal const int MaxTriangles = 4096;
+    internal const int MaxParts = 256;
+    private readonly Dictionary<int, int> solids = [];
+    private readonly Dictionary<int, int[]> shells = [];
+    private readonly Dictionary<int, Surface> faces = [];
+    private readonly Dictionary<int, int> bounds = [];
+    private readonly Dictionary<int, int[]> loops = [];
+    private readonly Dictionary<int, int> planes = [];
+    private int count;
+
+    internal void Solid(int id, int shell) => Add(solids, id, shell);
+    internal void Shell(int id, int[] ids) => Add(shells, id, ids);
+    internal void Face(int id, int bound, int plane) => Add(faces, id, new Surface(bound, plane));
+    internal void Bound(int id, int loop) => Add(bounds, id, loop);
+    internal void Plane(int id, int axis) => Add(planes, id, axis);
+
+    internal void Loop(int id, int[] points)
+    {
+        if (points.Length is not (3 or 4)) throw new McpException("STEP_FACET_FORMAT");
+        for (int i = 1; i < points.Length; i++)
+            if (Array.IndexOf(points, points[i], 0, i) >= 0)
+                throw new McpException("STEP_FACET_LINK");
+        Add(loops, id, points);
+    }
+
+    private void Add<T>(Dictionary<int, T> records, int id, T record)
+    {
+        if (++count > MaxRecords) throw new McpException("STEP_FACET_LIMIT");
+        records.Add(id, record); // StepStructure already enforces globally unique record IDs.
+    }
+
+    private static T Link<T>(Dictionary<int, T> records, int id) =>
+        records.TryGetValue(id, out var item) ? item : throw new McpException("STEP_FACET_LINK");
+
+    internal sealed record Result(int SourceToMm, IReadOnlyList<Part> Parts,
+        IReadOnlyList<StepStructure.Occurrence> Occurrences)
+    {
+        internal int TriangleCount => Parts.Sum(p => p.Triangles.Length);
+
+        internal string Serialize(string sourceSha256) => JsonSerializer.Serialize(new
+        {
+            schema = "mm.step-facets/1",
+            sourceSha256,
+            units = "mm",
+            SourceToMm,
+            frame = "assembly-root",
+            converterRun = false,
+            topologyChecked = false,
+            TriangleCount,
+            Parts
+        }, JsonSerializerOptions.Web);
+    }
+
+    internal IReadOnlyList<Part> Resolve(StepPlacements model, int rootId, StepPlacements.Result resolved,
+        CancellationToken token)
+    {
+        // Inspect representation contents once per definition. Reuse the
+        // source references, never the transformed points of a sibling.
+        var byDefinition = new Dictionary<int, int>();
+        var parts = new List<Part>();
+        int expanded = 0;
+        ResolveSolid(rootId, false);
+        foreach (var placement in resolved.Placements)
+        {
+            token.ThrowIfCancellationRequested();
+            int solid = ResolveSolid(placement.DefinitionId, placement.Leaf);
+            if (!placement.Leaf) continue;
+            var ids = Link(shells, Link(solids, solid));
+            int triangleCount = CountTriangles(ids, MaxTriangles - expanded, token);
+            expanded += triangleCount;
+            var triangles = new Triangle[triangleCount];
+            var used = new HashSet<int>();
+            int triangleIndex = 0;
+            foreach (int faceId in ids)
+            {
+                token.ThrowIfCancellationRequested();
+                var face = Link(faces, faceId);
+                int loop = Link(bounds, face.Bound);
+                if (!used.Add(faceId) || !used.Add(face.Bound) || !used.Add(loop))
+                    throw new McpException("STEP_FACET_LINK");
+                int[] pointIds = Link(loops, loop);
+                var points = Array.ConvertAll(pointIds, p => model.FacetVector(p, true));
+                var plane = model.FacetPlane(Link(planes, face.Plane));
+                var transformed = StepTriangle.Transform(points, plane.Origin, plane.Z, plane.X,
+                    resolved.SourceToMm, placement.Matrix);
+                if (pointIds.Length == 3)
+                {
+                    triangles[triangleIndex++] = new Triangle(faceId, pointIds, transformed);
+                }
+                else
+                {
+                    triangles[triangleIndex++] = new Triangle(faceId,
+                        [pointIds[0], pointIds[1], pointIds[2]], [transformed[0], transformed[1], transformed[2]]);
+                    triangles[triangleIndex++] = new Triangle(faceId,
+                        [pointIds[0], pointIds[2], pointIds[3]], [transformed[0], transformed[2], transformed[3]]);
+                }
+            }
+            parts.Add(new Part(placement.Path, placement.DefinitionId, solid, triangles));
+        }
+        return parts;
+
+        int ResolveSolid(int definition, bool leaf)
+        {
+            if (byDefinition.TryGetValue(definition, out int known)) return known;
+            var rep = model.ShapeFor(definition);
+            if (rep.Faceted != leaf) throw new McpException("STEP_FACET_LINK");
+            int found = 0;
+            foreach (int item in rep.Items)
+            {
+                if (model.IsAxis(item)) continue;
+                if (!leaf || found != 0 || !solids.ContainsKey(item)) throw new McpException("STEP_FACET_LINK");
+                found = item;
+            }
+            if (leaf && found == 0) throw new McpException("STEP_FACET_LINK");
+            byDefinition.Add(definition, found);
+            return found;
+        }
+    }
+
+    private int CountTriangles(int[] faceIds, int remaining, CancellationToken token)
+    {
+        int triangleCount = faceIds.Length;
+        if (triangleCount > remaining) throw new McpException("STEP_FACET_LIMIT");
+
+        // Check the occurrence budget before resolving links or geometry, as for triangle shells.
+        foreach (int faceId in faceIds)
+        {
+            token.ThrowIfCancellationRequested();
+            if (faces.TryGetValue(faceId, out var face) && bounds.TryGetValue(face.Bound, out int loop) &&
+                loops.TryGetValue(loop, out var pointIds) && pointIds.Length == 4)
+            {
+                if (++triangleCount > remaining) throw new McpException("STEP_FACET_LIMIT");
+            }
+        }
+
+        return triangleCount;
+    }
+
+    private readonly record struct Surface(int Bound, int Plane);
+    internal sealed record Triangle(int FaceId, int[] PointIds, double[][] Points);
+    internal sealed record Part(int[] Path, int DefinitionId, int SolidId, Triangle[] Triangles);
+}

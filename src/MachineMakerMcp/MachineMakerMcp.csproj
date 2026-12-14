@@ -3,21 +3,30 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <UseAppHost>false</UseAppHost>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="MachineMakerMcp.Tests" />
     <!-- Explicitly approved files only. See knowledge/NOTICE.md. -->
     <EmbeddedResource Include="knowledge/assembly.exchange.json" LogicalName="knowledge.assembly.exchange.json" />
     <EmbeddedResource Include="knowledge/cldata.axis_matching.json" LogicalName="knowledge.cldata.axis_matching.json" />
     <EmbeddedResource Include="knowledge/geometry.collision_hulls.json" LogicalName="knowledge.geometry.collision_hulls.json" />
+    <EmbeddedResource Include="knowledge/machine.card.json" LogicalName="knowledge.machine.card.json" />
+    <EmbeddedResource Include="knowledge/machine.editor_version.json" LogicalName="knowledge.machine.editor_version.json" />
+    <EmbeddedResource Include="knowledge/machine.reference_points.json" LogicalName="knowledge.machine.reference_points.json" />
     <EmbeddedResource Include="knowledge/osd.no_primitives.json" LogicalName="knowledge.osd.no_primitives.json" />
+    <EmbeddedResource Include="knowledge/machine.collision_pairs.json" LogicalName="knowledge.machine.collision_pairs.json" />
+    <EmbeddedResource Include="knowledge/osd.solidcraft_roundtrip.json" LogicalName="knowledge.osd.solidcraft_roundtrip.json" />
     <EmbeddedResource Include="knowledge/step.assembly.json" LogicalName="knowledge.step.assembly.json" />
     <EmbeddedResource Include="knowledge/swiss.manual_b.json" LogicalName="knowledge.swiss.manual_b.json" />
     <EmbeddedResource Include="knowledge/swiss.tool_connectors.json" LogicalName="knowledge.swiss.tool_connectors.json" />
+    <EmbeddedResource Include="knowledge/swiss.operation_channel.json" LogicalName="knowledge.swiss.operation_channel.json" />
+    <EmbeddedResource Include="knowledge/swiss.tool1_enabled.json" LogicalName="knowledge.swiss.tool1_enabled.json" />
+    <EmbeddedResource Include="knowledge/swiss.tool_placement.json" LogicalName="knowledge.swiss.tool_placement.json" />
     <None Update="knowledge/NOTICE.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
