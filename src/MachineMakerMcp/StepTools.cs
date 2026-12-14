@@ -245,6 +245,20 @@ public static class StepTools
         finally { Gate.Release(); }
     }
 
+    [McpServerTool(Name = "create_swiss_step_images", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("Записать временные копии OSD подтверждённой STEP-сборки в локальных координатах AxisX1 и AxisB " +
+        "для Swiss Type A (X2 - Y). До завершения сеанса скопируйте нужные файлы и сохраните привязки из ответа. " +
+        "Без XML станка и проверки движений в CAM.")]
+    public static async Task<string> CreateSwissStepImages(
+        [Description(ConfirmedPath)] string path, [Description(ConfirmedPin)] string manifestSha256,
+        [Description(SwissSetup)] JsonElement setup, [Description(SwissPose)] JsonElement assemblyToX1,
+        [Description(SwissBindings)] JsonElement bindings, CancellationToken cancellationToken = default)
+    {
+        await Gate.WaitAsync(cancellationToken);
+        try { return await Session.CreateSwissImages(path, manifestSha256, setup, assemblyToX1, bindings, cancellationToken); }
+        finally { Gate.Release(); }
+    }
+
     internal static async Task EndSession()
     {
         await Gate.WaitAsync();

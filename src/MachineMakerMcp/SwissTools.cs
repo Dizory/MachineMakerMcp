@@ -17,6 +17,9 @@ public static class SwissTools
     private sealed record AssemblyPose(string Frame, string Units, double[] MatrixRowMajor);
     private sealed record StepBinding(string NodeId, string Branch);
     internal sealed record StepPart(string NodeId, string Model, string Sha256, double[][] Points);
+    internal sealed record StepLocalPlan(double EffectiveDeg, StepLocalPart[] Placements);
+    internal sealed record StepLocalPart(string NodeId, string Model, string Sha256, string Branch,
+        string ParentId, double[] ParentToX1RowMajor, double[] LocalMatrixRowMajor);
     private static readonly JsonSerializerOptions Input = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -127,6 +130,25 @@ public static class SwissTools
     internal static string LocalizeStep(JsonElement setup, JsonElement assemblyToX1, JsonElement bindings,
         string sourceSha256, string manifestSha256, StepPart[] parts)
     {
+        var plan = BuildStepLocalPlan(setup, assemblyToX1, bindings, parts);
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.swiss-step-local/1", template = "Type A (X2 - Y)", units = "mm",
+            sourceSha256, manifestSha256, effectiveDeg = plan.EffectiveDeg,
+            placements = plan.Placements.Select(part => new
+            {
+                nodeId = part.NodeId, model = part.Model, sha256 = part.Sha256, branch = part.Branch,
+                parentId = part.ParentId,
+                parentToX1RowMajor = part.ParentToX1RowMajor,
+                localMatrixRowMajor = part.LocalMatrixRowMajor
+            }).ToArray(),
+            camVerified = false, motionChecked = false, chChecked = false
+        });
+    }
+
+    internal static StepLocalPlan BuildStepLocalPlan(JsonElement setup, JsonElement assemblyToX1,
+        JsonElement bindings, StepPart[] parts)
+    {
         var result = CalculateManualB(setup);
         var (matrix, branches) = ReadStepPlacements(assemblyToX1, bindings, parts);
         double[] rotatingLocal = matrix;
@@ -150,21 +172,13 @@ public static class SwissTools
         {
             string branch = branches[part.NodeId];
             bool rotating = branch == "rotating";
-            return new
-            {
-                nodeId = part.NodeId, model = part.Model, sha256 = part.Sha256, branch,
-                parentId = rotating ? "AxisB" : "AxisX1",
-                parentToX1RowMajor = rotating ? result.AxisB : result.FixedTransform,
-                localMatrixRowMajor = rotating ? rotatingLocal : matrix
-            };
+            return new StepLocalPart(part.NodeId, part.Model, part.Sha256, branch,
+                rotating ? "AxisB" : "AxisX1",
+                rotating ? result.AxisB : result.FixedTransform,
+                rotating ? rotatingLocal : matrix);
         }).ToArray();
 
-        return JsonSerializer.Serialize(new
-        {
-            schema = "mm.swiss-step-local/1", template = "Type A (X2 - Y)", units = "mm",
-            sourceSha256, manifestSha256, effectiveDeg = result.EffectiveDeg, placements,
-            camVerified = false, motionChecked = false, chChecked = false
-        });
+        return new StepLocalPlan(result.EffectiveDeg, placements);
     }
 
     private static (double[] Matrix, Dictionary<string, string> Branches) ReadStepPlacements(

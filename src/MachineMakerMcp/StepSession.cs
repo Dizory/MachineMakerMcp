@@ -12,6 +12,8 @@ internal sealed class StepSession
     private const string Invalid = "STEP_OUTPUT_INVALID";
     private sealed record Package(string Directory, Dictionary<string, string> Files, string SourceSha256, bool Confirmed);
     private readonly Dictionary<string, Package> packages = new(StringComparer.Ordinal);
+    // Output images have no manifest and can never be used as registered STEP inputs.
+    private readonly List<StepImageDirectory> imageDirectories = [];
 
     // Registration happens only after a successful import. The caller cannot supply a new source hash.
     internal void Register(string directory, Dictionary<string, string> files, string sourceSha256)
@@ -124,15 +126,64 @@ internal sealed class StepSession
         });
     }
 
+    private static SwissTools.StepPart[] SwissParts(VerifiedImport input, CancellationToken token) =>
+        Measure(input, token).Select(p =>
+            new SwissTools.StepPart(p.NodeId, p.Model, p.Sha256, p.Geometry.Points)).ToArray();
+
     internal async Task<string> PlaceSwiss(string path, string manifestSha256, JsonElement setup,
         JsonElement assemblyToX1, JsonElement bindings, CancellationToken token, bool localize)
     {
         var input = await ReadImport(path, manifestSha256, token, confirmed: true);
-        var parts = Measure(input, token).Select(p =>
-            new SwissTools.StepPart(p.NodeId, p.Model, p.Sha256, p.Geometry.Points)).ToArray();
+        var parts = SwissParts(input, token);
         return localize
             ? SwissTools.LocalizeStep(setup, assemblyToX1, bindings, input.SourceSha256, manifestSha256, parts)
             : SwissTools.PreviewStep(setup, assemblyToX1, bindings, input.SourceSha256, manifestSha256, parts);
+    }
+
+    internal async Task<string> CreateSwissImages(string path, string manifestSha256, JsonElement setup,
+        JsonElement assemblyToX1, JsonElement bindings, CancellationToken token)
+    {
+        var input = await ReadImport(path, manifestSha256, token, confirmed: true);
+        var plan = SwissTools.BuildStepLocalPlan(setup, assemblyToX1, bindings, SwissParts(input, token));
+        StepImageDirectory? output = null;
+        try
+        {
+            // Prepare every image before creating the directory. The parent transform belongs to the axis.
+            var copies = plan.Placements.ToDictionary(p => p.Model,
+                p => StepImage.Place(input.Contents[p.Model], p.LocalMatrixRowMajor), StringComparer.Ordinal);
+            var hashes = copies.ToDictionary(pair => pair.Key, pair => Digest(pair.Value), StringComparer.Ordinal);
+            token.ThrowIfCancellationRequested();
+            output = StepImageDirectory.Create();
+            foreach (var part in plan.Placements)
+            {
+                token.ThrowIfCancellationRequested();
+                string name = part.Model;
+                output.Write(name, copies[name], hashes[name]);
+                var bytes = await Snapshot(Path.Combine(output.Path, name), token);
+                StepImage.Verify(input.Contents[name], bytes, part.LocalMatrixRowMajor);
+                if (Digest(bytes) != hashes[name]) throw new McpException(Invalid);
+            }
+            CheckEntries(output.Path, hashes);
+            var summary = JsonSerializer.Serialize(new
+            {
+                schema = "mm.swiss-step-images/1", template = "Type A (X2 - Y)", units = "mm",
+                sourceSha256 = input.SourceSha256, manifestSha256, directory = output.Path, temporary = true,
+                images = plan.Placements.Select(p => new
+                {
+                    nodeId = p.NodeId, branch = p.Branch, parentId = p.ParentId, model = p.Model,
+                    sourceOsdSha256 = p.Sha256, sha256 = hashes[p.Model], localMatrixRowMajor = p.LocalMatrixRowMajor
+                }),
+                camVerified = false, motionChecked = false, chChecked = false
+            });
+            if (Encoding.UTF8.GetByteCount(summary) > 16384) throw new McpException("STEP_RESULT_SIZE");
+            token.ThrowIfCancellationRequested();
+            imageDirectories.Add(output);
+            output = null;
+            return summary;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        { throw new McpException(Invalid); }
+        finally { output?.Cleanup(); }
     }
 
     internal async Task<string> Confirm(string path, string manifestSha256, string units, CancellationToken token)
@@ -180,6 +231,8 @@ internal sealed class StepSession
 
     internal async Task EndSession()
     {
+        foreach (var output in imageDirectories) output.Cleanup();
+        imageDirectories.Clear();
         foreach (var (directory, files, _, _) in packages.Values)
         {
             try
