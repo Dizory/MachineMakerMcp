@@ -163,6 +163,16 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 При `MILLING_INPUT_REJECTED` уточните причину через `check_milling_export`. При `CAM_PATH_REQUIRED` проверьте MM_CAM_EXE в окружении сервера. При `MILLING_RESOURCES_INVALID` вызовите `check_milling_resources()`. На один рабочий процесс отведено 60 секунд. При отмене или истечении времени сервер завершает свой дочерний процесс и очищает его временную папку.
 
+### Проверка перенесённого комплекта
+
+Вызовите `check_milling_files(path, inventory)` после копирования. В `path` передайте полный локальный путь к папке с XML и каталогом `Images`, в `inventory` передайте сохранённый объект из ответа `create_milling_draft`. Храните его за пределами проверяемой папки. На время проверки завершите запись файлов.
+
+Ответ `mm.milling-files-check/1` содержит три отсортированных списка путей. В `missing` попадают отсутствующие файлы, в `changed` файлы с другим размером или SHA-256, в `extra` лишние. Если все три списка пусты, `matches=true`. При замене `Images/X.osd` на `Images/x.osd` исходное имя попадёт в `missing`, новое в `extra`. Пустое изображение оси с корректной структурой OSD проверяется целиком. Его замена файлом длиной ноль даст `changed`.
+
+Проверка читает содержимое только перечисленных файлов с ожидаемым размером. Допускаются до 256 файлов в двух каталогах суммарно и до 64 КиБ JSON в `inventory`. Ошибки формата списка дают `FILES_FORMAT`, небезопасные пути, ссылки и посторонние каталоги дают `FILES_UNSAFE_PATH`, превышение числа файлов даёт `FILES_LIMIT`. При ошибке чтения результат сравнения не выдаётся.
+
+Инструмент не разбирает XML и не загружает MachineCore. Совпадение с сохранённым перечнем не подтверждает подлинность эталона или работоспособность станка. Поля `authenticityChecked`, `camVerified`, `motionChecked` и `chChecked` остаются `false`.
+
 ### Версия редактора в черновике
 
 При создании новой схемы `create_milling_draft` проверяет SHA-256 трёх файлов местной установки MachineMaker. Для [двух проверенных сборок](https://github.com/Dizory/MachineMaker19-Research/blob/a95e8672f13d5b3b9f5ef51cfd7330caceae8ad9/contracts/layout/editor-builds.json) он записывает через MachineCore штатное поле MachineMakerVersion и проверяет его в XML и после чтения коллекции. Номер определяется по PlayerSettings.bundleVersion. Передать его аргументом нельзя.

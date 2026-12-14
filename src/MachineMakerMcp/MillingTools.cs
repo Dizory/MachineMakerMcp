@@ -19,6 +19,15 @@ public static class MillingTools
     public static string CheckMillingResources() =>
         JsonSerializer.Serialize(MillingResources.Inspect(MachineTools.Root), JsonSerializerOptions.Web);
 
+    [McpServerTool(Name = "check_milling_files", ReadOnly = true),
+     Description("Сравнить файлы перенесённого черновика Z/YX с исходным inventory по именам, размерам и SHA-256. " +
+        "Не загружает схему в MachineCore и не проверяет подлинность, движения или работу в CAM.")]
+    public static async Task<string> CheckMillingFiles(
+        [Description("Полный локальный путь к папке станка с XML и Images.")] string path,
+        [Description("Исходный объект inventory из create_milling_draft в формате mm.milling-files/1.")] JsonElement inventory,
+        CancellationToken cancellationToken) =>
+        JsonSerializer.Serialize(await MillingFileCheck.Compare(path, inventory, cancellationToken), JsonSerializerOptions.Web);
+
     [McpServerTool(Name = "create_milling_draft", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Создать черновик трёхосевой схемы Base → Y → X и Base → Z в новой временной папке. Каждое обращение создаёт отдельную копию. Для проверки входов используйте check_milling_export, для проверки шаблона — check_milling_resources. Проверяется чтение в MachineCore, без запуска СПРУТКАМ, проверки движений и CH.")]
     public static async Task<string> CreateMillingDraft(

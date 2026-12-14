@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Security.Cryptography;
-using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 using ModelContextProtocol;
@@ -17,26 +16,12 @@ internal static class ReferenceCheck
 
     internal static async Task<byte[]> Read(string path, CancellationToken token)
     {
-        if (!OperatingSystem.IsWindows() || string.IsNullOrEmpty(path) || path.Length < 7 ||
-            !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] is not ('/' or '\\') ||
-            !path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
-            throw new McpException(PathError);
-
-        var parts = path[3..].Split('/', '\\');
-        if (parts.Any(p => p.Length is 0 or > 255 || p.EndsWith('.') || p.EndsWith(' ') ||
-            p.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-            Regex.IsMatch(p, @"\A(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³]) *(?:\.|$)",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)))
+        if (string.IsNullOrEmpty(path) || !path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
             throw new McpException(PathError);
         try
         {
-            string root = path[..2] + "\\";
-            if (new DriveInfo(root).DriveType is not (DriveType.Fixed or DriveType.Removable))
-                throw new McpException(PathError);
-            return await LocalSnapshot.Read(AssemblyTools.LocalFile(root, string.Join('/', parts)),
-                "REFERENCE_XML", token);
+            return await LocalSnapshot.Read(LocalSnapshot.LocalPath(path, PathError), "REFERENCE_XML", token);
         }
-        catch (McpException ex) when (ex.Message == "MODEL_LINK") { throw new McpException(PathError); }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             throw new McpException("REFERENCE_XML_NOT_FOUND");

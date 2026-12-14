@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
 using ModelContextProtocol;
 
@@ -8,6 +9,25 @@ namespace MachineMakerMcp;
 internal static class LocalSnapshot
 {
     private const int Limit = 4 * 1024 * 1024;
+
+    internal static string LocalPath(string path, string error)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrEmpty(path) || path.Length < 4 ||
+            !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] is not ('/' or '\\'))
+            throw new McpException(error);
+
+        var parts = path[3..].Split('/', '\\');
+        if (parts.Any(p => p.Length is 0 or > 255 || p.EndsWith('.') || p.EndsWith(' ') ||
+            p.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            Regex.IsMatch(p, @"\A(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³]) *(?:\.|$)",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)))
+            throw new McpException(error);
+        string root = path[..2] + "\\";
+        if (new DriveInfo(root).DriveType is not (DriveType.Fixed or DriveType.Removable))
+            throw new McpException(error);
+        try { return AssemblyTools.LocalFile(root, string.Join('/', parts)); }
+        catch (McpException ex) when (ex.Message == "MODEL_LINK") { throw new McpException(error); }
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct FileStandardInfo
