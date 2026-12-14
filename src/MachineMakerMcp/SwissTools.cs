@@ -29,7 +29,7 @@ public static partial class SwissTools
     }
     internal sealed record StepLocalPart(string NodeId, string Model, string Sha256, string Branch,
         string ParentId, double[] ParentToX1RowMajor, double[] LocalMatrixRowMajor);
-    private static readonly JsonSerializerOptions Input = new()
+    internal static readonly JsonSerializerOptions Input = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         RespectRequiredConstructorParameters = true,
