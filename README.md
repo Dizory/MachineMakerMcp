@@ -2,13 +2,13 @@
 
 Локальный MCP-сервер для MachineMaker 19 и SprutCAM под Windows x64. Работает через stdio. Исследование форматов и кинематики находится в [отдельном репозитории](https://github.com/Dizory/MachineMaker19-Research).
 
-## Встроенная справка MM-07 и MM-08
+## Встроенная справка MM-07, MM-08 и MM-09
 
 В ветке `integration/mm-tools-v1` доступны два инструмента только для чтения. Они работают через stdio без установленного MachineMaker, сети и рабочей копии Research. Для проверки запустите сервер из исходного кода по инструкции ниже. В подписанном выпуске 0.1.0 справки пока нет.
 
 1. Вызовите `mm_knowledge_list()`. В ответе найдите точное совпадение кода в `codes` с учётом регистра. Темы с пустым массивом `codes` можно найти по ID или заголовку.
 2. Передайте ID в `mm_knowledge`, например `{"id":"swiss.manual_b"}`. Ответ содержит полный объект `topic`. При ошибке неизвестного ID можно сразу повторить запрос с ID из списка.
-3. При сравнении серверов проверьте `sourceCommit` обоих ответов и `revision` темы. В [общем наборе](https://github.com/anzory/MachineMaker19-Research/tree/6c174cd9fd91705df06ff69043a188e9649b1421/knowledge/topics) у `swiss.operation_channel` редакция 2, у остальных девяти тем редакция 1.
+3. Сравните `revision` темы и её источник. В списке используйте `sourceOverrides[id]`, если он задан, иначе `sourceCommit`. Ответ `mm_knowledge` сразу возвращает подходящий `sourceCommit`. К [десяти исходным темам](https://github.com/anzory/MachineMaker19-Research/tree/6c174cd9fd91705df06ff69043a188e9649b1421/knowledge/topics) добавлена [machine.card](https://github.com/anzory/MachineMaker19-Research/blob/36a19da14bf751ecc0e20c254f1b0378b060ada3/knowledge/topics/machine.card.json). У `swiss.operation_channel` редакция 2, у остальных тем редакция 1.
 
 | ID | Содержание | Коды диагностики |
 |---|---|---|
@@ -22,6 +22,9 @@
 | `swiss.tool1_enabled` | Как отключение Tool1 меняет список осевых гнёзд | — |
 | `swiss.tool_placement` | Как сопоставить изображение фрезы с её положением в операции | — |
 | `cldata.axis_matching` | Сопоставление осей XML с MultiGoto и MultiArc | — |
+| `machine.card` | Картинка и группа в окне выбора станка SprutCAM 20.4.1 | `card-image-unset`, `card-image-missing`, `card-group-unset` в sprutmm validate |
+
+У станка поля карточки `Image` и `Group` находятся непосредственно под `AbstractMachine`. У `Schema` атрибут `ImageFile` может ссылаться на значок, а элементы `ImageFile` внутри дерева указывают на модели OSD. Встроенная тема объясняет предупреждения sprutmm. Генератор черновиков MCP пока не добавляет карточку.
 
 В сборку включены только перечисленные файлы. Изменения в Research сами по себе не меняют встроенную справку. [Авторство, разрешения и исходные файлы](src/MachineMakerMcp/knowledge/NOTICE.md) указаны также в `knowledge/NOTICE.md` собранного сервера. Тесты сверяют SHA-256 исходных байтов, наличие сведений об авторе и ответы сервера в новом сеансе.
 
