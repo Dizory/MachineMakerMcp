@@ -1,0 +1,169 @@
+namespace MachineMakerMcp;
+
+// Structural subset only. No schema interpretation, reference expansion or decoding of
+// identifiers, comments or quoted fields. Do not retain partial counts on failure.
+internal static class StepPart21
+{
+    internal sealed record Summary(string Status, int DataSections, int EntityRecords, int ProductRecords,
+        int AssemblyUsageRecords);
+
+    internal static Summary Inspect(ReadOnlySpan<byte> bytes, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var reader = new Reader(bytes, token);
+        return reader.Scan() ?? new Summary("unrecognized", 0, 0, 0, 0);
+    }
+
+    private ref struct Reader(ReadOnlySpan<byte> bytes, CancellationToken token)
+    {
+        private readonly ReadOnlySpan<byte> data = bytes;
+        private readonly CancellationToken cancellation = token;
+        private int pos;
+        private int nextCheck = 16384;
+        private int entities, products, usages;
+
+        internal Summary? Scan()
+        {
+            if (data.StartsWith("\uFEFF"u8)) pos = 3;
+            if (!Statement("ISO-10303-21"u8) || !Statement("HEADER"u8) ||
+                !Header("FILE_DESCRIPTION"u8) || !Header("FILE_NAME"u8) || !Header("FILE_SCHEMA"u8))
+                return null;
+            while (!Statement("ENDSEC"u8))
+            {
+                if (!Name(out _) || !Arguments() || !Take(';')) return null;
+            }
+
+            int sections = 0;
+            while (Match("DATA"u8))
+            {
+                if (!Take(';') && !(Arguments() && Take(';'))) return null;
+                sections++;
+                while (Take('#'))
+                    if (!Entity()) return null;
+                if (!Statement("ENDSEC"u8)) return null;
+            }
+            if (sections == 0 || !Statement("END-ISO-10303-21"u8) || !Trivia() || pos != data.Length)
+                return null;
+            return new Summary("recognized", sections, entities, products, usages);
+        }
+
+        private bool Entity()
+        {
+            int start = pos;
+            while (pos < data.Length && char.IsAsciiDigit((char)data[pos])) Advance();
+            if (pos == start || !Take('=')) return false;
+            if (Take('('))
+            {
+                // In a complex instance, component names are not separate entity records.
+                do
+                {
+                    if (!Name(out _) || !Arguments()) return false;
+                } while (!Take(')'));
+            }
+            else
+            {
+                if (!Name(out var type) || !Arguments()) return false;
+                if (type.SequenceEqual("PRODUCT"u8)) products++;
+                else if (type.SequenceEqual("NEXT_ASSEMBLY_USAGE_OCCURRENCE"u8)) usages++;
+            }
+            entities++;
+            return Take(';');
+        }
+
+        private bool Header(scoped ReadOnlySpan<byte> name) => Match(name) && Arguments() && Take(';');
+
+        private bool Statement(scoped ReadOnlySpan<byte> keyword) => Match(keyword) && Take(';');
+
+        private bool Match(scoped ReadOnlySpan<byte> keyword)
+        {
+            if (!Trivia() || !data[pos..].StartsWith(keyword)) return false;
+            pos += keyword.Length;
+            return true;
+        }
+
+        private bool Take(char expected)
+        {
+            if (!Trivia() || pos == data.Length || data[pos] != expected) return false;
+            Advance();
+            return true;
+        }
+
+        private bool Name(out ReadOnlySpan<byte> name)
+        {
+            name = default;
+            if (!Trivia() || pos == data.Length || !char.IsAsciiLetterUpper((char)data[pos])) return false;
+            int start = pos;
+            while (pos < data.Length && (char.IsAsciiLetterUpper((char)data[pos]) ||
+                   char.IsAsciiDigit((char)data[pos]) || data[pos] == '_')) Advance();
+            name = data[start..pos];
+            return true;
+        }
+
+        // Iterative scanning keeps stack use independent of nesting depth.
+        private bool Arguments()
+        {
+            if (!Take('(')) return false;
+            int depth = 1;
+            while (Trivia() && pos < data.Length)
+            {
+                byte c = data[pos];
+                Advance();
+                switch (c)
+                {
+                    case (byte)'(':
+                        depth++;
+                        break;
+                    case (byte)')':
+                        if (--depth == 0) return true;
+                        break;
+                    case (byte)'\'':
+                    case (byte)'"':
+                        if (!Quoted(c)) return false;
+                        break;
+                    case (byte)';' or (byte)'/' or < 32 or > 126:
+                        return false;
+                }
+            }
+            return false;
+        }
+
+        private bool Quoted(byte delimiter)
+        {
+            while (pos < data.Length)
+            {
+                byte c = data[pos];
+                Advance();
+                if (c == 0) return false;
+                if (c != delimiter) continue;
+                if (delimiter != '\'' || pos == data.Length || data[pos] != '\'') return true;
+                Advance(); // Two apostrophes inside a string stand for one literal apostrophe.
+            }
+            return false;
+        }
+
+        private bool Trivia()
+        {
+            while (pos < data.Length)
+            {
+                if (data[pos] is 9 or 10 or 13 or 32)
+                {
+                    Advance();
+                    continue;
+                }
+                if (!data[pos..].StartsWith("/*"u8)) break;
+                pos += 2;
+                while (pos < data.Length && !data[pos..].StartsWith("*/"u8)) Advance();
+                if (pos == data.Length) return false;
+                pos += 2;
+            }
+            return true;
+        }
+
+        private void Advance()
+        {
+            if (++pos < nextCheck) return;
+            cancellation.ThrowIfCancellationRequested();
+            nextCheck = pos + 16384;
+        }
+    }
+}

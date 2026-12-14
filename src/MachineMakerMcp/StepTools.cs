@@ -17,6 +17,49 @@ public static class StepTools
 
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
+    private static async Task<byte[]> ReadSource(string path, int limit, CancellationToken token)
+    {
+        if (string.IsNullOrEmpty(path) || !(path.EndsWith(".step", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".stp", StringComparison.OrdinalIgnoreCase)))
+            throw new McpException("STEP_PATH");
+        string local;
+        try { local = LocalSnapshot.LocalPath(path, "STEP_PATH"); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        { throw new McpException("STEP_NOT_FOUND"); }
+        return await LocalSnapshot.Read(local, "STEP", token, limit);
+    }
+
+    [McpServerTool(Name = "inspect_step_source", ReadOnly = true, Destructive = false),
+     Description("Прочитать локальный STEP до 64 МиБ без конвертера. Возвращает SHA-256 всех байтов, размер, " +
+        "структурные признаки Part 21 и поддержку файла текущим импортом по хешу. " +
+        "Счётчики записей не определяют число деталей. Единицы неизвестны. Геометрия не проверяется.")]
+    public static async Task<string> InspectStepSource(
+        [Description("Абсолютный локальный путь к .step или .stp")] string path,
+        CancellationToken cancellationToken = default)
+    {
+        const int inspectionLimit = 64 * 1024 * 1024;
+        await Gate.WaitAsync(cancellationToken);
+        try
+        {
+            byte[] data = await ReadSource(path, inspectionLimit, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            string sourceSha256 = Digest(data);
+            string? profile = StepWorker.Profile(sourceSha256, data.Length);
+            var part21 = StepPart21.Inspect(data, cancellationToken);
+            return JsonSerializer.Serialize(new
+            {
+                schema = "mm.step-source/1", sourceSha256, size = data.Length, profile,
+                importSupported = profile != null,
+                importBlocker = data.Length > StepWorker.SourceLimit ? "STEP_TOO_LARGE" :
+                    profile == null ? "STEP_FIXTURE_REQUIRED" : null,
+                units = "unknown", converterRun = false, part21
+            }, JsonSerializerOptions.Web);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException)
+        { throw new McpException("STEP_READ_FAILED"); }
+        finally { Gate.Release(); }
+    }
+
     [McpServerTool(Name = "import_step_assembly", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Экспериментальный импорт только девяти контрольных STEP на проверенных сборках 19 и 20. " +
         "Поддерживаются Pair, Twin CD и Twin DC в мм, см и м. Манифест и OSD временные до конца сеанса. " +
@@ -30,18 +73,10 @@ public static class StepTools
         cancellationToken.ThrowIfCancellationRequested();
         if (sourceSha256 is not { Length: 64 } || !sourceSha256.All(char.IsAsciiHexDigitLower))
             throw new McpException("STEP_DIGEST_FORMAT");
-        if (string.IsNullOrEmpty(path) || !(path.EndsWith(".step", StringComparison.OrdinalIgnoreCase)
-                || path.EndsWith(".stp", StringComparison.OrdinalIgnoreCase)))
-            throw new McpException("STEP_PATH");
-
         await Gate.WaitAsync(cancellationToken);
         try
         {
-            string local;
-            try { local = LocalSnapshot.LocalPath(path, "STEP_PATH"); }
-            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
-            { throw new McpException("STEP_NOT_FOUND"); }
-            var input = await LocalSnapshot.Read(local, "STEP", cancellationToken, StepWorker.SourceLimit);
+            var input = await ReadSource(path, StepWorker.SourceLimit, cancellationToken);
             if (Digest(input) != sourceSha256) throw new McpException("STEP_DIGEST_MISMATCH");
             if (!StepWorker.Supports(sourceSha256, input.Length)) throw new McpException("STEP_FIXTURE_REQUIRED");
             return await Import(input, sourceSha256, Installation(), cancellationToken);

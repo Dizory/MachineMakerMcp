@@ -32,16 +32,27 @@ internal static class StepWorker
         "pair.step (LogSTEP).txt", "pair (LogSTEP).txt"
     };
 
-    private static (int Length, int Models, int Nodes19, int Nodes20) Fixture(string digest) => digest switch
+    private static (int Length, int Models, int Nodes19, int Nodes20, string? Profile) Fixture(string digest) => digest switch
     {
-        Pair or PairCm => (3757, 2, 4, 6),
-        PairM => (3751, 2, 4, 6),
-        TwinCD or TwinDC or TwinCmCD or TwinCmDC => (SourceLimit, 4, 10, 14),
-        TwinMCD or TwinMDC => (4992, 4, 10, 14),
+        Pair => (3757, 2, 4, 6, "Pair-mm"),
+        PairCm => (3757, 2, 4, 6, "Pair-cm"),
+        PairM => (3751, 2, 4, 6, "Pair-m"),
+        TwinCD => (SourceLimit, 4, 10, 14, "Twin-CD-mm"),
+        TwinDC => (SourceLimit, 4, 10, 14, "Twin-DC-mm"),
+        TwinCmCD => (SourceLimit, 4, 10, 14, "Twin-CD-cm"),
+        TwinCmDC => (SourceLimit, 4, 10, 14, "Twin-DC-cm"),
+        TwinMCD => (4992, 4, 10, 14, "Twin-CD-m"),
+        TwinMDC => (4992, 4, 10, 14, "Twin-DC-m"),
         _ => default
     };
 
-    internal static bool Supports(string digest, int length) => length > 0 && Fixture(digest).Length == length;
+    internal static string? Profile(string digest, int length)
+    {
+        var fixture = Fixture(digest);
+        return fixture.Length == length ? fixture.Profile : null;
+    }
+
+    internal static bool Supports(string digest, int length) => Profile(digest, length) != null;
 
     internal static bool IsMillimeterTwin(string digest) => digest is TwinCD or TwinDC;
 
@@ -49,7 +60,7 @@ internal static class StepWorker
 
     private static (int Models, int Nodes) Shape(string version, string digest)
     {
-        var (length, models, nodes19, nodes20) = Fixture(digest);
+        var (length, models, nodes19, nodes20, _) = Fixture(digest);
         if (length == 0)
             throw new InvalidDataException();
         return version switch
