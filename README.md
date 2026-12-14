@@ -24,6 +24,8 @@
 
 Первые два запроса работают без MachineMaker, сети и плагинов. Сборку XML запускайте отдельно с исходными `assemblyArguments`. Подставлять в них созданные изображения не нужно. Если временный каталог удалён, снова вызовите `prepare_swiss_control_example` и возьмите новые аргументы.
 
+После сборки передайте поля `auditArguments` в `audit_machine_files`. Добавьте `expectedAxes` из `assemblyArguments` и `"swissHeadAnglesDeg": [0, 45.25, 52, 90]`. В `swissHeads[2].surfaceSeparation.gapMm` ожидается зазор по проекции около 0,295 мм. При 90° проекции не позволяют подтвердить зазор. Без CH значение `complete` останется `false`.
+
 В [исходном комплекте](https://github.com/Dizory/MachineMaker19-Research/tree/52a126b2edde6417779fe5ba4c432050ce4b295c/contracts/swiss/type-a-control) опубликованы контрольные хеши и порядок проверки. Пример добавлен после беты 0.2.0. В нём нет оболочек CH. Движения и столкновения в SprutCAM остаются непроверенными.
 
 ## Встроенная справка MM-07, MM-08 и MM-09
@@ -950,7 +952,11 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 В `swissHead.xmlAxisParameters` возвращаются девять записей в порядке X1, Y1, Z1, C1, X2, Y2, Z2, C2, B. Например, при запросе 90° у B с исходным углом 45.25° запись сохраняет `"initialValue": 45.25`. Модель на самой оси для чтения параметров не требуется.
 
-Чтобы повторно сверить XML со спецификацией, добавьте к сохранённым `auditArguments` два поля, `swissHeadDeg` и исходный `expectedAxes` в формате `assemble_swiss_osd_package`. Подойдёт и подмножество строк. Для каждой строки инструмент ищет точное имя `axis` с учётом регистра, сравнивает `min`, `max` и, если указан `home`, сравнивает его с `initialValue`. Без угла вернётся `SWISS_HEAD_ANGLE_REQUIRED`, при дублировании осей или неверном формате спецификации — `SWISS_EXPECTED_AXES_INVALID`.
+Для сравнения нескольких статических положений передайте `"swissHeadAnglesDeg": [0, 45.25, 52, 90]`. Каждый OSD читается один раз. В ответе `swissHeads` содержит по одному объекту формата `swissHead` на каждый угол в порядке запроса, даже если угол один. Ссылки на модели, `uniqueBytes`, `imageComparison` и `xmlAxisComparison` общие для всех положений. Промежуточные положения сервер не рассчитывает.
+
+Массив принимает от одного до четырёх разных углов. Пустой массив, превышение лимита, повтор угла или одновременная передача `swissHeadDeg` и `swissHeadAnglesDeg` дают `SWISS_HEAD_ANGLES`. Угол вне диапазона 0…90° даёт `SWISS_CONTACT_RANGE`.
+
+Чтобы повторно сверить XML со спецификацией, добавьте к сохранённым `auditArguments` один из параметров угла и исходный `expectedAxes` в формате `assemble_swiss_osd_package`. Подойдёт и подмножество строк. Для каждой строки инструмент ищет точное имя `axis` с учётом регистра, сравнивает `min`, `max` и, если указан `home`, сравнивает его с `initialValue`. Без угла вернётся `SWISS_HEAD_ANGLE_REQUIRED`, при дублировании осей или неверном формате спецификации — `SWISS_EXPECTED_AXES_INVALID`.
 
 В корневом поле `xmlAxisComparison` счётчики `expectedCount`, `comparedCount` и `comparedFields` показывают число запрошенных осей, число осей с доступными значениями и число сравнённых чисел. В `differences` перечислены расхождения, например `{"axis":"B","field":"home","expected":90,"actual":45.25}`. В `unresolved` попадают строки с недоступными данными и их статусом, включая `unsupported` для неизвестной оси. Любая запись в этих списках даёт `matches=false`. Сравнение касается только запрошенных чисел. Единицы, родитель, знак и прочие свойства кинематики при повторном аудите не проверяются. Поле `complete` по-прежнему относится к файлам модели. Без `expectedAxes` поле `xmlAxisComparison` отсутствует.
 
@@ -979,7 +985,7 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 Положение моделей доступно до создания CH. Проверка файлов остаётся прежней, при отсутствии обязательных оболочек возвращается `complete=false`. Для проверки пары по CH используйте `check_swiss_ch_pair`. Без параметра `swissHeadDeg` ответ не содержит `swissHead`.
 
-Оба расчёта позы опираются на штатную кинематику AxisB из SwissTemplate. Допускаются явные значения `Scale=1`, `AxisType=Rotary` и `ParameterName=AxisBPos`. При другом значении, дублировании этих параметров или переопределении `Matrix`, `Direction`, `Point` либо `DesignTimeAxisValue` сервер возвращает `SWISS_CONTACT_LAYOUT`. Например, при `Scale=-1` направление поворота меняется. Для проверки самих файлов вызовите `audit_machine_files` без `swissHeadDeg`.
+Оба расчёта позы опираются на штатную кинематику AxisB из SwissTemplate. Допускаются явные значения `Scale=1`, `AxisType=Rotary` и `ParameterName=AxisBPos`. При другом значении, дублировании этих параметров или переопределении `Matrix`, `Direction`, `Point` либо `DesignTimeAxisValue` сервер возвращает `SWISS_CONTACT_LAYOUT`. Например, при `Scale=-1` направление поворота меняется. Для проверки самих файлов вызовите `audit_machine_files` без параметров угла и `expectedAxes`.
 
 Для [первого этапа приёмки](https://github.com/Dizory/MachineMaker19-Research/blob/integration/mm-tools-v1/mcp.md#приёмка-первой-полной-модели) передайте **значение `auditArguments` из ответа `assemble_swiss_osd_package`** как аргументы вызова `audit_machine_files`. Дополнительная обёртка не нужна. Функция доступна в ветке разработки после 0.2.0. Сборка сама аудит не запускает.
 

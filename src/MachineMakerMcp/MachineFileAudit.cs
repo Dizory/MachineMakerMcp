@@ -77,10 +77,13 @@ public static partial class OsdTools
             "Укажите SHA-256 итогового OSD в нижнем регистре. Можно добавить schemaPath от Schema до родителя " +
             "и schemaIndex с нуля. При расхождениях смотрите imageComparison.differences.")]
         MachineImagePin[]? expectedImages = null,
-        [Description("Только с swissHeadDeg. Спецификация expectedAxes из assemble_swiss_osd_package. " +
+        [Description("Только с swissHeadDeg или swissHeadAnglesDeg. Спецификация expectedAxes из assemble_swiss_osd_package. " +
             "В xmlAxisComparison сравниваются по axis только числа min, max и заданный home с XML. " +
             "Без проверки единиц и кинематики. Результат не влияет на complete.")]
-        JsonElement? expectedAxes = null) => Run(cancellationToken, async () =>
+        JsonElement? expectedAxes = null,
+        [Description("От 1 до 4 разных углов ручной B от 0 до 90° включительно. Указывайте отдельно от swissHeadDeg. " +
+            "Вернёт swissHeads в порядке запроса по одним и тем же файлам. Только статические положения.")]
+        double[]? swissHeadAnglesDeg = null) => Run(cancellationToken, async () =>
     {
         if (requiredBodies is not { Length: > 0 and <= LinksCountLimit } ||
             requiredBodies.Any(id => !ValidParentId(id)) ||
@@ -91,28 +94,37 @@ public static partial class OsdTools
              expectedImages.Any(pin => !ValidImagePin(pin)) ||
              expectedImages.Select(pin => pin.ParentId).Distinct(StringComparer.Ordinal).Count() != expectedImages.Length))
             throw new McpException("MACHINE_EXPECTED_IMAGES");
-        if (expectedAxes != null && swissHeadDeg == null) throw new McpException("SWISS_HEAD_ANGLE_REQUIRED");
+        if (swissHeadAnglesDeg != null)
+        {
+            if (swissHeadDeg != null || swissHeadAnglesDeg.Length is < 1 or > 4 ||
+                swissHeadAnglesDeg.Distinct().Count() != swissHeadAnglesDeg.Length)
+                throw new McpException("SWISS_HEAD_ANGLES");
+            if (swissHeadAnglesDeg.Any(angle => angle is not (>= 0 and <= 90)))
+                throw new McpException("SWISS_CONTACT_RANGE");
+        }
+        if (expectedAxes != null && swissHeadDeg == null && swissHeadAnglesDeg == null)
+            throw new McpException("SWISS_HEAD_ANGLE_REQUIRED");
         var axisSpec = expectedAxes is { } rows ? SwissAxisComparison.ParseXmlExpectations(rows) : null;
 
         byte[] xml = await Snapshot(path, sourceSha256, cancellationToken, ".xml", limit: LinksXmlLimit);
         string folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
         var occurrences = ParseLinks(xml, cancellationToken, includeSchemaPaths: true);
         ContactSetup? setup = null;
-        SwissTools.ContactFrame? frame = null;
-        SwissSurfaceProjections? surfaces = null;
+        SwissSurfaceProjections[] heads = [];
         ILookup<string, OsdExchange.SurfaceBounds>? projections = null;
-        if (swissHeadDeg is double angle)
+        if (swissHeadDeg != null || swissHeadAnglesDeg != null)
         {
-            if (!(angle is >= 0 and <= 90)) throw new McpException("SWISS_CONTACT_RANGE");
+            if (swissHeadDeg is double angle && angle is not (>= 0 and <= 90))
+                throw new McpException("SWISS_CONTACT_RANGE");
             if (occurrences.Count(l => l.ParentId == "AxisX1") != 1 ||
                 occurrences.Count(l => l.ParentId == "AxisB") != 1)
                 throw new McpException("SWISS_CONTACT_LAYOUT");
             setup = ContactSettings(xml, readAudit: true);
-            frame = SwissTools.HeadFrame(setup, angle);
-            surfaces = new(frame);
-            // Either part may reference a shared file, even one first seen on another node.
+            double[] angles = swissHeadAnglesDeg ?? [swissHeadDeg!.Value];
+            heads = angles.Select(a => new SwissSurfaceProjections(SwissTools.HeadFrame(setup, a))).ToArray();
+            // Register all poses before the first read, even when both branches share another node's file.
             projections = occurrences.Where(l => l.ParentId is "AxisX1" or "AxisB")
-                .SelectMany(l => l.ParentId == "AxisX1" ? surfaces.Fixed : surfaces.Rotating,
+                .SelectMany(l => heads.SelectMany(h => l.ParentId == "AxisX1" ? h.Fixed : h.Rotating),
                     (l, bounds) => (l.Reference, bounds))
                 .ToLookup(p => RelativeModel(p.Reference ?? "", ".osd") ?? "",
                     p => p.bounds, StringComparer.OrdinalIgnoreCase);
@@ -173,7 +185,7 @@ public static partial class OsdTools
                 matches = differences.Length == 0, expectedCount = expectedImages.Length,
                 matchedCount = expectedImages.Length - differences.Length, differences
             }, JsonSerializerOptions.Web);
-        if (setup is null || frame is null || surfaces is null) return response;
+        if (setup is null) return response;
         if (axisSpec != null)
             response["xmlAxisComparison"] = JsonSerializer.SerializeToNode(
                 axisSpec.CompareXmlParameters(setup.XmlAxisParameters!), JsonSerializerOptions.Web);
@@ -181,12 +193,25 @@ public static partial class OsdTools
         // Use the matrices from the exact OSD snapshots reported above. A missing surface has no pose.
         var fixedImage = byParent["AxisX1"].Single().Osd;
         var movingImage = byParent["AxisB"].Single().Osd;
+        if (swissHeadAnglesDeg is null)
+            response["swissHead"] = JsonSerializer.SerializeToNode(
+                AuditHeadPose(setup, heads[0], fixedImage, movingImage), JsonSerializerOptions.Web);
+        else
+            response["swissHeads"] = JsonSerializer.SerializeToNode(
+                heads.Select(h => AuditHeadPose(setup, h, fixedImage, movingImage)), JsonSerializerOptions.Web);
+        return response;
+    });
+
+    private static object AuditHeadPose(ContactSetup setup, SwissSurfaceProjections surfaces,
+        LinkTarget fixedImage, LinkTarget movingImage)
+    {
+        var frame = surfaces.Frame;
         var fixedToX1 = SwissTools.PlaceHeadImage(frame.First, fixedImage.Status == "ok" ? fixedImage.LocalMatrix : null);
         var rotatingToX1 = SwissTools.PlaceHeadImage(frame.Second, movingImage.Status == "ok" ? movingImage.LocalMatrix : null);
         static OsdSnaps.Preview? Preview(LinkTarget image, double[]? pose) =>
             pose is null ? null : OsdSnaps.PlacePreview(image.SnapSamples!, image.SnapCount, pose);
 
-        response["swissHead"] = JsonSerializer.SerializeToNode(new
+        return new
         {
             frame = "X1", units = "mm", setup.InitialDeg, setup.DesignDeg, setup.CenterInX1Mm,
             angleDeg = frame.Angle, effectiveDeg = frame.Effective, frame.Holders, setup.XmlAxisParameters,
@@ -195,7 +220,6 @@ public static partial class OsdTools
             rotatingBoundsMm = rotatingToX1 is null ? null : surfaces.Rotating[0].Limits,
             surfaceSeparation = surfaces.Measure(fixedToX1, rotatingToX1),
             fixedSnaps = Preview(fixedImage, fixedToX1), rotatingSnaps = Preview(movingImage, rotatingToX1)
-        }, JsonSerializerOptions.Web);
-        return response;
-    });
+        };
+    }
 }

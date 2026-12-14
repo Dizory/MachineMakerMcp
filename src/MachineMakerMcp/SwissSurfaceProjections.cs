@@ -6,6 +6,7 @@ namespace MachineMakerMcp;
 internal sealed class SwissSurfaceProjections(SwissTools.ContactFrame frame)
 {
     internal sealed record Separation(string Status, double? GapMm, double[]? NormalInX1);
+    internal SwissTools.ContactFrame Frame => frame;
 
     // In a head frame the fixed node is X1 itself. The rotating node is B.
     internal Bounds[] Fixed { get; } = [new(frame.First), new(X1ToB(frame.Second))];

@@ -385,6 +385,52 @@ public sealed class SwissContactTests : IDisposable
     }
 
     [Fact]
+    public async Task AuditBatchMatchesSinglePosesInRequestedOrder()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml.Replace("b.osd", "x.osd"));
+        string[] required = ["AxisX1", "AxisB"];
+        double[] angles = [45, 0, 90, 37];
+        var audit = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            required, swissHeadAnglesDeg: angles));
+
+        Assert.False(audit.TryGetProperty("swissHead", out _));
+        Assert.Equal(new FileInfo(Path.Combine(root.FullName, "x.osd")).Length,
+            audit.GetProperty("uniqueBytes").GetInt64());
+        var heads = audit.GetProperty("swissHeads");
+        Assert.Equal(angles, heads.EnumerateArray().Select(head => head.GetProperty("angleDeg").GetDouble()));
+        for (int i = 0; i < angles.Length; i++)
+        {
+            var single = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+                required, swissHeadDeg: angles[i]));
+            Assert.Equal(single.GetProperty("swissHead").GetRawText(), heads[i].GetRawText());
+        }
+
+        EqualBounds(heads[1].GetProperty("fixedBoundsMm"), [12.5,-30.25,52.75], [22.5,-20.25,62.75]);
+        EqualBounds(heads[1].GetProperty("rotatingBoundsMm"), [65.25,-55.5,15.25], [75.25,-45.5,25.25]);
+    }
+
+    [Fact]
+    public async Task AuditBatchWithOneAngleKeepsArrayAndComparesExpectedAxes()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml);
+        string[] required = ["AxisX1", "AxisB"];
+        var expectedAxes = XmlAxisSpec(ExpectedXmlAxis);
+        var audit = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            required, expectedAxes: expectedAxes, swissHeadAnglesDeg: [90]));
+        var single = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            required, swissHeadDeg: 90, expectedAxes: expectedAxes));
+
+        Assert.False(audit.TryGetProperty("swissHead", out _));
+        var head = Assert.Single(audit.GetProperty("swissHeads").EnumerateArray());
+        Assert.Equal(single.GetProperty("swissHead").GetRawText(), head.GetRawText());
+        var comparison = audit.GetProperty("xmlAxisComparison");
+        Assert.Equal(1, comparison.GetProperty("expectedCount").GetInt32());
+        Assert.Equal(single.GetProperty("xmlAxisComparison").GetRawText(), comparison.GetRawText());
+    }
+
+    [Fact]
     public async Task ProjectsSharedHeadImageInBothFrames()
     {
         if (!OperatingSystem.IsWindows()) return;
