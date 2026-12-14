@@ -8,7 +8,18 @@ internal static class SwissNative
 {
     private const string TemplateName = "Type A (X2 - Y)";
 
-    internal sealed record ReadBack(string EditorVersion, bool TurnBlockEnabled, bool AxialBlockEnabled);
+    internal sealed record Holder(int Number, string Axis, string Block, string NodeType, string Connection, bool Enabled);
+
+    internal sealed record HolderReadback(int SocketNodeCount, int ToolBlockCount, Holder X1Turn, Holder BTools1)
+    {
+        // GetSocketNodes lists a different node type. Only the block children identify the holders.
+        internal bool IsValid() => SocketNodeCount >= 0 && ToolBlockCount == 6 &&
+            X1Turn == new Holder(7, "X1", "X1TurnBlockNode", "ToolHolderNode", "Fixed", true) &&
+            BTools1 == new Holder(11, "B", "BTools1BlockNode", "ToolHolderNode", "Fixed", true);
+    }
+
+    internal sealed record ReadBack(string EditorVersion, bool TurnBlockEnabled, bool AxialBlockEnabled,
+        HolderReadback HolderReadback);
 
     internal static async Task<ReadBack> Save(string folder, string id, string guid, double initial,
         double design, double[] centerInX1Mm, double thicknessMm, SwissTools.ManualB expected)
@@ -142,8 +153,24 @@ internal static class SwissNative
         if (restored.AxialToolsThickness != thicknessMm ||
             ((IEnumerable)restored.BTools2BlockNode.GetChilds()).Cast<object>().Any())
             throw new InvalidDataException("SWISS_HOLDER_READBACK_FAILED");
-        var turn = CheckHolder((object)restored.X1TurnBlockNode, 7);
-        var axial = CheckHolder((object)restored.BTools1BlockNode, 11);
+        var blocks = ((IEnumerable)restored.GetToolsBlockNodes()).Cast<object>().ToArray();
+        (object Node, Holder Report) CheckHolder(dynamic block, object parent, string name)
+        {
+            var holders = ((IEnumerable)block.GetChilds()).Cast<object>().ToArray();
+            if (blocks.Count(item => ReferenceEquals(item, (object)block)) != 1 ||
+                !ReferenceEquals((object)block.GetParent(), parent) ||
+                holders.Length != 1 || holders[0].GetType() != holderType ||
+                !ReferenceEquals((object)((dynamic)holders[0]).GetParent(), (object)block) ||
+                !AtPosition(holders[0], 1, 2, 3))
+                throw new InvalidDataException("SWISS_HOLDER_READBACK_FAILED");
+            dynamic child = holders[0];
+            return (holders[0], new Holder((int)child.N, (string)((dynamic)parent).AxisParameters.Address,
+                name, holderType.Name, (string)child.GetIncomingConnectionType().ToString(), (bool)child.Enabled));
+        }
+        var turn = CheckHolder((object)restored.X1TurnBlockNode, (object)x1, "X1TurnBlockNode");
+        var axial = CheckHolder((object)restored.BTools1BlockNode, (object)b, "BTools1BlockNode");
+        var report = new HolderReadback((int)restored.GetSocketNodes().Count, blocks.Length, turn.Report, axial.Report);
+        if (!report.IsValid()) throw new InvalidDataException("SWISS_HOLDER_READBACK_FAILED");
         // Check the restored frames in X1 independently of the visual model matrices.
         dynamic basis = restored.GetNodeRealWorldD(x1, null);
         void CheckFrame(dynamic node, double[] wanted)
@@ -160,10 +187,10 @@ internal static class SwissNative
             }
         }
         CheckFrame(b, expected.AxisB);
-        CheckFrame(turn, expected.Lathe7);
-        CheckFrame(axial, expected.Axial11);
+        CheckFrame(turn.Node, expected.Lathe7);
+        CheckFrame(axial.Node, expected.Axial11);
         // The block flags after loading are distinct from the Tool1.Enabled fields in XML.
-        return new ReadBack(editorVersion, restored.X1TurnBlockNode.Enabled, restored.BTools1BlockNode.Enabled);
+        return new ReadBack(editorVersion, restored.X1TurnBlockNode.Enabled, restored.BTools1BlockNode.Enabled, report);
     }
 
     private static void SetPosition(object location, Type vector, double x, double y, double z)
@@ -201,15 +228,6 @@ internal static class SwissNative
                     throw new InvalidDataException("SWISS_TREE_READBACK_FAILED");
             }
         }
-    }
-
-    private static object CheckHolder(dynamic block, int number)
-    {
-        var holders = ((IEnumerable)block.GetChilds()).Cast<dynamic>().ToArray();
-        if (holders.Length != 1 || holders[0].N != number ||
-            !AtPosition((object)holders[0], 1, 2, 3))
-            throw new InvalidDataException("SWISS_HOLDER_READBACK_FAILED");
-        return holders[0];
     }
 
     private static bool AtPosition(dynamic node, double x, double y, double z)

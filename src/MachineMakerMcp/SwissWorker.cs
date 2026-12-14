@@ -108,7 +108,7 @@ internal static class SwissWorker
         return await DraftProcess.Run(true, job, TimeSpan.FromSeconds(60), cancellationToken, async (text, workspace, token) =>
         {
             var result = JsonSerializer.Deserialize<Receipt>(text, Strict);
-            if (result == null || !Path.IsPathFullyQualified(result.Directory) ||
+            if (result?.ReadBack?.HolderReadback?.IsValid() != true || !Path.IsPathFullyQualified(result.Directory) ||
                 !string.Equals(Path.GetDirectoryName(Path.GetFullPath(result.Directory)), workspace,
                     StringComparison.OrdinalIgnoreCase) || result.ReadBack.EditorVersion is not ("19.0.0.5" or "20.0.1.7"))
                 throw new McpException("SWISS_READBACK_FAILED");
@@ -122,6 +122,7 @@ internal static class SwissWorker
                 template = "Type A (X2 - Y)", units = "mm",
                 sourceSha256, manifestSha256, result.Directory, temporary = true, result.Id, result.Guid,
                 xmlPath = Path.Combine(result.Directory, result.Id + ".xml"), result.ReadBack.EditorVersion,
+                result.ReadBack.HolderReadback,
                 restoredBlockEnabled = new
                 {
                     x1Turn = result.ReadBack.TurnBlockEnabled, bTools1 = result.ReadBack.AxialBlockEnabled

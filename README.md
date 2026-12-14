@@ -369,7 +369,7 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 В ответе `mm.swiss-facet-draft/1` поле `xmlPath` указывает на схему, `occurrences` связывает детали с диапазонами граней, а `inventory` перечисляет три сохранённых файла. В `images` поле `sourceOsdSha256` относится к собранному OSD до сохранения, `sha256` — к файлу после записи MachineCore. Округление матрицы при записи меняет хеш. Для дальнейшей сверки пользуйтесь итоговым перечнем. Каталог черновика остаётся во временной папке после закрытия сеанса.
 
-При загрузке MachineCore восстановил позиции гнёзд. В XML у них `Tool1.Enabled=True`, но оба флага `restoredBlockEnabled` у восстановленных блоков равны `false`. Доступность инструментов, движения и столкновения в CAM требуют отдельной проверки.
+При загрузке MachineCore восстановил позиции гнёзд. В ответе [holderReadback](#проверка-держателей-после-загрузки) показаны обе цепочки от оси до держателя и число блоков. Доступность инструментов, движения и столкновения в CAM требуют отдельной проверки.
 
 ### Две половины блока из STEP
 
@@ -458,7 +458,20 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 Ответ `mm.swiss-draft/1` содержит `directory`, `xmlPath`, `id`, `guid`, `editorVersion`, два входных хеша и массив `images`. Для каждой детали `model` указывает относительный путь в черновике, `localMatrixRowMajor` задаёт запрошенную локальную позу. В `inventory.files` записаны пути, размеры и SHA-256 всех трёх **конечных** файлов. MachineCore может изменить младшие разряды элементов Matrix. Содержимое вне матрицы должно совпадать побайтно. Папка остаётся после штатного закрытия сеанса. Для дальнейшей работы скопируйте её целиком вместе с `Images` и сохраните ответ отдельно.
 
-При повторном чтении проверяются дерево, угол, центр, номера гнёзд и матрицы B, №7 и №11 в X1. В контрольных XML у обоих гнёзд `Tool1.Enabled=True`. После загрузки в MachineCore у самих блоков получены `restoredBlockEnabled.x1Turn=false` и `restoredBlockEnabled.bTools1=false`. Это разные свойства. Доступность инструмента в операции CAM требует отдельной проверки. Флаги `editorVerified`, `camVerified`, `motionChecked` и `chChecked` остаются `false`.
+При повторном чтении проверяются дерево, угол, центр, номера гнёзд и матрицы B, №7 и №11 в X1.
+
+### Проверка держателей после загрузки
+
+В ответах `create_swiss_step_draft`, `create_swiss_grouped_draft` и `create_swiss_facet_draft` поле `holderReadback` показывает результат чтения новой схемы в MachineCore. Для контрольного Type A (X2 - Y) получены следующие значения.
+
+| Поле | Ось | Блок | Номер | Тип узла | Связь | enabled |
+|---|---|---|---|---|---|---|
+| `x1Turn` | X1 | X1TurnBlockNode | 7 | ToolHolderNode | Fixed | true |
+| `bTools1` | B | BTools1BlockNode | 11 | ToolHolderNode | Fixed | true |
+
+`toolBlockCount=6` включает и незаполненные блоки. `socketNodeCount=0` относится к отдельному списку `GetSocketNodes()`. Держатели проверяются по прямым дочерним узлам блоков, включая обратную ссылку на родителя. Отсутствие нужного держателя прерывает создание черновика.
+
+В XML у каждой первой позиции `Tool1.Enabled=True`. В MachineCore у обоих держателей `enabled=true`, а у их блоков `restoredBlockEnabled.x1Turn=false` и `restoredBlockEnabled.bTools1=false`. Для подтверждения доступности инструмента нужна отдельная проверка в операции CAM. Флаги `editorVerified`, `camVerified`, `motionChecked` и `chChecked` остаются `false`.
 
 ### Две детали на каждой половине Swiss
 
