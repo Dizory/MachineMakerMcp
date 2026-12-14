@@ -8,7 +8,7 @@ namespace MachineMakerMcp;
 [McpServerToolType]
 public static class KnowledgeTools
 {
-    private const string SourceCommit = "a80263d5a3e8ec73bbe55bb732a399df7ea387b1";
+    private const string SourceCommit = "158bb2a434a9e6bbfe7190efc7a5d5d3d3f7be21";
     private static readonly Dictionary<string, JsonElement> Topics = LoadTopics();
 
     private static Dictionary<string, JsonElement> LoadTopics()

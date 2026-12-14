@@ -18,6 +18,9 @@
     <EmbeddedResource Include="knowledge/step.assembly.json" LogicalName="knowledge.step.assembly.json" />
     <EmbeddedResource Include="knowledge/swiss.manual_b.json" LogicalName="knowledge.swiss.manual_b.json" />
     <EmbeddedResource Include="knowledge/swiss.tool_connectors.json" LogicalName="knowledge.swiss.tool_connectors.json" />
+    <EmbeddedResource Include="knowledge/swiss.operation_channel.json" LogicalName="knowledge.swiss.operation_channel.json" />
+    <EmbeddedResource Include="knowledge/swiss.tool1_enabled.json" LogicalName="knowledge.swiss.tool1_enabled.json" />
+    <EmbeddedResource Include="knowledge/swiss.tool_placement.json" LogicalName="knowledge.swiss.tool_placement.json" />
     <None Update="knowledge/NOTICE.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
