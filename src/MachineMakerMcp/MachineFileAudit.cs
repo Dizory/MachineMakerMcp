@@ -5,7 +5,7 @@ using ModelContextProtocol.Server;
 
 namespace MachineMakerMcp;
 
-public sealed record MachineImagePin(string ParentId, string Sha256);
+public sealed record MachineImagePin(string ParentId, string Sha256, string[]? SchemaPath = null, int? SchemaIndex = null);
 
 public static partial class OsdTools
 {
@@ -13,6 +13,20 @@ public static partial class OsdTools
 
     private static bool ValidParentId(string? id) =>
         !string.IsNullOrWhiteSpace(id) && id.Length <= 255 && id.Trim() == id;
+
+    private static bool ValidImagePin(MachineImagePin? pin)
+    {
+        if (pin is null || !ValidParentId(pin.ParentId) || pin.Sha256 is not { Length: 64 } ||
+            !pin.Sha256.All(char.IsAsciiHexDigitLower)) return false;
+        if (pin.SchemaPath is not { } path) return pin.SchemaIndex is null;
+        return pin.SchemaIndex is not < 0 && path.Length is > 0 and < LinksDepthLimit &&
+            path[^1] == pin.ParentId && path.All(ValidParentId);
+    }
+
+    private static bool MatchesSchema(MachineImagePin pin, LinkOccurrence link) =>
+        pin.SchemaPath is null || link.SchemaPath is { } path &&
+            (pin.SchemaIndex == null || pin.SchemaIndex == link.SchemaIndex) &&
+            pin.SchemaPath.SequenceEqual(path, StringComparer.Ordinal);
 
     private static ImageDifference[] CompareImages(MachineImagePin[] expected, ILookup<string?, MachineLink> byParent)
     {
@@ -29,6 +43,7 @@ public static partial class OsdTools
                 > 1 => "ambiguous_link",
                 _ when image?.Status is not ("ok" or "metadata_only" or "no_surface") => "osd_unavailable",
                 _ when image.Sha256 != pin.Sha256 => "sha256_mismatch",
+                _ when !MatchesSchema(pin, matches.First().Source) => "schema_path_mismatch",
                 _ => null
             };
             if (status != null) differences.Add(new(pin.ParentId, status, pin.Sha256, image?.Sha256));
@@ -57,7 +72,8 @@ public static partial class OsdTools
             "surfaceSeparation показывает зазор проекций AxisX1 и AxisB, если он найден. Без расчёта столкновений.")]
         double? swissHeadDeg = null, CancellationToken cancellationToken = default,
         [Description("Необязательно, от 1 до 512 пар parentId и sha256 из сохранённой сборки. " +
-            "Укажите SHA-256 итогового OSD в нижнем регистре. При расхождениях смотрите imageComparison.differences.")]
+            "Укажите SHA-256 итогового OSD в нижнем регистре. Можно добавить schemaPath от Schema до родителя " +
+            "и schemaIndex с нуля. При расхождениях смотрите imageComparison.differences.")]
         MachineImagePin[]? expectedImages = null) => Run(cancellationToken, async () =>
     {
         if (requiredBodies is not { Length: > 0 and <= LinksCountLimit } ||
@@ -66,14 +82,13 @@ public static partial class OsdTools
             throw new McpException("MACHINE_REQUIRED_BODIES");
         if (expectedImages != null &&
             (expectedImages.Length is 0 or > LinksCountLimit ||
-             expectedImages.Any(pin => pin is null || !ValidParentId(pin.ParentId) ||
-                 pin.Sha256 is not { Length: 64 } || !pin.Sha256.All(char.IsAsciiHexDigitLower)) ||
+             expectedImages.Any(pin => !ValidImagePin(pin)) ||
              expectedImages.Select(pin => pin.ParentId).Distinct(StringComparer.Ordinal).Count() != expectedImages.Length))
             throw new McpException("MACHINE_EXPECTED_IMAGES");
 
         byte[] xml = await Snapshot(path, sourceSha256, cancellationToken, ".xml", limit: LinksXmlLimit);
         string folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
-        var occurrences = ParseLinks(xml, cancellationToken);
+        var occurrences = ParseLinks(xml, cancellationToken, includeSchemaPaths: true);
         ContactSetup? setup = null;
         SwissTools.ContactFrame? frame = null;
         SwissSurfaceProjections? surfaces = null;
@@ -129,7 +144,7 @@ public static partial class OsdTools
             requiredBodies = bodies,
             links = links.Select(link => new
             {
-                link.Source.ParentId, link.ReferencesValid,
+                link.Source.ParentId, link.Source.SchemaPath, link.Source.SchemaIndex, link.ReferencesValid,
                 osd = new
                 {
                     link.Source.Reference, link.Osd.Status, link.Osd.Sha256, link.Osd.ByteCount, link.Osd.SurfaceTriangles

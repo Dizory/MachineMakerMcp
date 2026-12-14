@@ -48,6 +48,91 @@ public sealed class MachineImagePinTests : IDisposable
     }
 
     [Fact]
+    public async Task DetectsMovedBranchAndWrongSchemaIndexWithUnchangedImageHashes()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var images = WriteImages();
+        string fixedHash = OsdTools.Hash(images[0]);
+        string rotatingHash = OsdTools.Hash(images[1]);
+        const string xml = """
+            <Schema>
+              <AxisY1>
+                <AxisX1>
+                  <ImageFile DefaultValue="x1.osd"/>
+                  <AxisB><ImageFile DefaultValue="b.osd"/></AxisB>
+                </AxisX1>
+              </AxisY1>
+            </Schema>
+            """;
+        MachineImagePin[] pins =
+        [
+            new("AxisX1", fixedHash, ["Schema", "AxisY1", "AxisX1"]),
+            new("AxisB", rotatingHash, ["Schema", "AxisY1", "AxisX1", "AxisB"], 0)
+        ];
+        var original = WriteMachine(xml);
+        Assert.Empty(Differences(await Audit(original, pins), 2, 2).EnumerateArray());
+
+        var moved = WriteMachine(xml.Replace(
+            """<AxisB><ImageFile DefaultValue="b.osd"/></AxisB>""", "", StringComparison.Ordinal)
+            .Replace(
+                "</AxisY1>",
+                """<Branch ID="Alternate"><AxisB><ImageFile DefaultValue="b.osd"/></AxisB></Branch></AxisY1>""",
+                StringComparison.Ordinal));
+        Assert.NotEqual(original.Digest, moved.Digest);
+        var difference = Differences(await Audit(moved, pins), 2, 1)[0];
+        AssertDifference(difference, "AxisB", "schema_path_mismatch", rotatingHash, rotatingHash);
+
+        var hashesOnly = await Audit(moved, [new("AxisX1", fixedHash), new("AxisB", rotatingHash)]);
+        Assert.Empty(Differences(hashesOnly, 2, 2).EnumerateArray());
+
+        string[] movedPath = ["Schema", "AxisY1", "Alternate", "AxisB"];
+        Assert.Empty(Differences(await Audit(moved, [new("AxisB", rotatingHash, movedPath)]), 1, 1).EnumerateArray());
+        var wrongIndex = await Audit(moved, [new("AxisB", rotatingHash, movedPath, 1)]);
+        AssertDifference(Differences(wrongIndex, 1, 0)[0], "AxisB", "schema_path_mismatch", rotatingHash, rotatingHash);
+    }
+
+    [Fact]
+    public async Task ReportsPathsForMultipleSchemaRootsAndNullsOutsideSchema()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var images = WriteImages();
+        var machine = WriteMachine("""
+            <Machine>
+              <AxisOutside><ImageFile DefaultValue="x1.osd"/></AxisOutside>
+              <Schema>
+                <Schema ID="Inner"><AxisY2><ImageFile/></AxisY2></Schema>
+                <AxisX1><ImageFile DefaultValue="x1.osd"/></AxisX1>
+              </Schema>
+              <Schema/>
+              <SCType ID="Schema">
+                <SCType ID="AxisY1"><AxisB><ImageFile DefaultValue="b.osd"/></AxisB></SCType>
+              </SCType>
+            </Machine>
+            """);
+        string hash = OsdTools.Hash(images[0]);
+        var report = await Audit(machine, [new("AxisOutside", hash, ["Schema", "AxisOutside"])]);
+        AssertDifference(Differences(report, 1, 0)[0], "AxisOutside", "schema_path_mismatch", hash, hash);
+        var links = report.GetProperty("links").EnumerateArray()
+            .ToDictionary(link => link.GetProperty("parentId").GetString()!);
+        Assert.Equal(JsonValueKind.Null, links["AxisOutside"].GetProperty("schemaPath").ValueKind);
+        Assert.Equal(JsonValueKind.Null, links["AxisOutside"].GetProperty("schemaIndex").ValueKind);
+        AssertSchemaLocation(links["AxisX1"], ["Schema", "AxisX1"], 0);
+        AssertSchemaLocation(links["AxisY2"], ["Inner", "AxisY2"], 1);
+        AssertSchemaLocation(links["AxisB"], ["Schema", "AxisY1", "AxisB"], 3);
+    }
+
+    [Fact]
+    public async Task BoundsRepeatedSchemaAncestorsAcrossAllLinks()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var ancestor = new string('A', 128);
+        var images = string.Concat(Enumerable.Repeat("<ImageFile/>", 512));
+        var machine = WriteMachine($"<Schema><SCType ID='{ancestor}'><AxisX1>{images}</AxisX1></SCType></Schema>");
+        var error = await Assert.ThrowsAsync<McpException>(() => Audit(machine));
+        Assert.Equal("MACHINE_SCHEMA_PATH_LIMIT", error.Message);
+    }
+
+    [Fact]
     public async Task ReportsMissingAndAmbiguousLinksAndUnavailableFile()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -110,7 +195,15 @@ public sealed class MachineImagePinTests : IDisposable
             [new("AxisX1", digest[..63])],
             [new("AxisX1", digest + "a")],
             [new("AxisX1", digest.ToUpperInvariant())],
-            [new("AxisX1", digest[..63] + "g")]
+            [new("AxisX1", digest[..63] + "g")],
+            [new("AxisX1", digest, [])],
+            [new("AxisX1", digest, ["Schema", "", "AxisX1"])],
+            [new("AxisX1", digest, ["Schema", " ", "AxisX1"])],
+            [new("AxisX1", digest, ["Schema", "AxisB"])],
+            [new("AxisX1", digest, ["Schema", "AxisX1"], -1)],
+            [new("AxisX1", digest, SchemaIndex: 0)],
+            [new("AxisX1", digest, ["Schema", "Left", "AxisX1"], 0),
+             new("AxisX1", digest, ["Schema", "Right", "AxisX1"], 1)]
         ];
         foreach (var pins in invalid)
         {
@@ -118,6 +211,12 @@ public sealed class MachineImagePinTests : IDisposable
                 OsdTools.AuditMachineFiles("", "", ["AxisX1"], expectedImages: pins));
             Assert.Equal("MACHINE_EXPECTED_IMAGES", error.Message);
         }
+    }
+
+    private static void AssertSchemaLocation(JsonElement link, string[] path, int index)
+    {
+        Assert.Equal(path, link.GetProperty("schemaPath").Deserialize<string[]>());
+        Assert.Equal(index, link.GetProperty("schemaIndex").GetInt32());
     }
 
     private static JsonElement Differences(JsonElement report, int expectedCount, int matchedCount)

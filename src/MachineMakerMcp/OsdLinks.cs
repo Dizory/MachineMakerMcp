@@ -13,7 +13,8 @@ public static partial class OsdTools
     private const int LinksDepthLimit = 64;
     private const int LinksCountLimit = 512;
 
-    private sealed record LinkOccurrence(string[] NodePath, string? Reference, string? ParentId, string? ChReference);
+    private sealed record LinkOccurrence(string[] NodePath, string? Reference, string? ParentId, string? ChReference,
+        string[]? SchemaPath, int? SchemaIndex);
     private sealed record LinkTarget(string Status, string? Sha256 = null, string? PayloadSha256 = null,
         int? ByteCount = null, bool? MetadataOnly = null, int? SurfaceTriangles = null,
         ChStream.Summary? HullData = null, double[]? LocalMatrix = null, int SnapCount = 0,
@@ -60,11 +61,13 @@ public static partial class OsdTools
         };
     });
 
-    private static List<LinkOccurrence> ParseLinks(byte[] xml, CancellationToken token)
+    private static List<LinkOccurrence> ParseLinks(byte[] xml, CancellationToken token, bool includeSchemaPaths = false)
     {
         var links = new List<LinkOccurrence>();
         var ids = new string?[LinksDepthLimit];
         var names = new string[LinksDepthLimit];
+        var schemas = new (int Depth, int Index)?[LinksDepthLimit];
+        int nextSchema = 0, remainingPathChars = 65_536;
         var pending = new Stack<PendingLink>();
         using var buffer = new MemoryStream(xml, writable: false);
         using var reader = XmlReader.Create(buffer, new XmlReaderSettings
@@ -87,6 +90,12 @@ public static partial class OsdTools
                 {
                     ids[depth] = reader.GetAttribute("ID");
                     names[depth] = reader.LocalName;
+                    if (includeSchemaPaths)
+                    {
+                        // Keep the nearest schema per depth so empty, nested and sibling roots stay distinct.
+                        bool root = reader.LocalName == "Schema" || reader.LocalName == "SCType" && ids[depth] == "Schema";
+                        schemas[depth] = root ? (depth, nextSchema++) : depth == 0 ? null : schemas[depth - 1];
+                    }
                     if (reader.LocalName != "ImageFile") continue;
                     if (links.Count == LinksCountLimit)
                         throw new McpException("OSD_LINKS_COUNT_LIMIT");
@@ -97,7 +106,21 @@ public static partial class OsdTools
                         pending.Push(new PendingLink(depth, links.Count, new StringBuilder()));
                     // Built-in Swiss axes use element names. Custom SCType nodes use explicit IDs.
                     string? parentId = depth == 0 ? null : ids[depth - 1] ?? names[depth - 1];
-                    links.Add(new LinkOccurrence(nodePath, reference, parentId, reader.GetAttribute("CHFileName")));
+                    string[]? schemaPath = null;
+                    if (schemas[depth] is { } schema)
+                    {
+                        // One long ancestor can repeat in hundreds of links. Bound the total reported path size.
+                        schemaPath = new string[depth - schema.Depth];
+                        for (int i = schema.Depth; i < depth; i++)
+                        {
+                            string part = ids[i] is { Length: > 0 } id ? id : names[i];
+                            remainingPathChars -= part.Length;
+                            if (remainingPathChars < 0) throw new McpException("MACHINE_SCHEMA_PATH_LIMIT");
+                            schemaPath[i - schema.Depth] = part;
+                        }
+                    }
+                    links.Add(new LinkOccurrence(nodePath, reference, parentId, reader.GetAttribute("CHFileName"),
+                        schemaPath, schemas[depth]?.Index));
                 }
                 else if (pending.TryPeek(out PendingLink? link))
                 {
