@@ -16,7 +16,7 @@ public static partial class OsdTools
     private sealed record LinkOccurrence(string[] NodePath, string? Reference, string? ParentId, string? ChReference);
     private sealed record LinkTarget(string Status, string? Sha256 = null, string? PayloadSha256 = null,
         int? ByteCount = null, bool? MetadataOnly = null, int? SurfaceTriangles = null,
-        ChStream.Summary? HullData = null);
+        ChStream.Summary? HullData = null, double[]? LocalMatrix = null);
     private sealed record LinkResult(LinkOccurrence Occurrence, string? RelativePath, LinkTarget Target);
     private sealed record PendingLink(int Depth, int Index, StringBuilder Text);
 
@@ -193,7 +193,7 @@ public static partial class OsdTools
                 string status = surface.DegenerateCount == null ? "surface_range" :
                     surface.TriangleCount == surface.DegenerateCount ? "no_surface" : "ok";
                 return new LinkTarget(status, summary.sha256, summary.payloadSha256, bytes.Length, false,
-                    surface.TriangleCount);
+                    surface.TriangleCount, LocalMatrix: summary.matrixRowMajor);
             }
             return new LinkTarget(summary.metadataOnly ? "metadata_only" : "ok", summary.sha256,
                 summary.payloadSha256, bytes.Length, summary.metadataOnly);

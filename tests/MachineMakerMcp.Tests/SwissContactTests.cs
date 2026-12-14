@@ -41,6 +41,109 @@ public sealed class SwissContactTests : IDisposable
     private static readonly double[] B = [0,0,-1,5, 0,1,0,14, 1,0,0,0, 0,0,0,1];
 
     [Fact]
+    public async Task AuditsSwissHeadPoseWithoutCollisionHulls()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml);
+        string[] required = ["AxisX1", "AxisB"];
+        var original = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest, required));
+        Assert.False(original.TryGetProperty("swissHead", out _));
+
+        var audit = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            required, swissHeadDeg: 90));
+        Assert.False(audit.GetProperty("complete").GetBoolean());
+        Assert.False(audit.GetProperty("collisionsChecked").GetBoolean());
+        var links = audit.GetProperty("links");
+        Assert.Equal(2, links.GetArrayLength());
+        Assert.All(links.EnumerateArray(), link =>
+        {
+            Assert.Equal(12, link.GetProperty("osd").GetProperty("surfaceTriangles").GetInt32());
+            Assert.Equal("unassigned", link.GetProperty("ch").GetProperty("status").GetString());
+        });
+
+        var head = audit.GetProperty("swissHead");
+        Assert.Equal("X1", head.GetProperty("frame").GetString());
+        Assert.Equal("mm", head.GetProperty("units").GetString());
+        Assert.Equal(0, head.GetProperty("initialDeg").GetDouble());
+        Assert.Equal(0, head.GetProperty("designDeg").GetDouble());
+        Assert.Equal(90, head.GetProperty("angleDeg").GetDouble());
+        Assert.Equal(90, head.GetProperty("effectiveDeg").GetDouble());
+        var fixedToX1 = head.GetProperty("fixedToX1").Deserialize<double[]>()!;
+        var rotatingToX1 = head.GetProperty("rotatingToX1").Deserialize<double[]>()!;
+        EqualValues(X, fixedToX1);
+        double[] expectedRotating = [1,0,0,12.5, 0,0,-1,-20.25, 0,1,0,51.75, 0,0,0,1];
+        EqualValues(expectedRotating, rotatingToX1);
+
+        // B maps vertex (10,0,0) to (5,14,10). In X1 at zero the point is
+        // (22.5,-11.25,32.75). About the pivot its Y/Z offsets go from (14,-5) to (5,14).
+        EqualValues([22.5,-30.25,52.75], Place(fixedToX1, 10, 0, 0));
+        EqualValues([22.5,-20.25,51.75], Place(rotatingToX1, 10, 0, 0));
+
+        var (missingPath, missingDigest) = WriteOsdOnlyAudit(Xml.Replace("x.osd", "missing.osd")
+            .Replace("""<InitialValue DefaultValue="0"/>""",
+                """<InitialValue DefaultValue="15"/><DesignTimeValue DefaultValue="90"/>"""));
+        var missing = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(missingPath,
+            missingDigest, required, swissHeadDeg: 90)).GetProperty("swissHead");
+        Assert.Equal(JsonValueKind.Null, missing.GetProperty("fixedToX1").ValueKind);
+        Assert.Equal(15, missing.GetProperty("initialDeg").GetDouble());
+        Assert.Equal(90, missing.GetProperty("designDeg").GetDouble());
+        Assert.Equal(0, missing.GetProperty("effectiveDeg").GetDouble());
+        EqualValues([1,0,0,12.5, 0,1,0,-11.25, 0,0,1,32.75, 0,0,0,1],
+            missing.GetProperty("rotatingToX1").Deserialize<double[]>()!);
+
+        static double[] Place(double[] matrix, double x, double y, double z) =>
+            [
+                matrix[0] * x + matrix[1] * y + matrix[2] * z + matrix[3],
+                matrix[4] * x + matrix[5] * y + matrix[6] * z + matrix[7],
+                matrix[8] * x + matrix[9] * y + matrix[10] * z + matrix[11]
+            ];
+
+        static void EqualValues(double[] expected, double[] actual)
+        {
+            Assert.Equal(expected.Length, actual.Length);
+            for (int i = 0; i < expected.Length; i++)
+                Assert.Equal(expected[i], actual[i], 8);
+        }
+    }
+
+    [Fact]
+    public async Task EmptyFixedAxisRetainsItsLinkWithoutInventingAnImagePose()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml);
+        var image = Path.Combine(root.FullName, "x.osd");
+        var data = File.ReadAllBytes(image);
+        OsdExchange.Read(data, default, out int offset);
+        File.WriteAllBytes(image, data[..(offset + 129)]);
+        var report = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            ["AxisB"], swissHeadDeg: 0));
+        var link = Assert.Single(report.GetProperty("links").EnumerateArray(),
+            item => item.GetProperty("parentId").GetString() == "AxisX1");
+        Assert.True(link.GetProperty("referencesValid").GetBoolean());
+        Assert.Equal("metadata_only", link.GetProperty("osd").GetProperty("status").GetString());
+        var head = report.GetProperty("swissHead");
+        Assert.Equal(JsonValueKind.Null, head.GetProperty("fixedToX1").ValueKind);
+        Assert.Equal(16, head.GetProperty("rotatingToX1").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task RejectsSwissHeadAuditOutsideManualProfileOrRange()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml);
+        await Reject("SWISS_CONTACT_RANGE",
+            () => OsdTools.AuditMachineFiles(path, digest, ["AxisX1", "AxisB"], swissHeadDeg: 91));
+
+        var (wrongProfilePath, wrongProfileDigest) = WriteOsdOnlyAudit(Xml.Replace("Manual", "Auto"));
+        await Reject("SWISS_CONTACT_LAYOUT",
+            () => OsdTools.AuditMachineFiles(wrongProfilePath, wrongProfileDigest,
+                ["AxisX1", "AxisB"], swissHeadDeg: 90));
+        var (customPath, customDigest) = WriteOsdOnlyAudit(Xml.Replace("<AxisB>", "<AxisB><Matrix/>"));
+        await Reject("SWISS_CONTACT_LAYOUT",
+            () => OsdTools.AuditMachineFiles(customPath, customDigest, ["AxisX1", "AxisB"], swissHeadDeg: 0));
+    }
+
+    [Fact]
     public async Task ReproducesGoodwaySw20WithLocalChMakerCopy()
     {
         var path = Environment.GetEnvironmentVariable("MM_TEST_GOODWAY_XML");
@@ -298,10 +401,25 @@ public sealed class SwissContactTests : IDisposable
         return OsdTools.CheckSwissChPair(path, OsdTools.Hash(File.ReadAllBytes(path)), x, b, first, second);
     }
 
-    private SwissBodyHashes Write(string name, double[] matrix)
+    private (string Path, string Digest) WriteOsdOnlyAudit(string xml)
+    {
+        WriteOsd("x", X);
+        WriteOsd("b", B);
+        var path = Path.Combine(root.FullName, "audit.xml");
+        File.WriteAllText(path, xml.Replace("x.ch", "").Replace("b.ch", ""));
+        return (path, OsdTools.Hash(File.ReadAllBytes(path)));
+    }
+
+    private byte[] WriteOsd(string name, double[] matrix)
     {
         byte[] image = OsdMeshWriter.Encode(Cube, matrix, "SprutCAM", [1,1,1], default);
         File.WriteAllBytes(Path.Combine(root.FullName, name + ".osd"), image);
+        return image;
+    }
+
+    private SwissBodyHashes Write(string name, double[] matrix)
+    {
+        byte[] image = WriteOsd(name, matrix);
         using var buffer = new MemoryStream();
         using var writer = new BinaryWriter(buffer);
         writer.Write("SprutCAM: CH stream file (version 1.00)");

@@ -35,17 +35,28 @@ public static partial class SwissTools
         }
     }
 
+    internal static ContactFrame HeadFrame(OsdTools.ContactSetup setup, double angle)
+    {
+        var manual = CalculateManualB(new Setup(angle, setup.DesignDeg, setup.CenterInX1Mm,
+            setup.ThicknessMm), HolderPositions.Default);
+        return new(manual.FixedTransform, manual.AxisB, angle, manual.EffectiveDeg);
+    }
+
+    internal static double[]? PlaceHeadImage(double[] nodeToX1, double[]? local)
+    {
+        if (local is null) return null;
+        if (!AssemblyTools.IsRigid(local)) throw new McpException("OSD_SOURCE_MATRIX");
+        var placed = ApplyRotation(nodeToX1, local);
+        if (!AssemblyTools.IsRigid(placed)) throw new McpException("POSE_MATRIX");
+        return placed;
+    }
+
     internal static (ContactPose Separation, ContactPose Overlap, bool Matches) CompareContacts(
         OsdTools.ContactSetup setup, HullContact.Hull[] fixedHulls, HullContact.Hull[] rotatingHulls,
         double separatedDeg, double overlapDeg, double toleranceMm, CancellationToken token)
     {
-        ContactFrame Frame(double angle)
-        {
-            var manual = CalculateManualB(new Setup(angle, setup.DesignDeg, setup.CenterInX1Mm,
-                setup.ThicknessMm), HolderPositions.Default);
-            return new(manual.FixedTransform, manual.AxisB, angle, manual.EffectiveDeg);
-        }
-        return CompareContactFrames(fixedHulls, rotatingHulls, Frame(separatedDeg), Frame(overlapDeg), toleranceMm, token);
+        return CompareContactFrames(fixedHulls, rotatingHulls, HeadFrame(setup, separatedDeg),
+            HeadFrame(setup, overlapDeg), toleranceMm, token);
     }
 
     internal static (ContactPose Separation, ContactPose Overlap, bool Matches) CompareContactFrames(

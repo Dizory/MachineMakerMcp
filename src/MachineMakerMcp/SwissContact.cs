@@ -120,6 +120,11 @@ public static partial class OsdTools
         var schema = One(machine, "Schema");
         var x1 = One(One(schema, "AxisY1"), "AxisX1");
         var b = One(x1, "AxisB");
+        // HeadFrame derives the B pose from the built-in type and dimensions only.
+        // A custom transform on this joint would invalidate both the preview and the CH poses.
+        if (b.Elements().Any(n => n.Name.LocalName is "Matrix" or "Direction" ||
+            (string?)n.Attribute("ID") is "Matrix" or "Direction"))
+            throw new McpException(error);
         if ((string?)x1.Attribute("ID") is not (null or "AxisX1") ||
             (string?)b.Attribute("ID") is not (null or "AxisB"))
             throw new McpException(error);

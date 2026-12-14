@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text.Json;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
@@ -21,7 +22,10 @@ public static partial class OsdTools
         [Description("Полный локальный путь к XML станка.")] string path,
         [Description("SHA-256 XML, 64 строчные шестнадцатеричные цифры.")] string sourceSha256,
         [Description("От 1 до 512 разных ID прямых родителей ImageFile. При отсутствии ID укажите имя элемента, например AxisX1 и AxisB.")]
-        string[] requiredBodies, CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
+        string[] requiredBodies,
+        [Description("Для Swiss Type A можно указать угол ручной B от 0 до 90°. " +
+            "Вернёт в swissHead позы поверхностей AxisX1 и AxisB в X1 по XML и OSD, без расчёта столкновений.")]
+        double? swissHeadDeg = null, CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
     {
         if (requiredBodies is not { Length: > 0 and <= LinksCountLimit } ||
             requiredBodies.Any(id => string.IsNullOrWhiteSpace(id) || id.Length > 255 || id.Trim() != id) ||
@@ -31,6 +35,15 @@ public static partial class OsdTools
         byte[] xml = await Snapshot(path, sourceSha256, cancellationToken, ".xml", limit: LinksXmlLimit);
         string folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
         var occurrences = ParseLinks(xml, cancellationToken);
+        ContactSetup? setup = null;
+        if (swissHeadDeg is double angle)
+        {
+            if (!(angle is >= 0 and <= 90)) throw new McpException("SWISS_CONTACT_RANGE");
+            if (occurrences.Count(l => l.ParentId == "AxisX1") != 1 ||
+                occurrences.Count(l => l.ParentId == "AxisB") != 1)
+                throw new McpException("SWISS_CONTACT_LAYOUT");
+            setup = ContactSettings(xml);
+        }
         var reader = new LinkReader(folder, cancellationToken, audit: true);
         var links = new List<MachineLink>(occurrences.Count);
         foreach (var occurrence in occurrences)
@@ -57,7 +70,7 @@ public static partial class OsdTools
             return new { id, status, linkCount = count };
         }).ToArray();
 
-        return new
+        var audit = new
         {
             schema = "mm.machine-files/1", sourceSha256, reader.UniqueBytes, linkCount = links.Count,
             complete = bodies.All(body => body.status == "ok") && links.All(link => link.ReferencesValid),
@@ -77,5 +90,20 @@ public static partial class OsdTools
             }).ToArray(),
             branchActivityChecked = false, shapeMatchChecked = false, motionChecked = false, collisionsChecked = false
         };
+        if (setup is null) return audit;
+
+        // Use the matrices from the exact OSD snapshots reported above. A missing surface has no pose.
+        var frame = SwissTools.HeadFrame(setup, swissHeadDeg!.Value);
+        var fixedImage = byParent["AxisX1"].Single().Osd;
+        var movingImage = byParent["AxisB"].Single().Osd;
+        var response = JsonSerializer.SerializeToNode(audit, JsonSerializerOptions.Web)!.AsObject();
+        response["swissHead"] = JsonSerializer.SerializeToNode(new
+        {
+            frame = "X1", units = "mm", setup.InitialDeg, setup.DesignDeg, setup.CenterInX1Mm,
+            angleDeg = frame.Angle, effectiveDeg = frame.Effective,
+            fixedToX1 = SwissTools.PlaceHeadImage(frame.First, fixedImage.Status == "ok" ? fixedImage.LocalMatrix : null),
+            rotatingToX1 = SwissTools.PlaceHeadImage(frame.Second, movingImage.Status == "ok" ? movingImage.LocalMatrix : null)
+        }, JsonSerializerOptions.Web);
+        return response;
     });
 }
