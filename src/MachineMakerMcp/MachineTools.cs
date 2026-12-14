@@ -123,7 +123,7 @@ public static class MachineTools
     }
 
     // Validate record boundaries before handing the stream to the native-format reader.
-    static bool IsMetadataOnly(ReadOnlySpan<byte> data, OsdLines? lines = null, CancellationToken token = default)
+    internal static bool IsMetadataOnly(ReadOnlySpan<byte> data, OsdLines? lines = null, CancellationToken token = default)
     {
         if (data[..100].IndexOf("OpenGL stream file (version 2.00)"u8) < 0 ||
             (lines != null && BinaryPrimitives.ReadInt32LittleEndian(data[101..]) != 2))
@@ -165,5 +165,44 @@ public static class MachineTools
             return true;
         if (mode != 0 || primitives == 0) throw new InvalidDataException("Нет завершённой сетки OSD.");
         return false;
+    }
+
+    [McpServerTool(Name = "compare_osd_placement", ReadOnly = true, Destructive = false, Idempotent = true),
+     Description("Сравнить два OSD 2.00 до и после обмена с SolidCraft. Проверить SHA-256, " +
+        "начальную Matrix, поток после Matrix, число привязок Snap и границы поверхности с учётом Matrix. " +
+        "Схема станка не применяется. Совпадение границ не гарантирует совпадения формы.")]
+    public static async Task<string> CompareOsdPlacement(
+        [Description("Локальный путь к исходному OSD")] string beforePath,
+        [Description("SHA-256 всех исходных байтов, 64 строчные шестнадцатеричные цифры")] string beforeSha256,
+        [Description("Локальный путь к результату обмена")] string afterPath,
+        [Description("SHA-256 всех байтов результата, 64 строчные шестнадцатеричные цифры")] string afterSha256,
+        CancellationToken cancellationToken = default)
+    {
+        await Gate.WaitAsync(cancellationToken);
+        try
+        {
+            var before = await Snapshot(beforePath, beforeSha256);
+            var after = await Snapshot(afterPath, afterSha256);
+            return OsdExchange.Compare(before, after, cancellationToken);
+        }
+        catch (InvalidDataException) { throw new McpException("OSD_INVALID"); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        { throw new McpException("OSD_NOT_FOUND"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        { throw new McpException("OSD_READ_FAILED"); }
+        finally { Gate.Release(); }
+
+        async Task<byte[]> Snapshot(string path, string digest)
+        {
+            if (digest is not { Length: 64 } || !digest.All(char.IsAsciiHexDigitLower))
+                throw new McpException("OSD_DIGEST_FORMAT");
+            if (string.IsNullOrEmpty(path) || !path.EndsWith(".osd", StringComparison.OrdinalIgnoreCase))
+                throw new McpException("OSD_PATH");
+            var local = LocalSnapshot.LocalPath(path, "OSD_PATH");
+            var data = await LocalSnapshot.Read(local, "OSD", cancellationToken, 32 * 1024 * 1024);
+            if (Convert.ToHexStringLower(SHA256.HashData(data)) != digest)
+                throw new McpException("OSD_DIGEST_MISMATCH");
+            return data;
+        }
     }
 }
