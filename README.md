@@ -813,9 +813,30 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 ### Ручная B на пакете OSD
 
-`preview_swiss_osd_package(path, manifestSha256, setup, assemblyToX1, bindings)` рассчитывает статические позы Swiss Type A (X2 - Y) без MachineMaker. Используйте исходный пакет в мм при равных углах. Matrix каждого OSD должна размещать его геометрию в общей системе сборки. Параметры `setup` те же, что у `preview_swiss_manual_b`. Объект `assemblyToX1` содержит `frame="X1"`, `units="mm"` и жёсткую `matrixRowMajor`. Передайте до 256 привязок `{nodeId,branch}`, по одной на каждое вхождение с моделью.
+`preview_swiss_osd_package(path, manifestSha256, setup, assemblyToX1, bindings, holderSnaps?)` рассчитывает статические позы Swiss Type A (X2 - Y) без MachineMaker. Используйте исходный пакет в мм при равных углах. Matrix каждого OSD должна размещать его геометрию в общей системе сборки. Параметры `setup` те же, что у `preview_swiss_manual_b`. Объект `assemblyToX1` содержит `frame="X1"`, `units="mm"` и жёсткую `matrixRowMajor`. Передайте до 256 привязок `{nodeId,branch}`, по одной на каждое вхождение с моделью.
 
 Ветка `fixed` остаётся на AxisX1, ветка `rotating` следует за AxisB. `neutralMatrixRowMajor` равна произведению assemblyToX1 и Matrix файла, `matrixRowMajor` даёт итоговую позу в X1 при разнице углов initialDeg − designDeg. В `snapPreview` показаны первые восемь привязок в X1. Для следующего угла используйте исходный пакет. Расчёт не создаёт XML и не проверяет движение в CAM.
+
+### Центры крепления по точкам Snap
+
+Чтобы рассчитать координаты двух держателей, добавьте в `previewArguments` из `prepare_swiss_control_example` следующий объект на верхнем уровне запроса `preview_swiss_osd_package`.
+
+```json
+{
+  "holderSnaps": {
+    "lathe7":  { "nodeId": "/Items/3", "index": 0 },
+    "axial11": { "nodeId": "/Items/2", "index": 0 }
+  }
+}
+```
+
+Для №7 выберите вхождение на `fixed`, для №11 на `rotating`. Номер `index` отсчитывается с нуля среди первых восьми записей Snap **исходного OSD**. Нужна точка с кодом 8. Линии и дуги занимают свои номера. В примере обе точки после объединения имеют индекс 8 в своих ветвях, а для выбора по исходным моделям используйте 0.
+
+В `holderSelection.holderSnaps` возвращается ваш выбор. В `holderSelection.points` уже учтены Matrix файла, положение сборки и поворот B. Координаты даны в X1 в миллиметрах. Поле `holderSelection.localization` содержит результат `localize_swiss_holders`. В нём есть точные `holderPositionsMm` и вариант для записи `xmlCandidate`, если он представим. Проверьте отклонения `xmlCandidate.deltaInX1Mm` перед переносом `xmlCandidate.holderPositionsMm` в `setup` для сборки. Инструмент не изменяет файлы и не выбирает допуск.
+
+В этом примере локальные координаты после округления равны `[30.25, -52.75, -17.5]` для №7 и `[-14, -40, 5]` для №11. Углы кубов служат тестовыми точками. Расчёт не определяет пригодность крепления.
+
+Если переданы и `holderSnaps`, и `setup.holderPositionsMm`, вернётся `SWISS_HOLDER_SNAP_CONFLICT`. Неполная или неверно оформленная пара даёт `SWISS_HOLDER_SNAP_FORMAT`. Неизвестный узел, неверная ветвь, индекс вне предпросмотра или выбор линии либо дуги дают `SWISS_HOLDER_SNAP_SOURCE`.
 
 ### Локальные OSD для двух частей головки
 

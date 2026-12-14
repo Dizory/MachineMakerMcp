@@ -15,6 +15,9 @@ public sealed class SwissOsdPackageTests
     private const string Wire = "/Items/3";
     private const string Identity = "[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]";
     private const string IdentityPose = """{"frame":"X1","units":"mm","matrixRowMajor":""" + Identity + "}";
+    private const string RotatedAssemblyPose = """
+        {"frame":"X1","units":"mm","matrixRowMajor":[0,-1,0,10,1,0,0,20,0,0,1,30,0,0,0,1]}
+        """;
     private const string FullBindings = """
         [
           {"nodeId":"/Items/3","branch":"fixed"},
@@ -34,11 +37,7 @@ public sealed class SwissOsdPackageTests
     {
         if (!OperatingSystem.IsWindows()) return;
         using var package = new Package();
-        const string assemblyToX1 = """
-            {"frame":"X1","units":"mm","matrixRowMajor":[0,-1,0,10,1,0,0,20,0,0,1,30,0,0,0,1]}
-            """;
-
-        using var response = JsonDocument.Parse(await Preview(package, assemblyToX1,
+        using var response = JsonDocument.Parse(await Preview(package, RotatedAssemblyPose,
             initial: initial, design: design));
         JsonElement root = response.RootElement;
         Assert.Equal("X1", root.GetProperty("frame").GetString());
@@ -68,6 +67,64 @@ public sealed class SwissOsdPackageTests
                 "METADATA_ONLY", 0, metadata, metadata),
             entry => AssertPlacement(entry, package, Wire, "wire.osd", "fixed", "AxisX1",
                 "NO_SURFACE", 0, wire, wire));
+    }
+
+    [Fact]
+    public async Task LocalizesHolderPointsFromTwoOccurrencesOfTheSameModel()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var package = new Package();
+        JsonElement holderSnaps = HolderSnaps(Repeat, 0, Child);
+        using var baseline = JsonDocument.Parse(await Preview(package, RotatedAssemblyPose, initial: 90));
+        using var response = JsonDocument.Parse(await Preview(package, RotatedAssemblyPose, initial: 90,
+            holderSnaps: holderSnaps));
+        Assert.False(baseline.RootElement.TryGetProperty("holderSelection", out _));
+        var properties = baseline.RootElement.EnumerateObject().ToDictionary(property => property.Name,
+            property => property.Value);
+        foreach (var property in response.RootElement.EnumerateObject())
+        {
+            if (property.Name == "holderSelection") continue;
+            Assert.True(properties.Remove(property.Name, out var original));
+            Assert.True(JsonElement.DeepEquals(original, property.Value), property.Name);
+        }
+        Assert.Empty(properties);
+
+        JsonElement selection = response.RootElement.GetProperty("holderSelection");
+        Assert.Equal(new[] { "holderSnaps", "localization", "points" },
+            selection.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+        Assert.True(JsonElement.DeepEquals(holderSnaps, selection.GetProperty("holderSnaps")));
+        JsonElement points = selection.GetProperty("points");
+        Assert.Equal(new[] { "axial11", "frame", "lathe7", "units" },
+            points.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+        Assert.Equal("X1", points.GetProperty("frame").GetString());
+        Assert.Equal("mm", points.GetProperty("units").GetString());
+        AssertMatrix(points.GetProperty("lathe7"), [17, 25, 41]);
+        AssertMatrix(points.GetProperty("axial11"), [17, -38, 32]);
+        var placements = response.RootElement.GetProperty("placements").EnumerateArray()
+            .ToDictionary(placement => placement.GetProperty("nodeId").GetString()!);
+        Assert.True(JsonElement.DeepEquals(points.GetProperty("lathe7"), SnapPosition(placements[Repeat])));
+        Assert.True(JsonElement.DeepEquals(points.GetProperty("axial11"), SnapPosition(placements[Child])));
+
+        using var localization = JsonDocument.Parse(SwissTools.LocalizeSwissHolders(Setup(90, 0), points));
+        Assert.True(JsonElement.DeepEquals(localization.RootElement, selection.GetProperty("localization")));
+    }
+
+    [Theory]
+    [InlineData("/Items/9", 0, Child, 8, 1)]
+    [InlineData(Child, 0, Repeat, 8, 1)]
+    [InlineData(Repeat, 0, Repeat, 8, 1)]
+    [InlineData(Repeat, 1, Child, 8, 1)]
+    [InlineData(Repeat, 8, Child, 8, 9)]
+    [InlineData(Repeat, 0, Child, 9, 1)]
+    [InlineData(Repeat, 0, Child, 10, 1)]
+    public async Task RejectsHolderSnapsOutsideTheRequestedBranchOrPointPreview(
+        string latheNode, int index, string axialNode, byte snapOpcode, int snapCount)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var package = new Package(childSnaps: Enumerable.Repeat(Snap(snapOpcode), snapCount)
+            .SelectMany(snap => snap).ToArray());
+        await AssertError("SWISS_HOLDER_SNAP_SOURCE",
+            () => Preview(package, holderSnaps: HolderSnaps(latheNode, index, axialNode)));
     }
 
     [Theory]
@@ -137,20 +194,33 @@ public sealed class SwissOsdPackageTests
         Assert.Equal(code, exception.Message);
     }
 
-    private static async Task<string> Preview(Package package, string pose = IdentityPose,
-        string bindings = FullBindings, int initial = 0, int design = 0)
-    {
-        JsonElement setup = JsonSerializer.SerializeToElement(new
+    private static JsonElement Setup(int initial, int design) =>
+        JsonSerializer.SerializeToElement(new
         {
             initialDeg = initial,
             designDeg = design,
             centerInX1Mm = new[] { 8, -2, 5 },
             thicknessMm = 7
         });
+
+    private static JsonElement HolderSnaps(string latheNode, int latheIndex, string axialNode) =>
+        JsonSerializer.SerializeToElement(new
+        {
+            lathe7 = new { nodeId = latheNode, index = latheIndex },
+            axial11 = new { nodeId = axialNode, index = 0 }
+        });
+
+    private static JsonElement SnapPosition(JsonElement placement) =>
+        placement.GetProperty("snapPreview")[0].GetProperty("geometry").GetProperty("position");
+
+    private static async Task<string> Preview(Package package, string pose = IdentityPose,
+        string bindings = FullBindings, int initial = 0, int design = 0, JsonElement? holderSnaps = null)
+    {
         using var transform = JsonDocument.Parse(pose);
         using var branchBindings = JsonDocument.Parse(bindings);
+        JsonElement setup = Setup(initial, design);
         return await OsdTools.PreviewSwissOsdPackage(package.Path, package.Pin, setup,
-            transform.RootElement, branchBindings.RootElement);
+            transform.RootElement, branchBindings.RootElement, holderSnaps: holderSnaps);
     }
 
     private static void AssertPlacement(JsonElement value, Package package, string nodeId, string model,
@@ -183,9 +253,10 @@ public sealed class SwissOsdPackageTests
         public string Pin { get; }
         public Dictionary<string, string> Digests { get; } = new(StringComparer.Ordinal);
 
-        public Package(string units = "mm", double[]? childMatrix = null)
+        public Package(string units = "mm", double[]? childMatrix = null, byte[]? childSnaps = null)
         {
-            Add("child.osd", [.. Primitive(4, 3), .. PointSnap()], childMatrix ?? Translation(3, -7, 11));
+            Add("child.osd", [.. Primitive(4, 3), .. (childSnaps ?? Snap(8))],
+                childMatrix ?? Translation(3, -7, 11));
             Add("parent.osd", Primitive(4, 3), Translation(100, 25, -5));
             Add("metadata.osd", [5, 0], Translation(1, 2, 3));
             Add("wire.osd", Primitive(1, 2), Translation(0, 0, 0));
@@ -253,10 +324,17 @@ public sealed class SwissOsdPackageTests
         return bytes;
     }
 
-    private static byte[] PointSnap()
+    private static byte[] Snap(byte opcode)
     {
-        var snap = new byte[49];
-        snap[0] = 8;
+        int valueCount = opcode switch
+        {
+            8 => 6,
+            9 => 9,
+            10 => 13,
+            _ => throw new ArgumentOutOfRangeException(nameof(opcode))
+        };
+        var snap = new byte[1 + valueCount * sizeof(double)];
+        snap[0] = opcode;
         BinaryPrimitives.WriteDoubleLittleEndian(snap.AsSpan(1), 2);
         BinaryPrimitives.WriteDoubleLittleEndian(snap.AsSpan(25), 1);
         return snap;

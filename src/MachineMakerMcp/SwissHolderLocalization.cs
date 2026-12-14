@@ -7,7 +7,7 @@ namespace MachineMakerMcp;
 
 public static partial class SwissTools
 {
-    private sealed record HolderPoints(string Frame, string Units, double[] Lathe7, double[] Axial11);
+    internal sealed record HolderPoints(string Frame, string Units, double[] Lathe7, double[] Axial11);
     private const string HolderFormat = "SWISS_HOLDER_FORMAT";
     private const string HolderRange = "SWISS_HOLDER_RANGE";
 
@@ -21,14 +21,30 @@ public static partial class SwissTools
         [Description("Объект с frame=X1, units=mm и двумя тройками XYZ lathe7 и axial11 " +
             "при заданном положении ручной оси B.")] JsonElement points)
     {
-        var p = ReadSetup(setup);
-        if (p.HolderPositionsMm.ValueKind != JsonValueKind.Undefined) throw new McpException("SWISS_B_FORMAT");
-        // A holder at its block origin gives the block frame without a default tool offset.
-        var basis = CalculateManualB(p, new HolderPositions([0, 0, 0], [0, 0, 0]));
+        var (p, basis) = ReadHolderLocalizationSetup(setup);
         if (points.ValueKind != JsonValueKind.Object) throw new McpException(HolderFormat);
         HolderPoints requested;
         try { requested = points.Deserialize<HolderPoints>(Input) ?? throw new JsonException(); }
         catch (JsonException) { throw new McpException(HolderFormat); }
+        return JsonSerializer.Serialize(LocalizeHolderPoints(p, basis, requested), JsonSerializerOptions.Web);
+    }
+
+    internal static object LocalizeHolderPoints(JsonElement setup, HolderPoints points)
+    {
+        var (p, basis) = ReadHolderLocalizationSetup(setup);
+        return LocalizeHolderPoints(p, basis, points);
+    }
+
+    private static (Setup Parameters, ManualB Basis) ReadHolderLocalizationSetup(JsonElement setup)
+    {
+        var p = ReadSetup(setup);
+        if (p.HolderPositionsMm.ValueKind != JsonValueKind.Undefined) throw new McpException("SWISS_B_FORMAT");
+        // A holder at its block origin gives the block frame without a default tool offset.
+        return (p, CalculateManualB(p, new HolderPositions([0, 0, 0], [0, 0, 0])));
+    }
+
+    private static object LocalizeHolderPoints(Setup p, ManualB basis, HolderPoints requested)
+    {
         if (requested is not { Frame: "X1", Units: "mm", Lathe7.Length: 3, Axial11.Length: 3 })
             throw new McpException(HolderFormat);
 
@@ -47,12 +63,12 @@ public static partial class SwissTools
                 changed = !positions.Lathe7.SequenceEqual(rounded.Lathe7) || !positions.Axial11.SequenceEqual(rounded.Axial11)
             };
         }
-        return JsonSerializer.Serialize(new
+        return new
         {
             schema = "mm.swiss-holder-localization/1", template = "Type A (X2 - Y)", frame = "X1", units = "mm",
             effectiveDeg = basis.EffectiveDeg, holderPositionsMm = positions, reconstructedInX1Mm = exact.Points,
             deltaInX1Mm = exact.Delta, xmlCandidate, camVerified = false, motionChecked = false, chChecked = false
-        }, JsonSerializerOptions.Web);
+        };
 
         (HolderPositions Points, HolderPositions Delta) Reconstruct(HolderPositions local)
         {

@@ -8,6 +8,8 @@ internal static class OsdSnapRecord
     const byte Line = 9;
     const byte Arc = 10;
 
+    internal sealed record PointGeometry(double[] position, double[] normal);
+
     internal static void Project(byte opcode, ReadOnlySpan<byte> payload, double[]? matrix, Span<double> values)
     {
         int count = ValueCount(opcode);
@@ -48,7 +50,7 @@ internal static class OsdSnapRecord
 
         return opcode switch
         {
-            Point => new { position = values[..3].ToArray(), normal = values[3..6].ToArray() },
+            Point => new PointGeometry(values[..3].ToArray(), values[3..6].ToArray()),
             Line => new { start = values[..3].ToArray(), end = values[3..6].ToArray(), normal = values[6..9].ToArray() },
             Arc => new
             {

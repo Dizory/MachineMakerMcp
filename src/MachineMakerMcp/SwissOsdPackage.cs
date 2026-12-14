@@ -7,6 +7,20 @@ namespace MachineMakerMcp;
 
 public static partial class OsdTools
 {
+    private sealed record HolderSnap(string NodeId, int Index);
+    private sealed record HolderSnaps(HolderSnap Lathe7, HolderSnap Axial11);
+
+    private static HolderSnaps ReadHolderSnaps(JsonElement value)
+    {
+        const string error = "SWISS_HOLDER_SNAP_FORMAT";
+        HolderSnaps selection;
+        try { selection = value.Deserialize<HolderSnaps>(SwissTools.Input) ?? throw new JsonException(); }
+        catch (JsonException) { throw new McpException(error); }
+        if (string.IsNullOrWhiteSpace(selection.Lathe7.NodeId) || string.IsNullOrWhiteSpace(selection.Axial11.NodeId))
+            throw new McpException(error);
+        return selection;
+    }
+
     [McpServerTool(Name = "preview_swiss_osd_package", ReadOnly = true, Destructive = false, Idempotent = true),
      Description("Статическая поза неподвижной и поворотной частей ручной B для Swiss Type A (X2 - Y). " +
         "Подавайте исходный пакет mm.assembly/1 в мм при равных углах. Matrix каждого OSD задаёт позу " +
@@ -16,8 +30,15 @@ public static partial class OsdTools
         [Description("Объект frame=X1, units=mm, matrixRowMajor из assembly-zero в X1 при равных углах.")]
         JsonElement assemblyToX1,
         [Description("Массив {nodeId,branch} по всем вхождениям с OSD. branch равна fixed или rotating.")]
-        JsonElement bindings, CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
+        JsonElement bindings, CancellationToken cancellationToken = default,
+        [Description("Необязательно, две точки {lathe7:{nodeId,index},axial11:{nodeId,index}}. " +
+            "№7 на fixed, №11 на rotating. Индекс 0…7 в исходном OSD, только SnapPoint. " +
+            "Укажите без setup.holderPositionsMm. В holderSelection вернутся точки X1 и локальные координаты.")]
+        JsonElement? holderSnaps = null) => Run(cancellationToken, async () =>
     {
+        var selection = holderSnaps is { } picks ? ReadHolderSnaps(picks) : null;
+        if (selection != null && setup.ValueKind == JsonValueKind.Object && setup.TryGetProperty("holderPositionsMm", out _))
+            throw new McpException("SWISS_HOLDER_SNAP_CONFLICT");
         var manual = SwissTools.CalculateManualB(setup);
         var (_, document, models) = await ReadPackage(path, manifestSha256, "assembly-zero",
             cancellationToken, sampleSnaps: true);
@@ -39,11 +60,30 @@ public static partial class OsdTools
                 preview.SnapCount, preview.SnapPreview, preview.HasMoreSnaps
             };
         }).ToArray();
-        return new
+        var result = new
         {
             schema = "mm.swiss-osd-package/1", template = "Type A (X2 - Y)", frame = "X1", units = "mm",
             manifestSha256, manual.EffectiveDeg, manual.AxisB, placements, document.Diagnostics,
             camVerified = false, motionChecked = false, chChecked = false
         };
+        if (selection is null) return result;
+
+        // Use the occurrence's already placed point. Two branches may reference the same OSD.
+        double[] Point(HolderSnap pick, string branch)
+        {
+            var part = placements.SingleOrDefault(p => p.nodeId == pick.NodeId);
+            if (part is null || part.branch != branch || pick.Index < 0 || pick.Index >= part.SnapPreview.Length ||
+                part.SnapPreview[pick.Index] is not { opcode: 8, geometry: OsdSnapRecord.PointGeometry point })
+                throw new McpException("SWISS_HOLDER_SNAP_SOURCE");
+            return point.position;
+        }
+
+        var points = new SwissTools.HolderPoints("X1", "mm",
+            Point(selection.Lathe7, "fixed"), Point(selection.Axial11, "rotating"));
+        var localization = SwissTools.LocalizeHolderPoints(setup, points);
+        var response = JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web)!.AsObject();
+        response["holderSelection"] = JsonSerializer.SerializeToNode(
+            new { holderSnaps = selection, points, localization }, JsonSerializerOptions.Web);
+        return response;
     });
 }

@@ -40,7 +40,9 @@ internal static class OsdSnaps
 {
     internal sealed record Summary(int Points, int Lines, int Arcs, bool Rigid, string? RawSha256, string? PlacedSha256);
 
-    internal sealed record Preview(int SnapCount, object[] SnapPreview)
+    internal sealed record Snap(int index, int offset, int opcode, string kind, object geometry, double[] readerNormal);
+
+    internal sealed record Preview(int SnapCount, Snap[] SnapPreview)
     {
         public bool HasMoreSnaps => SnapPreview.Length < SnapCount;
     }
@@ -59,7 +61,7 @@ internal static class OsdSnaps
 
     internal sealed record Sample(int Index, int Offset, byte Opcode, byte[] Payload)
     {
-        internal object Place(double[] matrix)
+        internal Snap Place(double[] matrix)
         {
             Span<double> values = stackalloc double[13];
             try { OsdSnapRecord.Project(Opcode, Payload, matrix, values); }
@@ -68,15 +70,11 @@ internal static class OsdSnaps
         }
     }
 
-    private static object Describe(int index, int offset, byte opcode, ReadOnlySpan<double> fields)
+    private static Snap Describe(int index, int offset, byte opcode, ReadOnlySpan<double> fields)
     {
-        int n = opcode == 9 ? 6 : 3;
-        return new
-        {
-            index, offset, opcode = (int)opcode, kind = opcode == 8 ? "point" : opcode == 9 ? "line" : "arc",
-            geometry = OsdSnapRecord.Describe(opcode, fields),
-            readerNormal = new[] { -fields[n], -fields[n + 1], -fields[n + 2] }
-        };
+        int n = OsdSnapRecord.NormalOffset(opcode);
+        return new(index, offset, opcode, opcode == 8 ? "point" : opcode == 9 ? "line" : "arc",
+            OsdSnapRecord.Describe(opcode, fields), [-fields[n], -fields[n + 1], -fields[n + 2]]);
     }
 
     // Hash only Snap records, not offsets or interspersed drawing commands. Keep order and duplicates.
