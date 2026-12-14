@@ -94,10 +94,10 @@ public static partial class OsdTools
     }
 
     internal sealed record ContactSetup(double InitialDeg, double DesignDeg, double[] CenterInX1Mm, double ThicknessMm,
-        SwissTools.HolderPositions? Holders = null);
+        SwissTools.HolderPositions? Holders = null, XmlAxisParameter[]? XmlAxisParameters = null);
 
     // ParseLinks already checked the depth and the number of images before this bounded XML read.
-    private static ContactSetup ContactSettings(byte[] xml, bool readHolders = false)
+    private static ContactSetup ContactSettings(byte[] xml, bool readAudit = false)
     {
         const string error = "SWISS_CONTACT_LAYOUT";
         static XElement One(XElement parent, string name) =>
@@ -154,8 +154,12 @@ public static partial class OsdTools
         double initial = Number(joint, "InitialValue");
         double design = joint.Element("DesignTimeValue") == null ? 0 : Number(joint, "DesignTimeValue");
         if (initial is < 0 or > 90 || design is < 0 or > 90) throw new McpException(error);
+        var parameters = readAudit ? ReadSwissAxisParameters(machine) : null;
+        // A conflicting ID can make an otherwise well-formed AxisBPos ambiguous for the pose.
+        if (parameters?.Any(p => p.Axis == "B" && p.Status != "ok") == true)
+            throw new McpException(error);
         return new(initial, design, [Number(axis, "CenterX"), Number(axis, "CenterY"), Number(axis, "CenterZ")],
             Number(One(dimensions, "AxialTools"), "Thickness"),
-            readHolders ? ReadSwissHolders(dimensions, x1, b) : null);
+            readAudit ? ReadSwissHolders(dimensions, x1, b) : null, parameters);
     }
 }

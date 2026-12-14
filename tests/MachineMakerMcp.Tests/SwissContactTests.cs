@@ -104,6 +104,96 @@ public sealed class SwissContactTests : IDisposable
     }
 
     [Theory]
+    [InlineData("<MachineStateParameters>", "<MachineStateParameters ID='Other'>")]
+    [InlineData("<AxisBPos>", "<SCType ID='AxisBPos'/><AxisBPos>")]
+    [InlineData("</AxisBPos>", "<SCType ID='InitialValue'/></AxisBPos>")]
+    public async Task AuditXmlAxisRejectsAmbiguousPose(string original, string replacement)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml.Replace(original, replacement));
+        await Reject("SWISS_CONTACT_LAYOUT",
+            () => OsdTools.AuditMachineFiles(path, digest, ["AxisX1", "AxisB"], swissHeadDeg: 90));
+    }
+
+    [Fact]
+    public async Task AuditXmlAxisReportsRawParametersForAxesWithoutImages()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string[] axes = ["X1", "Y1", "Z1", "C1", "X2", "Y2", "Z2", "C2", "B"];
+        const string c2 = "<AxisC2Pos ID='AxisC2Pos'><Min ID='Min' DefaultValue='12.125'/>" +
+            "<Max DefaultValue='-3.5'/><InitialValue DefaultValue='45.25'/></AxisC2Pos>";
+        string xml = Xml.Replace("</MachineStateParameters>", c2 + "</MachineStateParameters>");
+        string changedXml = xml.Replace("12.125", "-150.125").Replace("-3.5", "1.25")
+            .Replace("45.25", "-.0625");
+
+        var original = (await AuditSwiss(xml, 90)).GetProperty("swissHead").GetProperty("xmlAxisParameters");
+        var changed = (await AuditSwiss(changedXml, 90)).GetProperty("swissHead").GetProperty("xmlAxisParameters");
+        Assert.Equal(axes, original.EnumerateArray().Select(axis => axis.GetProperty("axis").GetString()).ToArray());
+        Assert.Equal(axes.Length, changed.GetArrayLength());
+        for (int i = 0; i < 7; i++) AssertXmlAxisUnavailable(original[i], "missing");
+        AssertXmlAxisValues(original[7], 12.125, -3.5, 45.25);
+        AssertXmlAxisValues(changed[7], -150.125, 1.25, -0.0625);
+        AssertXmlAxisValues(original[8], 0, 90, 0);
+        for (int i = 0; i < axes.Length; i++)
+        {
+            Assert.Equal(axes[i], changed[i].GetProperty("axis").GetString());
+            if (i != 7) Assert.Equal(original[i].GetRawText(), changed[i].GetRawText());
+        }
+
+        var (path, digest) = WriteOsdOnlyAudit(Xml);
+        string[] required = ["AxisX1", "AxisB"];
+        var ordinary = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest, required));
+        var (changedPath, changedDigest) = WriteOsdOnlyAudit(changedXml);
+        var ordinaryChanged = JsonSerializer.Deserialize<JsonElement>(
+            await OsdTools.AuditMachineFiles(changedPath, changedDigest, required));
+        Assert.False(ordinaryChanged.TryGetProperty("swissHead", out _));
+        Assert.False(ordinaryChanged.TryGetProperty("xmlAxisParameters", out _));
+        Assert.Equal(ordinary.EnumerateObject().Select(property => property.Name),
+            ordinaryChanged.EnumerateObject().Select(property => property.Name));
+        Assert.Equal(changedDigest, ordinaryChanged.GetProperty("sourceSha256").GetString());
+        foreach (var property in ordinary.EnumerateObject())
+            if (property.Name != "sourceSha256")
+                Assert.Equal(property.Value.GetRawText(), ordinaryChanged.GetProperty(property.Name).GetRawText());
+    }
+
+    [Theory]
+    [InlineData("<Wrapper><AxisC2Pos/></Wrapper>", "missing")]
+    [InlineData("<AxisC2Pos><Min DefaultValue='1'/><Wrapper><Max DefaultValue='2'/></Wrapper><InitialValue DefaultValue='0'/></AxisC2Pos>", "incomplete")]
+    [InlineData("<AxisC2Pos><Min DefaultValue='bad'/><Max DefaultValue='2'/><InitialValue DefaultValue='0'/></AxisC2Pos>", "invalid")]
+    [InlineData("<AxisC2Pos><Min DefaultValue='1'/><Max DefaultValue='NaN'/><InitialValue DefaultValue='0'/></AxisC2Pos>", "invalid")]
+    [InlineData("<AxisC2Pos><Min DefaultValue='1'/><Max DefaultValue='2'/><InitialValue DefaultValue='1e309'/></AxisC2Pos>", "invalid")]
+    [InlineData("<AxisC2Pos/><AxisC2Pos/>", "ambiguous")]
+    [InlineData("<AxisC2Pos ID='Other'/>", "ambiguous")]
+    [InlineData("<SCType ID='AxisC2Pos'/>", "ambiguous")]
+    [InlineData("<AxisC2Pos><Min/><Min/></AxisC2Pos>", "ambiguous")]
+    [InlineData("<AxisC2Pos><Min ID='Max'/></AxisC2Pos>", "ambiguous")]
+    [InlineData("<AxisC2Pos><SCType ID='Min'/></AxisC2Pos>", "ambiguous")]
+    public async Task AuditXmlAxisReportsUnavailableParametersWithNullValues(string parameters, string status)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string xml = Xml.Replace("</MachineStateParameters>", parameters + "</MachineStateParameters>");
+        var axes = (await AuditSwiss(xml, 0)).GetProperty("swissHead").GetProperty("xmlAxisParameters");
+        Assert.Equal("C2", axes[7].GetProperty("axis").GetString());
+        AssertXmlAxisUnavailable(axes[7], status);
+        AssertXmlAxisValues(axes[8], 0, 90, 0);
+    }
+
+    private static void AssertXmlAxisUnavailable(JsonElement axis, string status)
+    {
+        Assert.Equal(status, axis.GetProperty("status").GetString());
+        foreach (string field in new[] { "min", "max", "initialValue" })
+            Assert.Equal(JsonValueKind.Null, axis.GetProperty(field).ValueKind);
+    }
+
+    private static void AssertXmlAxisValues(JsonElement axis, double min, double max, double initialValue)
+    {
+        Assert.Equal("ok", axis.GetProperty("status").GetString());
+        Assert.Equal(min, axis.GetProperty("min").GetDouble());
+        Assert.Equal(max, axis.GetProperty("max").GetDouble());
+        Assert.Equal(initialValue, axis.GetProperty("initialValue").GetDouble());
+    }
+
+    [Theory]
     [InlineData(0, 0)]
     [InlineData(52, 15)]
     public async Task ReportsLargestSwissSurfaceProjectionGap(double effectiveDeg, double designDeg)

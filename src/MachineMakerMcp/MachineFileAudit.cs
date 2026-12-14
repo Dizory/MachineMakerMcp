@@ -70,6 +70,7 @@ public static partial class OsdTools
         [Description("Для Swiss Type A можно указать угол ручной B от 0 до 90°. " +
             "Вернёт в swissHead позы, габариты и до восьми привязок каждой поверхности в X1. " +
             "holders содержит матрицы гнёзд №7 и №11 в X1 или null для неподдержанной пары. " +
+            "xmlAxisParameters показывает явные Min, Max и InitialValue из XML для девяти осей шаблона. " +
             "surfaceSeparation показывает зазор проекций AxisX1 и AxisB, если он найден. Без расчёта столкновений.")]
         double? swissHeadDeg = null, CancellationToken cancellationToken = default,
         [Description("Необязательно, от 1 до 512 пар parentId и sha256 из сохранённой сборки. " +
@@ -100,7 +101,7 @@ public static partial class OsdTools
             if (occurrences.Count(l => l.ParentId == "AxisX1") != 1 ||
                 occurrences.Count(l => l.ParentId == "AxisB") != 1)
                 throw new McpException("SWISS_CONTACT_LAYOUT");
-            setup = ContactSettings(xml, readHolders: true);
+            setup = ContactSettings(xml, readAudit: true);
             frame = SwissTools.HeadFrame(setup, angle);
             surfaces = new(frame);
             // Either part may reference a shared file, even one first seen on another node.
@@ -179,7 +180,7 @@ public static partial class OsdTools
         response["swissHead"] = JsonSerializer.SerializeToNode(new
         {
             frame = "X1", units = "mm", setup.InitialDeg, setup.DesignDeg, setup.CenterInX1Mm,
-            angleDeg = frame.Angle, effectiveDeg = frame.Effective, frame.Holders,
+            angleDeg = frame.Angle, effectiveDeg = frame.Effective, frame.Holders, setup.XmlAxisParameters,
             fixedToX1, rotatingToX1,
             fixedBoundsMm = fixedToX1 is null ? null : surfaces.Fixed[0].Limits,
             rotatingBoundsMm = rotatingToX1 is null ? null : surfaces.Rotating[0].Limits,
