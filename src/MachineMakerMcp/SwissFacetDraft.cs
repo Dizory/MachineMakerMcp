@@ -41,8 +41,7 @@ internal static class SwissFacetDraft
         double thickness = job.Setup.GetProperty("thicknessMm").GetDouble();
         double[] center = job.Setup.GetProperty("centerInX1Mm").EnumerateArray().Select(value => value.GetDouble()).ToArray();
         double[] assembly = [0, -1, 0, 8.5, 1, 0, 0, -17.25, 0, 0, 1, 32.75, 0, 0, 0, 1];
-        if ((initial, design) is not ((0, 0) or (45, 0) or (90, 0) or (45, 45) or (90, 90)) ||
-            thickness != 10 || !center.AsSpan().SequenceEqual([12.5, -25.25, 37.75]) ||
+        if (thickness != 10 || !center.AsSpan().SequenceEqual([12.5, -25.25, 37.75]) ||
             plan.Placements is not
             [
                 { NodeId: "/Items/0", Branch: "fixed" } fixedPart,
@@ -53,6 +52,7 @@ internal static class SwissFacetDraft
             !facets.Contents.TryGetValue("AxisX1.osd", out var x1) || x1.Length != 448 || Digest(x1) != X1Pin ||
             !facets.Contents.TryGetValue("AxisB.osd", out var b) || b.Length != 656 || Digest(b) != BPin)
             throw new McpException(ProfileError);
+        if (!SwissWorker.SupportedAngles(initial, design)) throw new McpException(SwissWorker.PrecisionError);
 
         return new(initial, design, center, thickness, plan.Placements,
             new Dictionary<string, byte[]>(StringComparer.Ordinal) { ["AxisX1"] = x1, ["AxisB"] = b }, facets);
