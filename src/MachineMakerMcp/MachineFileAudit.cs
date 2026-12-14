@@ -24,7 +24,7 @@ public static partial class OsdTools
         [Description("От 1 до 512 разных ID прямых родителей ImageFile. При отсутствии ID укажите имя элемента, например AxisX1 и AxisB.")]
         string[] requiredBodies,
         [Description("Для Swiss Type A можно указать угол ручной B от 0 до 90°. " +
-            "Вернёт в swissHead позы поверхностей AxisX1 и AxisB и первые восемь привязок каждой в X1 " +
+            "Вернёт в swissHead позы, габариты поверхностей AxisX1 и AxisB и первые восемь привязок каждой в X1 " +
             "по XML и OSD, без расчёта столкновений.")]
         double? swissHeadDeg = null, CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
     {
@@ -37,7 +37,9 @@ public static partial class OsdTools
         string folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
         var occurrences = ParseLinks(xml, cancellationToken);
         ContactSetup? setup = null;
-        HashSet<string>? samplePaths = null;
+        SwissTools.ContactFrame? frame = null;
+        OsdExchange.SurfaceBounds? fixedBounds = null, rotatingBounds = null;
+        ILookup<string, OsdExchange.SurfaceBounds>? projections = null;
         if (swissHeadDeg is double angle)
         {
             if (!(angle is >= 0 and <= 90)) throw new McpException("SWISS_CONTACT_RANGE");
@@ -45,12 +47,15 @@ public static partial class OsdTools
                 occurrences.Count(l => l.ParentId == "AxisB") != 1)
                 throw new McpException("SWISS_CONTACT_LAYOUT");
             setup = ContactSettings(xml);
-            // A different node can reference a head file before the head itself. Sample on the first read.
-            samplePaths = occurrences.Where(l => l.ParentId is "AxisX1" or "AxisB")
-                .Select(l => RelativeModel(l.Reference ?? "", ".osd")).OfType<string>()
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            frame = SwissTools.HeadFrame(setup, angle);
+            fixedBounds = new(frame.First);
+            rotatingBounds = new(frame.Second);
+            // Either part may reference a shared file, even one first seen on another node.
+            projections = occurrences.Where(l => l.ParentId is "AxisX1" or "AxisB")
+                .ToLookup(l => RelativeModel(l.Reference ?? "", ".osd") ?? "",
+                    l => l.ParentId == "AxisX1" ? fixedBounds : rotatingBounds, StringComparer.OrdinalIgnoreCase);
         }
-        var reader = new LinkReader(folder, cancellationToken, audit: true, samplePaths);
+        var reader = new LinkReader(folder, cancellationToken, audit: true, projections);
         var links = new List<MachineLink>(occurrences.Count);
         foreach (var occurrence in occurrences)
         {
@@ -96,10 +101,9 @@ public static partial class OsdTools
             }).ToArray(),
             branchActivityChecked = false, shapeMatchChecked = false, motionChecked = false, collisionsChecked = false
         };
-        if (setup is null) return audit;
+        if (setup is null || frame is null) return audit;
 
         // Use the matrices from the exact OSD snapshots reported above. A missing surface has no pose.
-        var frame = SwissTools.HeadFrame(setup, swissHeadDeg!.Value);
         var fixedImage = byParent["AxisX1"].Single().Osd;
         var movingImage = byParent["AxisB"].Single().Osd;
         var fixedToX1 = SwissTools.PlaceHeadImage(frame.First, fixedImage.Status == "ok" ? fixedImage.LocalMatrix : null);
@@ -113,6 +117,8 @@ public static partial class OsdTools
             frame = "X1", units = "mm", setup.InitialDeg, setup.DesignDeg, setup.CenterInX1Mm,
             angleDeg = frame.Angle, effectiveDeg = frame.Effective,
             fixedToX1, rotatingToX1,
+            fixedBoundsMm = fixedToX1 is null ? null : fixedBounds!.Limits,
+            rotatingBoundsMm = rotatingToX1 is null ? null : rotatingBounds!.Limits,
             fixedSnaps = Preview(fixedImage, fixedToX1), rotatingSnaps = Preview(movingImage, rotatingToX1)
         }, JsonSerializerOptions.Web);
         return response;

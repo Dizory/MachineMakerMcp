@@ -86,6 +86,7 @@ public sealed class SwissContactTests : IDisposable
             missingDigest, required, swissHeadDeg: 90)).GetProperty("swissHead");
         Assert.Equal(JsonValueKind.Null, missing.GetProperty("fixedToX1").ValueKind);
         Assert.Equal(JsonValueKind.Null, missing.GetProperty("fixedSnaps").ValueKind);
+        Assert.Equal(JsonValueKind.Null, missing.GetProperty("fixedBoundsMm").ValueKind);
         Assert.Equal(15, missing.GetProperty("initialDeg").GetDouble());
         Assert.Equal(90, missing.GetProperty("designDeg").GetDouble());
         Assert.Equal(0, missing.GetProperty("effectiveDeg").GetDouble());
@@ -98,6 +99,62 @@ public sealed class SwissContactTests : IDisposable
                 matrix[4] * x + matrix[5] * y + matrix[6] * z + matrix[7],
                 matrix[8] * x + matrix[9] * y + matrix[10] * z + matrix[11]
             ];
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MeasuresSwissHeadBoundsFromSurfaceVertices(bool includeDistantSnap)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml);
+        OsdMesh tetrahedron = new([[0,0,0],[10,0,0],[0,10,0],[0,0,10]],
+            [[0,2,1],[0,1,3],[0,3,2],[1,2,3]]);
+        WriteOsd("b", B, tetrahedron);
+        if (includeDistantSnap)
+        {
+            foreach (string image in new[] { "x.osd", "b.osd" })
+            {
+                using var writer = new BinaryWriter(File.Open(Path.Combine(root.FullName, image),
+                    FileMode.Append, FileAccess.Write));
+                writer.Write((byte)8);
+                foreach (double value in new[] { 1000.0, 1000, 1000, 0, 1, 0 })
+                    writer.Write(value);
+            }
+        }
+
+        var audit = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            ["AxisX1", "AxisB"], swissHeadDeg: 45));
+        var head = audit.GetProperty("swissHead");
+        Assert.Equal(includeDistantSnap ? 1 : 0, head.GetProperty("fixedSnaps").GetProperty("snapCount").GetInt32());
+        Assert.Equal(includeDistantSnap ? 1 : 0, head.GetProperty("rotatingSnaps").GetProperty("snapCount").GetInt32());
+        EqualBounds(head.GetProperty("fixedBoundsMm"), [12.5,-30.25,52.75], [22.5,-20.25,62.75]);
+
+        // No tetrahedron vertex has both Y=10 and Z=10, so the maximum rotated Z
+        // uses 19 / sqrt(2). A corner of the local box would yield 29 / sqrt(2).
+        double scale = 1 / Math.Sqrt(2);
+        EqualBounds(head.GetProperty("rotatingBoundsMm"),
+            [12.5,-25.25 + 9 * scale,37.75 + 9 * scale],
+            [22.5,-25.25 + 29 * scale,37.75 + 19 * scale]);
+    }
+
+    [Fact]
+    public async Task ProjectsSharedHeadImageInBothFrames()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml.Replace("b.osd", "x.osd"));
+        var audit = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            ["AxisX1", "AxisB"], swissHeadDeg: 0));
+        var head = audit.GetProperty("swissHead");
+        EqualBounds(head.GetProperty("fixedBoundsMm"), [12.5,-30.25,52.75], [22.5,-20.25,62.75]);
+        EqualBounds(head.GetProperty("rotatingBoundsMm"), [65.25,-55.5,15.25], [75.25,-45.5,25.25]);
+    }
+
+    private static void EqualBounds(JsonElement bounds, double[] min, double[] max)
+    {
+        Assert.Equal(2, bounds.GetArrayLength());
+        EqualValues(min, bounds[0].Deserialize<double[]>()!);
+        EqualValues(max, bounds[1].Deserialize<double[]>()!);
     }
 
     [Theory]
@@ -172,6 +229,8 @@ public sealed class SwissContactTests : IDisposable
         Assert.Equal(local, head.GetProperty("fixedToX1").Deserialize<double[]>());
         var snap = head.GetProperty("rotatingSnaps").GetProperty("snapPreview")[0].GetProperty("geometry");
         EqualValues([15.5 + e, -24.25, 39.75 + q], snap.GetProperty("position").Deserialize<double[]>()!);
+        EqualBounds(head.GetProperty("rotatingBoundsMm"),
+            [15.5 - 10 * q, -34.25, 39.75 - 10 * e], [15.5 + 10 * e, -24.25, 39.75 + 10 * q]);
         EqualValues([e, 0, q], snap.GetProperty("normal").Deserialize<double[]>()!);
     }
 
@@ -207,6 +266,7 @@ public sealed class SwissContactTests : IDisposable
         var head = report.GetProperty("swissHead");
         Assert.Equal(JsonValueKind.Null, head.GetProperty("fixedToX1").ValueKind);
         Assert.Equal(JsonValueKind.Null, head.GetProperty("fixedSnaps").ValueKind);
+        Assert.Equal(JsonValueKind.Null, head.GetProperty("fixedBoundsMm").ValueKind);
         Assert.Equal(16, head.GetProperty("rotatingToX1").GetArrayLength());
     }
 
@@ -537,9 +597,9 @@ public sealed class SwissContactTests : IDisposable
         return (path, OsdTools.Hash(File.ReadAllBytes(path)));
     }
 
-    private byte[] WriteOsd(string name, double[] matrix)
+    private byte[] WriteOsd(string name, double[] matrix, OsdMesh? mesh = null)
     {
-        byte[] image = OsdMeshWriter.Encode(Cube, matrix, "SprutCAM", [1,1,1], default);
+        byte[] image = OsdMeshWriter.Encode(mesh ?? Cube, matrix, "SprutCAM", [1,1,1], default);
         File.WriteAllBytes(Path.Combine(root.FullName, name + ".osd"), image);
         return image;
     }
