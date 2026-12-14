@@ -9,6 +9,45 @@ namespace MachineMakerMcp.Tests;
 public class LayoutTests
 {
     [Fact]
+    public async Task PlacesRepeatedMeshByOccurrenceIncludingRoot()
+    {
+        var folder = Directory.CreateTempSubdirectory("mm-poses-");
+        try
+        {
+            var path = Path.Combine(folder.FullName, "poses.mm.json");
+            await File.WriteAllTextAsync(path, """
+                {"schema":"mm.assembly/1","units":"mm","nodes":[
+                    {"id":"","parent":null,"name":null,"model":"part.osd"},
+                    {"id":"/Items/0","parent":"","name":null,"model":"part.osd"}],
+                 "models":[{"path":"part.osd","sha256":null,"ch":"not_requested"}],"diagnostics":[]}
+                """);
+            var layout = JsonSerializer.Deserialize<JsonElement>("""
+                {"nodes":[{"id":"Base","parent":null},{"id":"Y","parent":"Base"},
+                          {"id":"X","parent":"Y"},{"id":"Z","parent":"Base"}],
+                 "bindings":[{"nodeId":"/Items/0","target":"X"},{"nodeId":"","target":"Base"}]}
+                """);
+            var poses = JsonNode.Parse("""
+                {"units":"mm","placements":[
+                    {"nodeId":"/Items/0","matrixRowMajor":[0,-1,0,5,1,0,0,6,0,0,1,7,0,0,0,1]},
+                    {"nodeId":"","matrixRowMajor":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}]}
+                """)!;
+            Task<string> Preview() => AssemblyTools.PreviewMachinePlacements(
+                path, layout, JsonSerializer.SerializeToElement(poses), default);
+            var rows = JsonNode.Parse(await Preview())!["assignments"]!;
+            Assert.Equal("", rows[0]!["nodeId"]!.GetValue<string>());
+            Assert.Equal("X", rows[1]!["target"]!.GetValue<string>());
+            for (int i = 0; i < 2; i++)
+                Assert.True(JsonNode.DeepEquals(poses["placements"]![1 - i]!["matrixRowMajor"],
+                                                rows[i]!["matrixRowMajor"]));
+            poses["placements"]![0]!["matrixRowMajor"]![1] = 1;
+            var error = await Assert.ThrowsAsync<ModelContextProtocol.McpException>(Preview);
+            Assert.Equal("POSE_MATRIX", error.Message);
+            Assert.Single(folder.GetFiles());
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [Fact]
     public async Task ValidatesAssignmentsByOccurrenceOverStdio()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));

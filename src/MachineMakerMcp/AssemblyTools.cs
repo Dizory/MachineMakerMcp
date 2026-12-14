@@ -102,6 +102,61 @@ public static class AssemblyTools
         return (plan.Nodes, occurrences.Select(n => new Assignment(n.Id, n.Model!, targets[n.Id])).ToArray());
     }
 
+    private sealed record Placement(string NodeId, double[] MatrixRowMajor);
+    private sealed record PosePlan(string Units, Placement[] Placements);
+
+    [McpServerTool(Name = "preview_machine_placements", ReadOnly = true),
+     Description("Проверить привязки и заданные локальные позы вхождений в миллиметрах. Читает только манифест. Не проверяет OSD и кинематику.")]
+    public static async Task<string> PreviewMachinePlacements(
+        [Description("Полный локальный путь к *.mm.json с units=mm")] string path,
+        [Description("Объект с nodes и bindings как в preview_machine_layout.")] JsonElement layout,
+        [Description("Объект с units=mm и placements [{nodeId,matrixRowMajor}]. На каждое вхождение одна итоговая матрица из сетки в систему узла. 16 чисел по строкам, перенос в последнем столбце.")] JsonElement poses,
+        CancellationToken cancellationToken)
+    {
+        var document = await ReadManifest(path, cancellationToken);
+        var (nodes, assignments) = BindLayout(document, layout);
+        PosePlan plan;
+        try { plan = poses.Deserialize<PosePlan>(Json) ?? throw new JsonException(); }
+        catch (JsonException) { throw new McpException("POSE_FORMAT"); }
+        if (document.Units != "mm" || plan.Units != "mm") throw new McpException("POSE_UNITS");
+        var ids = assignments.Select(a => a.NodeId).ToHashSet(StringComparer.Ordinal);
+        var matrices = new Dictionary<string, double[]>(StringComparer.Ordinal);
+        foreach (var item in plan.Placements)
+        {
+            if (item is null) throw new McpException("POSE_FORMAT");
+            if (!ids.Contains(item.NodeId)) throw new McpException("POSE_SOURCE");
+            if (!matrices.TryAdd(item.NodeId, item.MatrixRowMajor)) throw new McpException("POSE_DUPLICATE");
+            if (!IsRigid(item.MatrixRowMajor)) throw new McpException("POSE_MATRIX");
+        }
+        if (matrices.Count != ids.Count) throw new McpException("POSE_INCOMPLETE");
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.placement-preview/1", document.Units, nodes,
+            assignments = assignments.Select(a => new
+            {
+                a.NodeId, a.Model, a.Target, matrixRowMajor = matrices[a.NodeId]
+            }),
+            document.Diagnostics, geometryChecked = false, kinematicsChecked = false
+        }, Json);
+    }
+
+    private static bool IsRigid(double[] m)
+    {
+        const double tolerance = 1e-9;
+        if (m.Length != 16 || !m.All(double.IsFinite) ||
+            m[12] != 0 || m[13] != 0 || m[14] != 0 || m[15] != 1) return false;
+        for (int i = 0; i < 3; i++)
+        for (int j = i; j < 3; j++)
+        {
+            double dot = m[i] * m[j] + m[i + 4] * m[j + 4] + m[i + 8] * m[j + 8];
+            if (!double.IsFinite(dot) || Math.Abs(dot - (i == j ? 1 : 0)) > tolerance) return false;
+        }
+        double determinant = m[0] * (m[5] * m[10] - m[6] * m[9])
+                           - m[1] * (m[4] * m[10] - m[6] * m[8])
+                           + m[2] * (m[4] * m[9] - m[5] * m[8]);
+        return Math.Abs(determinant - 1) <= tolerance;
+    }
+
     [McpServerTool(Name = "inspect_machine_layout", ReadOnly = true),
      Description("Проверить привязки Base, X, Y, Z и прочитать уникальные OSD по SHA-256. Сверить geometryChecked, units, assemblyComplete и diagnostics. Не проверяет CH или кинематику.")]
     public static async Task<string> InspectMachineLayout(
