@@ -36,9 +36,10 @@ public class MillingToolsTests
         Assert.False(tool.Annotations?.ReadOnlyHint);
         Assert.False(tool.Annotations?.DestructiveHint);
         Assert.False(tool.Annotations?.IdempotentHint);
-        Assert.Equal(["allowEmptyAxes", "layout", "path", "poses"],
+        Assert.Equal(["allowEmptyAxes", "fixedNodeIds", "layout", "path", "poses"],
             tool.InputSchema.GetProperty("properties").EnumerateObject().Select(p => p.Name).Order().ToArray());
-        Assert.DoesNotContain("allowEmptyAxes", tool.InputSchema.GetProperty("required").EnumerateArray().Select(p => p.GetString()));
+        Assert.Equal(["layout", "path", "poses"],
+            tool.InputSchema.GetProperty("required").EnumerateArray().Select(p => p.GetString()!).Order().ToArray());
         var empty = JsonSerializer.SerializeToElement(new { });
         var result = await client.CallToolAsync(tool.Name,
             new Dictionary<string, object?> { ["path"] = "case.mm.json", ["layout"] = empty, ["poses"] = empty },

@@ -25,18 +25,19 @@ public static class MillingTools
         [Description("Объект с nodes и bindings как в check_milling_export.")] JsonElement layout,
         [Description("Объект с units=mm и placements как в preview_machine_placements.")] JsonElement poses,
         CancellationToken cancellationToken,
-        [Description("Оси с намеренно пустыми OSD, как в check_milling_export. Например, [\"Y\"].")] string[]? allowEmptyAxes = null)
+        [Description("Оси с намеренно пустыми OSD, как в check_milling_export. Например, [\"Y\"].")] string[]? allowEmptyAxes = null,
+        [Description(AssemblyTools.FixedDescription)] string[]? fixedNodeIds = null)
     {
         await Gate.WaitAsync(cancellationToken);
         try
         {
-            return await Run(path, layout, poses, TimeSpan.FromSeconds(60), cancellationToken, allowEmptyAxes);
+            return await Run(path, layout, poses, TimeSpan.FromSeconds(60), cancellationToken, allowEmptyAxes, fixedNodeIds);
         }
         finally { Gate.Release(); }
     }
 
     internal static async Task<string> Run(string path, JsonElement layout, JsonElement poses,
-        TimeSpan timeout, CancellationToken cancellationToken, string[]? allowEmptyAxes)
+        TimeSpan timeout, CancellationToken cancellationToken, string[]? allowEmptyAxes, string[]? fixedNodeIds = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         string? dotnet = Environment.ProcessPath;
@@ -76,7 +77,7 @@ public static class MillingTools
                 var output = worker.StandardOutput.ReadToEndAsync(token);
                 var errors = worker.StandardError.ReadToEndAsync(token);
                 await JsonSerializer.SerializeAsync(worker.StandardInput.BaseStream,
-                    new { path, layout, poses, allowEmptyAxes }, cancellationToken: token);
+                    new { path, layout, poses, allowEmptyAxes, fixedNodeIds }, cancellationToken: token);
                 worker.StandardInput.Close();
                 await worker.WaitForExitAsync(token);
                 string text = await output;
@@ -86,7 +87,8 @@ public static class MillingTools
                         or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH" or "OSD_CONTENT_MISMATCH"
                         ? error : "MILLING_WORKER_FAILED");
                 var draft = JsonSerializer.Deserialize<Draft>(text, JsonSerializerOptions.Web);
-                if (draft is not { ReadBack: true, ImageCount: >= 1 and <= 4 } ||
+                int maxImages = fixedNodeIds is { Length: > 0 } ? MillingImage.MaxImages : 4;
+                if (draft is not { ReadBack: true, ImageCount: >= 1 } || draft.ImageCount > maxImages ||
                     !Guid.TryParse(draft.Guid, out _) || !Path.IsPathFullyQualified(draft.Xml) ||
                     Path.GetFileName(draft.Xml) != draft.Id + ".xml" ||
                     !string.Equals(Directory.GetParent(Path.GetFullPath(draft.Xml))?.Parent?.FullName,

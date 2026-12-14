@@ -11,9 +11,10 @@ internal static class MillingWorker
 {
     private const string Model = "Assets.Scripts.Model.";
     private const string Scheme = "Assets.Scripts.Serialization.MachineScheme.";
-    private sealed record Image(byte[] Bytes, double[] Matrix, bool EmptyAxis);
+    private sealed record Image(string Target, byte[] Bytes, double[] Matrix, bool EmptyAxis);
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-    private sealed record Job(string Path, JsonElement Layout, JsonElement Poses, string[]? AllowEmptyAxes = null);
+    private sealed record Job(string Path, JsonElement Layout, JsonElement Poses,
+        string[]? AllowEmptyAxes = null, string[]? FixedNodeIds = null);
 
     internal static async Task Run()
     {
@@ -25,7 +26,8 @@ internal static class MillingWorker
         var job = await JsonSerializer.DeserializeAsync<Job>(Console.OpenStandardInput(), options)
             ?? throw new JsonException();
         var path = job.Path;
-        var json = await AssemblyTools.CheckMillingExport(path, job.Layout, job.Poses, CancellationToken.None, job.AllowEmptyAxes);
+        var json = await AssemblyTools.CheckMillingExport(path, job.Layout, job.Poses, CancellationToken.None,
+            job.AllowEmptyAxes, job.FixedNodeIds);
         using var checkedPlan = JsonDocument.Parse(json);
         var plan = checkedPlan.RootElement;
         if (!plan.GetProperty("inputsAccepted").GetBoolean())
@@ -33,10 +35,19 @@ internal static class MillingWorker
 
         var source = Path.GetDirectoryName(Path.GetFullPath(path))!;
         var images = new Dictionary<string, Image>(StringComparer.Ordinal);
-        foreach (var row in plan.GetProperty("assignments").EnumerateArray())
+        var assignments = plan.GetProperty("assignments");
+        if (assignments.GetArrayLength() > MillingImage.MaxImages)
+            throw new InvalidDataException("MILLING_INPUT_REJECTED");
+        long totalBytes = 0;
+        foreach (var row in assignments.EnumerateArray())
         {
             string target = row.GetProperty("target").GetString()!;
             if (target is not ("Base" or "X" or "Y" or "Z")) throw new InvalidDataException();
+            string key = row.TryGetProperty("fixedId", out var child) ? child.GetString() ?? target : target;
+            bool empty = row.GetProperty("status").GetString() == "EMPTY_AXIS";
+            if (key != target && (empty || target == "Base" || !key.StartsWith(target + "Part", StringComparison.Ordinal)
+                || key.Length != 21 || !key[5..].All(char.IsAsciiHexDigitUpper)))
+                throw new InvalidDataException("MILLING_INPUT_REJECTED");
             string file = AssemblyTools.LocalFile(source, row.GetProperty("model").GetString()!);
             using var stream = File.OpenRead(file);
             if (stream.Length is < 105 or > 32 * 1024 * 1024) throw new InvalidDataException();
@@ -44,8 +55,9 @@ internal static class MillingWorker
             stream.ReadExactly(bytes);
             if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != row.GetProperty("sha256").GetString())
                 throw new InvalidDataException("OSD_DIGEST_MISMATCH");
-            images.Add(target, new(bytes, row.GetProperty("matrixRowMajor").Deserialize<double[]>()!,
-                row.GetProperty("status").GetString() == "EMPTY_AXIS"));
+            totalBytes += MillingImage.CheckInput(bytes);
+            if (totalBytes > MillingImage.MaxTotalBytes) throw new InvalidDataException("MILLING_INPUT_REJECTED");
+            images.Add(key, new(target, bytes, row.GetProperty("matrixRowMajor").Deserialize<double[]>()!, empty));
         }
         var output = Directory.CreateTempSubdirectory("MM-");
         string id = "MM_" + Guid.NewGuid().ToString("N");
@@ -103,6 +115,16 @@ internal static class MillingWorker
         machine.EnableGeneric();
         if (!machine.ChangeKinematicsByTemplateType(MillingResources.Template))
             throw new InvalidDataException("TEMPLATE_LOAD_FAILED");
+        var original = Nodes((object)machine);
+        var parents = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (name, image) in images)
+        {
+            if (name == image.Target) continue;
+            dynamic connection = Enum.Parse(Core(Model + "MachineNode+ConnectionType"), "Fixed");
+            machine.AddNode(name, original[image.Target], connection);
+            parents.Add(name, image.Target);
+        }
+        if (parents.Count != 0) original = Nodes((object)machine, parents);
         dynamic save = host.Save = New("Assembly.AssemblySerializationSession");
         assembly.Mechanisms.Add(machine);
         save.Start();
@@ -118,7 +140,6 @@ internal static class MillingWorker
         Call(ext, "MakeObjectByType", (object)schema, (object)collection.XMLObjectType, null, null);
         schema.Parent = collection;
         var matrixType = math.GetType("MachineCore.Mathematics.Matrix4x4D", true)!;
-        var original = Nodes((object)machine);
         foreach (var (axis, image) in images)
         {
             dynamic visual = original[axis].VisualModel;
@@ -145,13 +166,14 @@ internal static class MillingWorker
             root?.SelectSingleNode("GUID/@DefaultValue")?.Value != guid ||
             root.SelectSingleNode("Name/@DefaultValue")?.Value != id ||
             doc.SelectNodes("//ImageFile")!.Count != images.Count) throw new InvalidDataException("XML_MISMATCH");
+        CheckTree(root, parents);
         load.Start();
         load.SetSCCollectionItems(Call(reader, "LoadSCCollectionItemsFromPath", xml, true), xml);
         dynamic task = Call(Core(Scheme + "MachineSchemeDataConverter"), "LoadMechanismFromXML",
             (object)load.Schema, folder, true);
         await (Task)task;
         if (task.Result.Count != 1) throw new InvalidDataException("MACHINE_COUNT");
-        var restored = Nodes((object)task.Result[0]);
+        var restored = Nodes((object)task.Result[0], parents);
         foreach (var (axis, node) in restored)
         {
             for (int i = 0; i < 16; i++)
@@ -184,19 +206,56 @@ internal static class MillingWorker
         return new { id, guid, xml, imageCount = images.Count, readBack = true };
     }
 
-    private static Dictionary<string, dynamic> Nodes(dynamic machine)
+    internal static void CheckTree(XmlNode root, IReadOnlyDictionary<string, string> parents)
+    {
+        const string y = "Schema/SCType[@ID='AxisY']";
+        const string x = y + "/SCType[@ID='AxisX']";
+        const string z = "Schema/SCType[@ID='AxisZ']";
+        if (root.SelectNodes("Schema//SCType[@Type='TMachineAxis']")!.Count != 4 + parents.Count ||
+            root.SelectNodes("MachineStateParameters/SCType")!.Count != 3 ||
+            root.SelectSingleNode(x + "/SCType[@ID='WorkpieceWorkpieceWrapper']/SCType[@ID='Workpiece' and @Type='TWorkpieceHolderNode']") == null ||
+            root.SelectSingleNode(z + "/SCType[@ID='Tool' and @Type='TToolHolderNode']/SupportedToolTypes/MillTool/@DefaultValue")?.Value != "True")
+            throw new InvalidDataException("XML_MISMATCH");
+        foreach (var (axis, path) in new[] { ("X", x), ("Y", y), ("Z", z) })
+        {
+            var children = root.SelectNodes(path + "/SCType[@Type='TMachineAxis']")!.Cast<XmlElement>().ToArray();
+            var expected = parents.Where(p => p.Value == axis).Select(p => p.Key);
+            if (axis == "Y") expected = expected.Prepend("AxisX");
+            if (!children.Select(n => n.GetAttribute("ID")).SequenceEqual(expected))
+                throw new InvalidDataException("XML_MISMATCH");
+            foreach (var child in children.Where(n => n.GetAttribute("ID") != "AxisX"))
+            {
+                var name = child.GetAttribute("ID");
+                if (child.SelectSingleNode("ParameterName|AxisType|Direction|Matrix|SCType") != null ||
+                    child.SelectSingleNode("ImageFile/@DefaultValue")?.Value?.Replace('\\', '/') != $"Images/{name}.osd")
+                    throw new InvalidDataException("XML_MISMATCH");
+            }
+        }
+    }
+
+    private static Dictionary<string, dynamic> Nodes(dynamic machine, Dictionary<string, string>? parents = null)
     {
         var result = new Dictionary<string, dynamic>();
         foreach (dynamic node in machine.Nodes)
         {
             dynamic? parent = node.GetIncomingConnectionPlace(true)?.Connection?.Parent?.Owner;
+            if (parents != null && node.Name is string id && parents.TryGetValue(id, out var address))
+            {
+                if (parent?.AxisParameters?.Address != address || !string.IsNullOrEmpty((string?)node.AxisParameters?.Address)
+                    || node.GetIncomingConnectionType().ToString() != "Fixed")
+                    throw new InvalidDataException("PARENT_MISMATCH");
+                result.Add(id, node);
+                continue;
+            }
             string name = parent is null ? "Base" : node.AxisParameters?.Address ?? "Enclosure";
             if (name == "X" ? parent?.AxisParameters?.Address != "Y" :
                 parent is not null && !ReferenceEquals(parent, machine.BaseNode))
                 throw new InvalidDataException("PARENT_MISMATCH");
             result.Add(name, node);
         }
-        if (!result.Keys.ToHashSet().SetEquals(["Base", "Enclosure", "X", "Y", "Z"]))
+        var expected = new HashSet<string> { "Base", "Enclosure", "X", "Y", "Z" };
+        if (parents != null) expected.UnionWith(parents.Keys);
+        if (!expected.SetEquals(result.Keys))
             throw new InvalidDataException("NODE_MISMATCH");
         return result;
     }

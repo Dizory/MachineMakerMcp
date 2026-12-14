@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Xml;
 using ModelContextProtocol;
 
 namespace MachineMakerMcp.Tests;
@@ -77,6 +78,52 @@ public sealed class FixedTests : IDisposable
         Assert.Equal("FIXED_TARGET", (await Assert.ThrowsAsync<McpException>(() => Check(["/Items/2"]))).Message);
         Assert.Equal("EMPTY_AXIS_TARGET", (await Assert.ThrowsAsync<McpException>(() =>
             Check(["", "/Items/1"], ["Z"]))).Message);
+    }
+
+    [Theory]
+    [InlineData("address")]
+    [InlineData("child")]
+    [InlineData("link")]
+    [InlineData("order")]
+    [InlineData("holder")]
+    [InlineData("tool")]
+    public void RejectsChangedFixedTree(string change)
+    {
+        var doc = new XmlDocument { XmlResolver = null };
+        doc.LoadXml("""
+            <Machine>
+              <MachineStateParameters><SCType/><SCType/><SCType/></MachineStateParameters>
+              <Schema>
+                <SCType ID="Enclosure" Type="TMachineAxis"/>
+                <SCType ID="AxisZ" Type="TMachineAxis">
+                  <SCType ID="Tool" Type="TToolHolderNode">
+                    <SupportedToolTypes><MillTool DefaultValue="True"/></SupportedToolTypes>
+                  </SCType>
+                </SCType>
+                <SCType ID="AxisY" Type="TMachineAxis">
+                  <SCType ID="AxisX" Type="TMachineAxis">
+                    <SCType ID="WorkpieceWorkpieceWrapper"><SCType ID="Workpiece" Type="TWorkpieceHolderNode"/></SCType>
+                  </SCType>
+                  <SCType ID="YPart1" Type="TMachineAxis"><ImageFile DefaultValue="Images/YPart1.osd"/></SCType>
+                  <SCType ID="YPart2" Type="TMachineAxis"><ImageFile DefaultValue="Images/YPart2.osd"/></SCType>
+                </SCType>
+              </Schema>
+            </Machine>
+            """);
+        var parents = new Dictionary<string, string> { ["YPart1"] = "Y", ["YPart2"] = "Y" };
+        var root = doc.DocumentElement!;
+        MillingWorker.CheckTree(root, parents);
+        var child = root.SelectSingleNode("//SCType[@ID='YPart1']")!;
+        switch (change)
+        {
+            case "address": child.AppendChild(doc.CreateElement("ParameterName")); break;
+            case "child": root.SelectSingleNode("//SCType[@ID='AxisX']")!.AppendChild(child); break;
+            case "link": child.SelectSingleNode("ImageFile/@DefaultValue")!.Value = "Images/YPart2.osd"; break;
+            case "order": child.ParentNode!.AppendChild(child); break;
+            case "holder": root.SelectSingleNode("//SCType[@ID='Workpiece']/@Type")!.Value = "Unknown"; break;
+            case "tool": root.SelectSingleNode("//MillTool/@DefaultValue")!.Value = "False"; break;
+        }
+        Assert.Throws<InvalidDataException>(() => MillingWorker.CheckTree(root, parents));
     }
 
     public void Dispose() => folder.Delete(true);
