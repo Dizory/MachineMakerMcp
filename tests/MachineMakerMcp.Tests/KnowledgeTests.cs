@@ -7,7 +7,9 @@ namespace MachineMakerMcp.Tests;
 
 public class KnowledgeTests
 {
-    const string Commit = "158bb2a434a9e6bbfe7190efc7a5d5d3d3f7be21";
+    const string Commit = "6c174cd9fd91705df06ff69043a188e9649b1421";
+    const string FirstTenTopicCommit = "158bb2a434a9e6bbfe7190efc7a5d5d3d3f7be21";
+    static int Revision(string id) => id == "swiss.operation_channel" ? 2 : 1;
     const string SevenTopicCommit = "a80263d5a3e8ec73bbe55bb732a399df7ea387b1";
     const string SixTopicCommit = "7ea663225446b800da4ea3680a231fada5dcf8ed";
     const string OriginalCommit = "81535d455b20fa839ee65c6b85d9294a1b62b366";
@@ -21,9 +23,9 @@ public class KnowledgeTests
         ["step.assembly"] = ("318b53c121d3e3ffebe8dcd7bdf63dd8692908c5cad200873028ac6f92392901", SixTopicCommit),
         ["swiss.manual_b"] = ("b9fea671c7fe564a4f8c51f35f835f915b5ff58b8d966310dc1f498fa244ddd8", SixTopicCommit),
         ["swiss.tool_connectors"] = ("94e803acfcf833c9c2cf4e59a6d7a41aee6320ecaa342876d9fa84ab6b584d76", SevenTopicCommit),
-        ["swiss.operation_channel"] = ("892944e115f6650e9c108c0dc332acfab109f9cc778903451089157760fa8eff", Commit),
-        ["swiss.tool1_enabled"] = ("6b7186e5d7ca75bafa33effa4c78db074ebe4ac9ea5a73fb849ea7103c886ad3", Commit),
-        ["swiss.tool_placement"] = ("55e87d5ad7dc3ad872cbb9947201dc4abe4bd9599950604e860491e0d28fc12b", Commit),
+        ["swiss.operation_channel"] = ("c12d82eafab176fb4ca39c1fd84567439bd51d4c0fca01aff894914f077c07f1", Commit),
+        ["swiss.tool1_enabled"] = ("6b7186e5d7ca75bafa33effa4c78db074ebe4ac9ea5a73fb849ea7103c886ad3", FirstTenTopicCommit),
+        ["swiss.tool_placement"] = ("55e87d5ad7dc3ad872cbb9947201dc4abe4bd9599950604e860491e0d28fc12b", FirstTenTopicCommit),
     };
 
     [Fact]
@@ -37,7 +39,7 @@ public class KnowledgeTests
             Assert.NotNull(stream);
             Assert.Equal(approval.Hash, Convert.ToHexStringLower(SHA256.HashData(stream)));
             var source = approval.Source;
-            Assert.Contains($"[`{id}`](https://github.com/anzory/MachineMaker19-Research/blob/{source}/knowledge/topics/{id}.json) | anzory | 1 |", notice);
+            Assert.Contains($"[`{id}`](https://github.com/anzory/MachineMaker19-Research/blob/{source}/knowledge/topics/{id}.json) | anzory | {Revision(id)} |", notice);
         }
     }
 
@@ -90,7 +92,7 @@ public class KnowledgeTests
         foreach (var (id, summary) in summaries.OrderByDescending(pair => pair.Key == "swiss.operation_channel"))
         {
             Assert.Equal(4, summary.EnumerateObject().Count());
-            Assert.Equal(1, summary.GetProperty("revision").GetInt32());
+            Assert.Equal(Revision(id), summary.GetProperty("revision").GetInt32());
             var full = JsonSerializer.Deserialize<JsonElement>(await Call("mm_knowledge", id));
             Assert.Equal(Commit, full.GetProperty("sourceCommit").GetString());
             var topic = full.GetProperty("topic");

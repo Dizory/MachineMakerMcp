@@ -1,6 +1,6 @@
 # Авторство встроенной справки
 
-MachineMakerMcp включает десять исходных файлов JSON без изменений. Коммит всего набора в поле `sourceCommit` — `158bb2a434a9e6bbfe7190efc7a5d5d3d3f7be21`.
+MachineMakerMcp включает десять исходных файлов JSON без изменений. Коммит всего набора в поле `sourceCommit` — `6c174cd9fd91705df06ff69043a188e9649b1421`.
 
 | ID темы и исходный файл | Автор | Редакция | Разрешение автора |
 |---|---|---|---|
@@ -11,7 +11,7 @@ MachineMakerMcp включает десять исходных файлов JSON
 | [`step.assembly`](https://github.com/anzory/MachineMaker19-Research/blob/7ea663225446b800da4ea3680a231fada5dcf8ed/knowledge/topics/step.assembly.json) | anzory | 1 | [PR №6](https://github.com/Dizory/MachineMaker19-Research/pull/6) |
 | [`swiss.manual_b`](https://github.com/anzory/MachineMaker19-Research/blob/7ea663225446b800da4ea3680a231fada5dcf8ed/knowledge/topics/swiss.manual_b.json) | anzory | 1 | [PR №6](https://github.com/Dizory/MachineMaker19-Research/pull/6) |
 | [`swiss.tool_connectors`](https://github.com/anzory/MachineMaker19-Research/blob/a80263d5a3e8ec73bbe55bb732a399df7ea387b1/knowledge/topics/swiss.tool_connectors.json) | anzory | 1 | [PR №7](https://github.com/Dizory/MachineMaker19-Research/pull/7) |
-| [`swiss.operation_channel`](https://github.com/anzory/MachineMaker19-Research/blob/158bb2a434a9e6bbfe7190efc7a5d5d3d3f7be21/knowledge/topics/swiss.operation_channel.json) | anzory | 1 | [PR №9](https://github.com/Dizory/MachineMaker19-Research/pull/9) |
+| [`swiss.operation_channel`](https://github.com/anzory/MachineMaker19-Research/blob/6c174cd9fd91705df06ff69043a188e9649b1421/knowledge/topics/swiss.operation_channel.json) | anzory | 2 | [PR №9](https://github.com/Dizory/MachineMaker19-Research/pull/9#issuecomment-7691450581) |
 | [`swiss.tool1_enabled`](https://github.com/anzory/MachineMaker19-Research/blob/158bb2a434a9e6bbfe7190efc7a5d5d3d3f7be21/knowledge/topics/swiss.tool1_enabled.json) | anzory | 1 | [PR №9](https://github.com/Dizory/MachineMaker19-Research/pull/9) |
 | [`swiss.tool_placement`](https://github.com/anzory/MachineMaker19-Research/blob/158bb2a434a9e6bbfe7190efc7a5d5d3d3f7be21/knowledge/topics/swiss.tool_placement.json) | anzory | 1 | [PR №9](https://github.com/Dizory/MachineMaker19-Research/pull/9) |
 
