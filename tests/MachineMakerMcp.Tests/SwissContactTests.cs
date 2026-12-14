@@ -41,6 +41,41 @@ public sealed class SwissContactTests : IDisposable
     private static readonly double[] B = [0,0,-1,5, 0,1,0,14, 1,0,0,0, 0,0,0,1];
 
     [Fact]
+    public async Task ReproducesGoodwaySw20WithLocalChMakerCopy()
+    {
+        var path = Environment.GetEnvironmentVariable("MM_TEST_GOODWAY_XML");
+        if (!OperatingSystem.IsWindows() || string.IsNullOrEmpty(path)) return;
+        var digest = OsdTools.Hash(await File.ReadAllBytesAsync(path));
+        var audit = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            ["Schema", "AxisX1", "AxisY1", "AxisZ1", "AxisX2", "AxisZ2", "AxisC2"]));
+        Assert.True(audit.GetProperty("complete").GetBoolean());
+        var links = audit.GetProperty("links").EnumerateArray().ToArray();
+        Assert.Equal(24, links.Length);
+        ChPairBody Body(string id, double x, double y, double z1, double z2)
+        {
+            var link = Assert.Single(links, item => item.GetProperty("parentId").GetString() == id);
+            Assert.Equal(0, link.GetProperty("ch").GetProperty("hullData").GetProperty("mode").GetInt32());
+            double[] Pose(double z) => [1,0,0,x, 0,1,0,y, 0,0,1,z, 0,0,0,1];
+            return new(id, link.GetProperty("osd").GetProperty("sha256").GetString()!,
+                link.GetProperty("ch").GetProperty("sha256").GetString()!, Pose(z1), Pose(z2));
+        }
+
+        var first = Body("AxisX1", 20, -137, 0, 0);
+        var second = Body("AxisC2", 0, 0, -182, -47);
+        var result = JsonSerializer.Deserialize<JsonElement>(await OsdTools.CheckChPair(path, digest, first, second));
+        Assert.True(result.GetProperty("matches").GetBoolean());
+        var separation = result.GetProperty("separation");
+        var overlap = result.GetProperty("overlap");
+        Assert.InRange(separation.GetProperty("projectionMm").GetDouble(), 74.4, 74.6);
+        Assert.True(overlap.GetProperty("projectionMm").GetDouble() < -0.001);
+        Assert.True(overlap.GetProperty("pairsTested").GetInt32() > 0);
+        var pairs = result.GetProperty("firstHullCount").GetInt32() * result.GetProperty("secondHullCount").GetInt32();
+        foreach (var pose in new[] { separation, overlap })
+            Assert.Equal(pairs, pose.GetProperty("pairsTested").GetInt32() +
+                pose.GetProperty("pairsSeparatedByBounds").GetInt32());
+    }
+
+    [Fact]
     public async Task RechecksBothToolsAfterStaleChOverStdio()
     {
         if (!OperatingSystem.IsWindows()) return;
