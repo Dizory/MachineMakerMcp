@@ -7,6 +7,10 @@ namespace MachineMakerMcp.Tests;
 
 public sealed class StepFacetTests : IDisposable
 {
+    private const string TriangleLoop = "#140=POLY_LOOP('',(#90,#92,#91));";
+    private const string QuadLoop = "#140=POLY_LOOP('',(#90,#92,#94,#91));";
+    private const string QuadPoint = "#94=CARTESIAN_POINT('',(2.,3.,3.));";
+
     private const string Source = """
         ISO-10303-21;
         HEADER;
@@ -137,13 +141,104 @@ public sealed class StepFacetTests : IDisposable
         AssertPart(parts[1], [21, 22], scale, [[13, 25, 38], [14, 25, 38], [13, 26, 38], [13, 25, 39]]);
     }
 
+    [Fact]
+    public void RejectsCornerThatTurnsInwardAfterLargeTranslation()
+    {
+        const double shift = 4503599627370496; // At 2^52 the spacing between adjacent doubles is 1.
+        double[][] points = [[0, 0, 0], [5, 0, 0], [2.49, 2.4, 0], [0, 4, 0]];
+        double[] pose = [1, 0, 0, shift, 0, 1, 0, shift, 0, 0, 1, 0, 0, 0, 0, 1];
+        var error = Assert.Throws<McpException>(() =>
+            StepTriangle.Transform(points, [0, 0, 0], [0, 0, 1], [1, 0, 0], 1, pose));
+        Assert.Equal("STEP_FACET_PLANE", error.Message);
+        pose[3] = pose[7] = 0;
+        Assert.Equal(4, StepTriangle.Transform(points, [0, 0, 0], [0, 0, 1], [1, 0, 0], 1, pose).Length);
+    }
+
+    [Fact]
+    public async Task SplitsQuadInLoopOrderAlongsideTrianglesInEachOccurrence()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var (path, digest) = await WriteSource(WithQuad());
+        using var document = JsonDocument.Parse(await StepTools.InspectStepFacets(path, digest));
+        var root = document.RootElement;
+        Assert.Equal(10, root.GetProperty("triangleCount").GetInt32());
+        var parts = root.GetProperty("parts").EnumerateArray().ToArray();
+        Assert.Equal(2, parts.Length);
+        AssertPart(parts[0], [20, 22], 1, [[-17, 11.000000123, 49], [-17, 12.000000123, 49],
+            [-18, 11.000000123, 49], [-17, 11.000000123, 50], [-18, 12.000000123, 49]], quad: true);
+        AssertPart(parts[1], [21, 22], 1, [[13, 25, 38], [14, 25, 38], [13, 26, 38],
+            [13, 25, 39], [14, 26, 38]], quad: true);
+    }
+
+    [Theory]
+    [InlineData("(#90,#92,#94,#91)", "(#90,#92,#94,#91,#93)", "STEP_FACET_FORMAT")]
+    [InlineData("(#90,#92,#94,#91)", "(#90,#92,#94,#92)", "STEP_FACET_LINK")]
+    [InlineData("(#90,#92,#94,#91)", "(#90,#92,#94,#999)", "STEP_FACET_LINK")]
+    [InlineData("(#90,#92,#94,#91)", "(#90,#92,#91,#94)", "STEP_FACET_PLANE")]
+    [InlineData("(#90,#92,#94,#91)", "(#90,#91,#94,#92)", "STEP_FACET_PLANE")]
+    [InlineData("(2.,3.,3.)", "(1.25,2.25,3.)", "STEP_FACET_PLANE")]
+    [InlineData("(2.,3.,3.)", "(2.,3.,3.01)", "STEP_FACET_PLANE")]
+    [InlineData(QuadPoint + "\n" + QuadLoop,
+        "#94=CARTESIAN_POINT('',(2.,3.,3.01));\n#140=POLY_LOOP('',(#91,#90,#92,#94));", "STEP_FACET_PLANE")]
+    [InlineData("(2.,3.,3.)", "(1.5,2.5,3.)", "STEP_FACET_DEGENERATE")]
+    [InlineData("(2.,3.,3.)", "(2.,2.,3.)", "STEP_FACET_DEGENERATE")]
+    public async Task RejectsInvalidQuad(string original, string replacement, string code)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var source = WithQuad();
+        Assert.Contains(original, source, StringComparison.Ordinal);
+        var (path, digest) = await WriteSource(source.Replace(original, replacement, StringComparison.Ordinal));
+        await Reject(path, digest, code);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EnforcesExpandedTriangleLimitAcrossOccurrences(bool includeTriangle)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var faceIds = new List<string>();
+        var records = new StringBuilder();
+        for (int index = 0; index < 1024; index++)
+        {
+            int face = 1000 + 3 * index;
+            int bound = face + 1;
+            int loop = face + 2;
+            faceIds.Add($"#{face}");
+            records.AppendLine($"#{face}=FACE_SURFACE('',(#{bound}),#130,.T.);");
+            records.AppendLine($"#{bound}=FACE_OUTER_BOUND('',#{loop},.T.);");
+            records.AppendLine($"#{loop}=POLY_LOOP('',(#90,#92,#94,#91));");
+        }
+        if (includeTriangle) faceIds.Add("#113");
+
+        var source = WithQuad()
+            .Replace("(#113,#110,#112,#111)", $"({string.Join(',', faceIds)})", StringComparison.Ordinal)
+            .Replace(QuadLoop, QuadLoop + "\n" + records, StringComparison.Ordinal);
+        var (path, digest) = await WriteSource(source);
+        if (includeTriangle)
+        {
+            await Reject(path, digest, "STEP_FACET_LIMIT");
+            return;
+        }
+
+        using var document = JsonDocument.Parse(await StepTools.InspectStepFacets(path, digest));
+        var root = document.RootElement;
+        Assert.Equal(4096, root.GetProperty("triangleCount").GetInt32());
+        var parts = root.GetProperty("parts").EnumerateArray().ToArray();
+        Assert.Equal(2, parts.Length);
+        Assert.All(parts, part => Assert.Equal(2048, part.GetProperty("triangles").GetArrayLength()));
+    }
+
     [Theory]
     [InlineData("#100=FACETED_BREP('Tetrahedron',#101);", "#100=FACETED_BREP('Tetrahedron',#999);", "STEP_FACET_LINK")]
     [InlineData("(#113,#110,#112,#111)", "(#110,#110,#112,#111)", "STEP_FACET_LINK")]
     [InlineData("(#90,#92,#91)", "(#90,#92,#999)", "STEP_FACET_LINK")]
     [InlineData("(#90,#92,#91)", "(#90,#92,#68)", "STEP_FACET_LINK")]
     [InlineData("(#90,#92,#91)", "(#90,#92,#90)", "STEP_FACET_LINK")]
-    [InlineData("(#90,#92,#91)", "(#90,#92,#91,#93)", "STEP_FACET_FORMAT")]
+    [InlineData("(#90,#92,#91)", "(#90,#92)", "STEP_FACET_FORMAT")]
     [InlineData("FACE_OUTER_BOUND('',#140,.T.)", "FACE_OUTER_BOUND('',#140,.F.)", "STEP_FACET_FORMAT")]
     [InlineData("FACE_SURFACE('',(#120),#130,.T.)", "FACE_SURFACE('',(#120),#130,.F.)", "STEP_FACET_FORMAT")]
     [InlineData("#90=CARTESIAN_POINT('',(1.,2.,3.));", "#90=CARTESIAN_POINT('',(2.,2.,3.));", "STEP_FACET_DEGENERATE")]
@@ -173,14 +268,19 @@ public sealed class StepFacetTests : IDisposable
         await Reject(path, new string('0', 64), "STEP_DIGEST_MISMATCH");
     }
 
-    private static void AssertPart(JsonElement part, int[] path, int scale, double[][] expectedPoints)
+    private static string WithQuad() => Source.Replace(TriangleLoop, QuadPoint + "\n" + QuadLoop,
+        StringComparison.Ordinal);
+
+    private static void AssertPart(JsonElement part, int[] path, int scale, double[][] expectedPoints, bool quad = false)
     {
         Assert.Equal(path, ReadIds(part.GetProperty("path")));
         Assert.Equal(13, part.GetProperty("definitionId").GetInt32());
         Assert.Equal(100, part.GetProperty("solidId").GetInt32());
 
-        int[] faceIds = [113, 110, 112, 111];
-        int[][] pointIds = [[91, 92, 93], [90, 92, 91], [90, 93, 92], [90, 91, 93]];
+        int[] faceIds = quad ? [113, 110, 110, 112, 111] : [113, 110, 112, 111];
+        int[][] pointIds = quad
+            ? [[91, 92, 93], [90, 92, 94], [90, 94, 91], [90, 93, 92], [90, 91, 93]]
+            : [[91, 92, 93], [90, 92, 91], [90, 93, 92], [90, 91, 93]];
         var triangles = part.GetProperty("triangles").EnumerateArray().ToArray();
         Assert.Equal(faceIds.Length, triangles.Length);
         for (var index = 0; index < triangles.Length; index++)

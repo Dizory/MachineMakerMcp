@@ -10,16 +10,28 @@ internal static class StepTriangle
     internal static double[][] Transform(double[][] points, double[] planeOrigin,
         double[] planeZ, double[] planeX, int scale, double[] matrix)
     {
-        var (normal, extent) = Measure(points);
+        bool quadrilateral = points.Length == 4;
+        var (normal, extent) = quadrilateral ? Measure([points[0], points[1], points[2]]) : Measure(points);
         var z = UnitDirection(planeZ);
         var x = UnitDirection(planeX);
         if (!IsPoint(planeOrigin) || Math.Abs(Dot(z, x)) > AxisTolerance ||
-            Dot(normal, z) < (1 - AxisTolerance) * Math.Sqrt(Dot(normal, normal)))
+            !FacesDirection(normal, z))
             throw new McpException("STEP_FACET_PLANE");
 
-        // Use a 0.1 nm floor in millimeters plus one billionth of the triangle extent.
+        // Both diagonal splits must face the declared normal in the loop's order.
+        if (quadrilateral)
+        {
+            foreach (var ids in OtherCorners)
+            {
+                var (otherNormal, otherExtent) = Measure([points[ids.A], points[ids.B], points[ids.C]]);
+                if (!FacesDirection(otherNormal, z)) throw new McpException("STEP_FACET_PLANE");
+                extent = Math.Max(extent, otherExtent);
+            }
+        }
+
+        // Use a 0.1 nm floor in millimeters plus one billionth of the face extent.
         var planeTolerance = 1e-7 / scale + 1e-9 * extent;
-        var transformed = new double[3][];
+        var transformed = new double[points.Length][];
         for (var i = 0; i < points.Length; i++)
         {
             var point = points[i];
@@ -39,9 +51,30 @@ internal static class StepTriangle
             ];
         }
 
-        Measure(transformed);
+        if (quadrilateral)
+        {
+            // A large translation can change the sign of a corner even when all areas remain nonzero.
+            double Rotate(int row) => matrix[row] * z[0] + matrix[row + 1] * z[1] + matrix[row + 2] * z[2];
+            double[] placedZ = [Rotate(0), Rotate(4), Rotate(8)];
+            void CheckCorner(int a, int b, int c)
+            {
+                var (placed, _) = Measure([transformed[a], transformed[b], transformed[c]]);
+                if (!(Dot(placed, placedZ) > 0)) throw new McpException("STEP_FACET_PLANE");
+            }
+            CheckCorner(0, 1, 2);
+            foreach (var ids in OtherCorners) CheckCorner(ids.A, ids.B, ids.C);
+        }
+        else
+        {
+            Measure(transformed);
+        }
         return transformed;
     }
+
+    private static readonly (int A, int B, int C)[] OtherCorners = [(0, 2, 3), (0, 1, 3), (1, 2, 3)];
+
+    private static bool FacesDirection(double[] normal, double[] z) =>
+        Dot(normal, z) >= (1 - AxisTolerance) * Math.Sqrt(Dot(normal, normal));
 
     private static (double[] Normal, double Extent) Measure(double[][] points)
     {

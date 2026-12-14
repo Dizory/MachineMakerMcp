@@ -81,7 +81,8 @@ public static class StepTools
         ProcessAssembly(path, sourceSha256, Operation.Placements, cancellationToken);
 
     [McpServerTool(Name = "inspect_step_facets", ReadOnly = true, Destructive = false),
-     Description("Прочитать треугольники FACETED_BREP в конечных вхождениях поддерживаемой STEP-сборки " +
+     Description("Получить треугольники из треугольных и выпуклых плоских четырёхугольных граней FACETED_BREP " +
+        "в конечных вхождениях поддерживаемой STEP-сборки " +
         "без конвертера. Возвращает вершины в системе корня в мм. Укажите SHA-256 из inspect_step_source. " +
         "Масштаб и поза уже учтены. Топология тела и соответствие OSD не проверяются.")]
     public static Task<string> InspectStepFacets(
@@ -91,7 +92,7 @@ public static class StepTools
         ProcessAssembly(path, sourceSha256, Operation.Facets, cancellationToken);
 
     [McpServerTool(Name = "create_step_facet_images", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Записать временные OSD из треугольных граней STEP без нативного конвертера. " +
+     Description("Записать временные OSD из треугольников и выпуклых плоских четырёхугольников STEP без нативного конвертера. " +
         "Передайте SHA-256 из inspect_step_source. Один файл на конечное вхождение, до 256 файлов. " +
         "Вершины уже в мм в системе корня, Matrix единичная. Скопируйте нужные файлы до конца сеанса. " +
         "Топология и пригодность для симуляции не проверены.")]
@@ -102,7 +103,7 @@ public static class StepTools
         ProcessAssembly(path, sourceSha256, Operation.FacetImages, cancellationToken);
 
     [McpServerTool(Name = "create_step_facet_package", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Подготовить временные OSD и mm.assembly/1 из треугольных граней STEP без конвертера. " +
+     Description("Подготовить временные OSD и mm.assembly/1 из треугольников и выпуклых плоских четырёхугольников STEP без конвертера. " +
         "Укажите SHA-256 из inspect_step_source. Вершины уже в мм в системе сборки. " +
         "Для проверки компоновки передайте manifestPath, layout.manifestSha256 и привязки по nodeId. " +
         "Скопируйте нужные файлы до конца сеанса. Топология тела и движения не проверяются.")]

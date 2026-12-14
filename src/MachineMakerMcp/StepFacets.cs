@@ -3,7 +3,7 @@ using ModelContextProtocol;
 
 namespace MachineMakerMcp;
 
-// Strict triangle subset. This resolves the referenced loops, without trying
+// Triangle and convex quadrilateral subset. This resolves the referenced loops, without trying
 // to tessellate curved surfaces or infer a closed body from a shell name.
 internal sealed class StepFacets
 {
@@ -26,9 +26,10 @@ internal sealed class StepFacets
 
     internal void Loop(int id, int[] points)
     {
-        if (points.Length != 3) throw new McpException("STEP_FACET_FORMAT");
-        if (points[0] == points[1] || points[0] == points[2] || points[1] == points[2])
-            throw new McpException("STEP_FACET_LINK");
+        if (points.Length is not (3 or 4)) throw new McpException("STEP_FACET_FORMAT");
+        for (int i = 1; i < points.Length; i++)
+            if (Array.IndexOf(points, points[i], 0, i) >= 0)
+                throw new McpException("STEP_FACET_LINK");
         Add(loops, id, points);
     }
 
@@ -75,14 +76,14 @@ internal sealed class StepFacets
             int solid = ResolveSolid(placement.DefinitionId, placement.Leaf);
             if (!placement.Leaf) continue;
             var ids = Link(shells, Link(solids, solid));
-            if (ids.Length > MaxTriangles - expanded) throw new McpException("STEP_FACET_LIMIT");
-            expanded += ids.Length;
-            var triangles = new Triangle[ids.Length];
+            int triangleCount = CountTriangles(ids, MaxTriangles - expanded, token);
+            expanded += triangleCount;
+            var triangles = new Triangle[triangleCount];
             var used = new HashSet<int>();
-            for (int i = 0; i < ids.Length; i++)
+            int triangleIndex = 0;
+            foreach (int faceId in ids)
             {
                 token.ThrowIfCancellationRequested();
-                int faceId = ids[i];
                 var face = Link(faces, faceId);
                 int loop = Link(bounds, face.Bound);
                 if (!used.Add(faceId) || !used.Add(face.Bound) || !used.Add(loop))
@@ -92,7 +93,17 @@ internal sealed class StepFacets
                 var plane = model.FacetPlane(Link(planes, face.Plane));
                 var transformed = StepTriangle.Transform(points, plane.Origin, plane.Z, plane.X,
                     resolved.SourceToMm, placement.Matrix);
-                triangles[i] = new Triangle(faceId, pointIds, transformed);
+                if (pointIds.Length == 3)
+                {
+                    triangles[triangleIndex++] = new Triangle(faceId, pointIds, transformed);
+                }
+                else
+                {
+                    triangles[triangleIndex++] = new Triangle(faceId,
+                        [pointIds[0], pointIds[1], pointIds[2]], [transformed[0], transformed[1], transformed[2]]);
+                    triangles[triangleIndex++] = new Triangle(faceId,
+                        [pointIds[0], pointIds[2], pointIds[3]], [transformed[0], transformed[2], transformed[3]]);
+                }
             }
             parts.Add(new Part(placement.Path, placement.DefinitionId, solid, triangles));
         }
@@ -114,6 +125,25 @@ internal sealed class StepFacets
             byDefinition.Add(definition, found);
             return found;
         }
+    }
+
+    private int CountTriangles(int[] faceIds, int remaining, CancellationToken token)
+    {
+        int triangleCount = faceIds.Length;
+        if (triangleCount > remaining) throw new McpException("STEP_FACET_LIMIT");
+
+        // Check the occurrence budget before resolving links or geometry, as for triangle shells.
+        foreach (int faceId in faceIds)
+        {
+            token.ThrowIfCancellationRequested();
+            if (faces.TryGetValue(faceId, out var face) && bounds.TryGetValue(face.Bound, out int loop) &&
+                loops.TryGetValue(loop, out var pointIds) && pointIds.Length == 4)
+            {
+                if (++triangleCount > remaining) throw new McpException("STEP_FACET_LIMIT");
+            }
+        }
+
+        return triangleCount;
     }
 
     private readonly record struct Surface(int Bound, int Plane);
