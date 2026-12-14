@@ -8,11 +8,12 @@
 
 1. Вызовите `mm_knowledge_list()`. В ответе найдите точное совпадение кода в `codes` с учётом регистра. Темы с пустым массивом `codes` можно найти по ID или заголовку.
 2. Передайте ID в `mm_knowledge`, например `{"id":"swiss.manual_b"}`. Ответ содержит полный объект `topic`. При ошибке неизвестного ID можно сразу повторить запрос с ID из списка.
-3. Сравните `revision` темы и `sourceCommit`. Список и отдельные темы ссылаются на [общий набор из 14 файлов](https://github.com/anzory/MachineMaker19-Research/tree/59021b8153c53e04305fda254332d7764a4595ce/knowledge/topics). У `swiss.operation_channel` и `machine.reference_points` редакция 2, у остальных тем редакция 1. Исходные версии и разрешения автора перечислены в [NOTICE](src/MachineMakerMcp/knowledge/NOTICE.md).
+3. Сравните `revision` темы и `sourceCommit`. Список и отдельные темы ссылаются на [общий набор из 15 файлов](https://github.com/anzory/MachineMaker19-Research/tree/c7a48ef0439429e90867ef194472cf394261d485/knowledge/topics). У `swiss.operation_channel` и `machine.reference_points` редакция 2, у остальных тем редакция 1. Исходные версии и разрешения автора перечислены в [NOTICE](src/MachineMakerMcp/knowledge/NOTICE.md).
 
 | ID | Содержание | Коды диагностики |
 |---|---|---|
 | `osd.no_primitives` | Поток OSD только с метаданными | `OSD_NO_PRIMITIVES` |
+| `machine.collision_pairs` | Проверка явно выбранной пары моделей и контроль соседних деталей | — |
 | `osd.solidcraft_roundtrip` | Возврат одной модели через SolidCraft, привязка, сравнение сеток и повторное моделирование | `mesh_fallback`, `mesh_repair` |
 | `step.assembly` | Импорт STEP и ошибки LogSTEP | `converter_error`, `missing_osd` |
 | `assembly.exchange` | Проверка сборки mm.assembly/1 | `MISSING_AT_EXPORT`, `FILE_NOT_FOUND`, `OSD_DIGEST_MISMATCH`, `MODEL_LINK` |
