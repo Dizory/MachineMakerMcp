@@ -7,7 +7,7 @@ using ModelContextProtocol.Server;
 namespace MachineMakerMcp;
 
 [McpServerToolType]
-public static class SwissTools
+public static partial class SwissTools
 {
     private sealed record Setup(double InitialDeg, double DesignDeg, double[] CenterInX1Mm, double ThicknessMm,
         JsonElement HolderPositionsMm = default);
@@ -278,19 +278,29 @@ public static class SwissTools
         return matrix;
     }
 
-    internal static ManualB CalculateManualB(JsonElement setup)
+    private static Setup ReadSetup(JsonElement setup)
     {
         if (setup.ValueKind != JsonValueKind.Object) throw new McpException("SWISS_B_FORMAT");
-        Setup p;
+        try { return setup.Deserialize<Setup>(Input) ?? throw new JsonException(); }
+        catch (JsonException) { throw new McpException("SWISS_B_FORMAT"); }
+    }
+
+    internal static ManualB CalculateManualB(JsonElement setup)
+    {
+        var p = ReadSetup(setup);
         HolderPositions holders;
         try
         {
-            p = setup.Deserialize<Setup>(Input) ?? throw new JsonException();
             holders = p.HolderPositionsMm.ValueKind == JsonValueKind.Undefined
                 ? HolderPositions.Default
                 : p.HolderPositionsMm.Deserialize<HolderPositions>(Input) ?? throw new JsonException();
         }
         catch (JsonException) { throw new McpException("SWISS_B_FORMAT"); }
+        return CalculateManualB(p, holders);
+    }
+
+    private static ManualB CalculateManualB(Setup p, HolderPositions holders)
+    {
         if (p.CenterInX1Mm.Length != 3 || holders.Lathe7.Length != 3 || holders.Axial11.Length != 3)
             throw new McpException("SWISS_B_FORMAT");
         if (!(p.InitialDeg is >= 0 and <= 90 && p.DesignDeg is >= 0 and <= 90)

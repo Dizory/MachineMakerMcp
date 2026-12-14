@@ -27,11 +27,14 @@ internal static class SwissWorker
     internal const string DimensionPrecisionError = "SWISS_DIMENSION_PRECISION";
     internal const string HolderPrecisionError = "SWISS_HOLDER_PRECISION";
 
+    // Tool1 coordinates pass through Single text without the B-center zero threshold.
+    internal static double HolderXmlValue(double value) => float.IsFinite((float)value)
+        ? double.Parse(((float)value).ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture)
+        : double.NaN;
+
     internal static bool SupportedHolders(SwissTools.HolderPositions positions)
     {
-        // Tool1 coordinates pass through Single text without the B-center zero threshold.
-        static bool Exact(double value) => float.IsFinite((float)value) &&
-            double.Parse(((float)value).ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture) == value;
+        static bool Exact(double value) => HolderXmlValue(value) == value;
         return positions is { Lathe7.Length: 3, Axial11.Length: 3 } &&
             positions.Lathe7.All(Exact) && positions.Axial11.All(Exact);
     }
