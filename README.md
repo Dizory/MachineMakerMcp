@@ -40,6 +40,12 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 [Ход совместной проверки и следующие задачи](https://github.com/Dizory/MachineMaker19-Research/blob/main/INTEGRATION.md)
 
+## Предварительная проверка привязок MM-09
+
+В ветке `integration/mm-tools-v1` инструмент `preview_machine_layout` принимает полный локальный путь `path` к манифесту `*.mm.json` и объект `layout`. Для проверки возьмите [общий пример и ожидаемый ответ](https://github.com/Dizory/MachineMaker19-Research/tree/integration/mm-tools-v1/contracts/layout). В аргумент `layout` передайте содержимое `layout.json` как объект JSON.
+
+Дерево станка содержит корень Base и узлы X, Y, Z. В `bindings` у каждого вхождения модели свой `nodeId`, даже если два узла ссылаются на один файл. Ответ возвращает назначения в порядке манифеста, единицы измерения и исходную диагностику. Сервер читает только манифест. Для отдельной проверки геометрии используйте `inspect_assembly`. Записи схемы станка и проверки перемещений на этом шаге нет.
+
 ## Возможности версии 0.1.0
 
 | Инструмент | Действие |

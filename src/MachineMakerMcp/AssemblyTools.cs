@@ -23,16 +23,11 @@ public static class AssemblyTools
         AllowDuplicateProperties = false
     };
 
-    [McpServerTool(Name = "inspect_assembly", ReadOnly = true),
-     Description("Проверить сборку из mm.assembly/1, ссылки, SHA-256 и сетки OSD через MachineCore. В ответе смотреть complete и статусы каждой модели. CH и движения не проверяются.")]
-    public static async Task<string> InspectAssembly(
-        [Description("Полный локальный путь к файлу *.mm.json рядом с OSD")] string path,
-        CancellationToken cancellationToken)
+    private static async Task<Manifest> ReadManifest(string path, CancellationToken cancellationToken)
     {
         if (!Path.IsPathFullyQualified(path) || !path.EndsWith(".mm.json", StringComparison.OrdinalIgnoreCase)
             || Path.GetFullPath(path).StartsWith(@"\\", StringComparison.Ordinal))
             throw new McpException("ASSEMBLY_PATH");
-        var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
         await using var file = File.OpenRead(path);
         if (file.Length is < 2 or > 4 * 1024 * 1024) throw new McpException("ASSEMBLY_SIZE");
         Manifest document;
@@ -43,6 +38,71 @@ public static class AssemblyTools
         }
         catch (JsonException) { throw new McpException("ASSEMBLY_FORMAT"); }
         Validate(document);
+        return document;
+    }
+
+    private sealed record LayoutNode(string Id, string? Parent);
+    private sealed record Binding(string NodeId, string Target);
+    private sealed record Layout(LayoutNode[] Nodes, Binding[] Bindings);
+
+    [McpServerTool(Name = "preview_machine_layout", ReadOnly = true),
+     Description("Проверить дерево Base, X, Y, Z и привязки вхождений mm.assembly/1. Читает только манифест. Не проверяет OSD, движения или готовность станка.")]
+    public static async Task<string> PreviewMachineLayout(
+        [Description("Полный локальный путь к файлу *.mm.json")] string path,
+        [Description("Объект с nodes [{id,parent}] и bindings [{nodeId,target}]. Корень Base с parent=null. Для каждого узла сборки с моделью нужна одна привязка.")] JsonElement layout,
+        CancellationToken cancellationToken)
+    {
+        var document = await ReadManifest(path, cancellationToken);
+        Layout plan;
+        try { plan = layout.Deserialize<Layout>(Json) ?? throw new JsonException(); }
+        catch (JsonException) { throw new McpException("LAYOUT_FORMAT"); }
+
+        var parents = new Dictionary<string, string?>(StringComparer.Ordinal);
+        if (plan.Nodes.Length != 4) throw new McpException("LAYOUT_TREE");
+        foreach (var n in plan.Nodes)
+            if (n is null || n.Id is not ("Base" or "X" or "Y" or "Z") || !parents.TryAdd(n.Id, n.Parent))
+                throw new McpException("LAYOUT_TREE");
+        if (parents["Base"] is not null) throw new McpException("LAYOUT_TREE");
+        foreach (var id in parents.Keys)
+        {
+            var current = id;
+            for (int depth = 0; current != "Base"; depth++)
+            {
+                if (depth >= parents.Count - 1 || !parents.TryGetValue(current, out var next) || next is null)
+                    throw new McpException("LAYOUT_TREE");
+                current = next;
+            }
+        }
+
+        var occurrences = document.Nodes.Where(n => n.Model is not null).ToArray();
+        var ids = occurrences.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
+        var targets = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var b in plan.Bindings)
+        {
+            if (b is null) throw new McpException("LAYOUT_FORMAT");
+            if (!ids.Contains(b.NodeId)) throw new McpException("LAYOUT_SOURCE");
+            if (!parents.ContainsKey(b.Target)) throw new McpException("LAYOUT_TARGET");
+            if (!targets.TryAdd(b.NodeId, b.Target)) throw new McpException("LAYOUT_DUPLICATE");
+        }
+        if (occurrences.Length == 0 || targets.Count != occurrences.Length)
+            throw new McpException("LAYOUT_INCOMPLETE");
+
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.layout-preview/1", document.Units, plan.Nodes,
+            assignments = occurrences.Select(n => new { nodeId = n.Id, n.Model, target = targets[n.Id] }),
+            document.Diagnostics, geometryChecked = false
+        }, Json);
+    }
+
+    [McpServerTool(Name = "inspect_assembly", ReadOnly = true),
+     Description("Проверить сборку из mm.assembly/1, ссылки, SHA-256 и сетки OSD через MachineCore. В ответе смотреть complete и статусы каждой модели. CH и движения не проверяются.")]
+    public static async Task<string> InspectAssembly(
+        [Description("Полный локальный путь к файлу *.mm.json рядом с OSD")] string path,
+        CancellationToken cancellationToken)
+    {
+        var document = await ReadManifest(path, cancellationToken);
+        var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
 
         var results = new List<object>();
         bool complete = document.Diagnostics.Length == 0 && document.Models.Length > 0;
