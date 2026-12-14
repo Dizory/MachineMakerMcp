@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml;
 using ModelContextProtocol;
 using static MachineMakerMcp.AssemblyTools;
 
@@ -107,6 +108,45 @@ public sealed class MillingReferenceTests
         var world = Enumerable.Range(0, 3).Select(r =>
             head[4*r+3] + vertex.Select((v, k) => head[4*r+k] * v).Sum()).ToArray();
         Assert.Equal(pair == 0 ? new double[] { 12, -7, 25 } : [12, 13, 70], world);
+    }
+
+    [Fact]
+    public void ReadbackChecksAxisAndBothHolderChainsSeparately()
+    {
+        const string xml = """
+            <Machine><Schema>
+              <SCType ID="AxisY">
+                <Matrix>
+                  <SCType Type="TTranslateX" DefaultValue="-160.123456789"/>
+                  <SCType Type="TTranslateY" DefaultValue="125.125"/>
+                  <SCType Type="TTranslateZ" DefaultValue="-449.11111111112"/>
+                </Matrix>
+                <SCType ID="AxisX">
+                  <SCType ID="WorkpieceWorkpieceWrapper"><SCType ID="Workpiece"/></SCType>
+                </SCType>
+              </SCType>
+              <SCType ID="AxisZ"><SCType ID="Tool"/></SCType>
+            </Schema></Machine>
+            """;
+        void Check(string input)
+        {
+            var doc = new XmlDocument { XmlResolver = null };
+            doc.LoadXml(input);
+            MillingWorker.CheckReferenceXml(doc.DocumentElement!, [-160.123456789, 125.125, -449.11111111112]);
+        }
+        Check(xml);
+        foreach (var bad in new[] { xml.Replace("125.125", "125.13"), xml.Replace("125.125", "NaN"),
+            xml.Replace("TTranslateX", "TRotateX"), xml.Replace("WorkpieceWorkpieceWrapper", "Other"),
+            xml.Replace("<Matrix>", "<Matrix/><Matrix>") })
+            Assert.Equal("REFERENCE_READBACK_FAILED", Assert.Throws<InvalidDataException>(() => Check(bad)).Message);
+        foreach (var key in new[] { "AxisZ", "AxisX", "WorkpieceWorkpieceWrapper", "Workpiece", "Tool" })
+        {
+            var doc = new XmlDocument { XmlResolver = null };
+            doc.LoadXml(xml);
+            var node = doc.SelectSingleNode($"//SCType[@ID='{key}']")!;
+            node.AppendChild(doc.SelectSingleNode("//Matrix")!.CloneNode(true));
+            Assert.Throws<InvalidDataException>(() => Check(doc.OuterXml));
+        }
     }
 
     [Fact]

@@ -15,7 +15,14 @@ internal static class MillingWorker
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed record Job(string Path, [property: JsonConverter(typeof(LayoutReader))] JsonElement Layout, JsonElement Poses,
         string[]? AllowEmptyAxes = null, string[]? FixedNodeIds = null,
-        [property: JsonConverter(typeof(LayoutReader))] JsonElement Card = default);
+        [property: JsonConverter(typeof(LayoutReader))] JsonElement Card = default,
+        [property: JsonConverter(typeof(LayoutReader))] JsonElement ReferencePoints = default,
+        [property: JsonConverter(typeof(LayoutReader))] JsonElement AssemblyPoses = default);
+
+    internal static bool IsReferenceError(string code) => code is
+        "REFERENCE_FORMAT" or "REFERENCE_PAIR_REQUIRED" or "REFERENCE_CONFLICT" or "REFERENCE_READBACK_FAILED"
+        or "POSE_FRAME" or "POSE_FORMAT" or "POSE_UNITS" or "POSE_MATRIX" or "POSE_SOURCE" or "POSE_DUPLICATE"
+        or "POSE_INCOMPLETE" or "TEMPLATE_TREE" or "TARGET_REUSED";
 
     // Let the same strict layout parser as the stdio tools classify duplicate keys.
     private sealed class LayoutReader : JsonConverter<JsonElement>
@@ -39,10 +46,16 @@ internal static class MillingWorker
         var path = job.Path;
         string json;
         MillingCard? preview;
+        bool referenceRequested = job.ReferencePoints.ValueKind != JsonValueKind.Undefined ||
+            job.AssemblyPoses.ValueKind != JsonValueKind.Undefined;
         try
         {
             (json, preview) = await AssemblyTools.PrepareExport(path, job.Layout, job.Poses, CancellationToken.None,
-                job.AllowEmptyAxes, job.FixedNodeIds, job.Card);
+                job.AllowEmptyAxes, job.FixedNodeIds, job.Card, job.ReferencePoints, job.AssemblyPoses);
+        }
+        catch (ModelContextProtocol.McpException ex) when (referenceRequested && IsReferenceError(ex.Message))
+        {
+            throw new InvalidDataException(ex.Message, ex);
         }
         catch (ModelContextProtocol.McpException ex) when (ex.Message == "LAYOUT_FORMAT" &&
             job.Layout.ValueKind == JsonValueKind.Object &&
@@ -55,6 +68,9 @@ internal static class MillingWorker
         var plan = checkedPlan.RootElement;
         if (!plan.GetProperty("inputsAccepted").GetBoolean())
             throw new InvalidDataException("MILLING_INPUT_REJECTED");
+        double[]? axisY = referenceRequested ? plan.GetProperty("reference").GetProperty("axisY").Deserialize<double[]>() : null;
+        if (referenceRequested && (axisY is not { Length: 3 } || !axisY.All(double.IsFinite)))
+            throw new InvalidDataException("REFERENCE_FORMAT");
 
         var source = Path.GetDirectoryName(Path.GetFullPath(path))!;
         var images = new Dictionary<string, Image>(StringComparer.Ordinal);
@@ -86,7 +102,7 @@ internal static class MillingWorker
         string id = "MM_" + Guid.NewGuid().ToString("N");
         try
         {
-            var result = await Create(images, output.FullName, id, preview);
+            var result = await Create(images, output.FullName, id, preview, axisY);
             Console.WriteLine(JsonSerializer.Serialize(result));
         }
         catch
@@ -98,7 +114,8 @@ internal static class MillingWorker
         }
     }
 
-    private static async Task<object> Create(Dictionary<string, Image> images, string folder, string id, MillingCard? preview)
+    private static async Task<object> Create(Dictionary<string, Image> images, string folder, string id, MillingCard? preview,
+        double[]? axisY)
     {
         string cam = Environment.GetEnvironmentVariable("MM_CAM_EXE") ?? "";
         if (!Path.IsPathFullyQualified(cam) || !File.Exists(cam) ||
@@ -171,6 +188,14 @@ internal static class MillingWorker
         Call(ext, "MakeObjectByType", (object)schema, (object)collection.XMLObjectType, null, null);
         schema.Parent = collection;
         var matrixType = math.GetType("MachineCore.Mathematics.Matrix4x4D", true)!;
+        void SetLocation(object location, double[] values)
+        {
+            object matrix = Activator.CreateInstance(matrixType)!;
+            for (int i = 0; i < 16; i++)
+                matrixType.GetField($"m{i / 4}{i % 4}")!.SetValue(matrix, values[i]);
+            location.GetType().GetMethod("SetMatrixD")!.Invoke(location, [matrix]);
+        }
+        if (axisY != null) CheckFrames((object)machine, original, axisY, SetLocation);
         foreach (var (axis, image) in images)
         {
             dynamic visual = original[axis].VisualModel;
@@ -178,14 +203,22 @@ internal static class MillingWorker
             using (var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 MillingImage.WriteCopy(stream, image.Bytes);
             visual.FileName = file;
-            object matrix = Activator.CreateInstance(matrixType)!;
-            for (int i = 0; i < 16; i++)
-                matrixType.GetField($"m{i / 4}{i % 4}")!.SetValue(matrix, image.Matrix[i]);
-            object location = visual.Location;
-            location.GetType().GetMethod("SetMatrixD")!.Invoke(location, [matrix]);
+            SetLocation((object)visual.Location, image.Matrix);
         }
         Call(Core(Scheme + "MachineSchemeData.MillingMachineData"), "SaveMillingMachine",
             (object)schema, (object)machine);
+        if (axisY != null && axisY.Any(value => value != 0))
+        {
+            // The ordinary joint serializer rounds translations to two decimals.
+            // Use MachineCore's string overload on this new collection before its first save.
+            object y = Child(ext, (object)schema, "AxisY", "GetChildById")
+                ?? throw new InvalidDataException("REFERENCE_READBACK_FAILED");
+            Call(ext, "RemoveChildByType", y, "Matrix");
+            static string Number(double value) => value == 0 ? "0" :
+                value.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            Call(Core(Scheme + "MachineSchemeData.MatrixData"), "AddMatrixToNode",
+                y, Number(axisY[0]), Number(axisY[1]), Number(axisY[2]), "0", "0", "0");
+        }
         var writer = Core(Scheme + "MachineSchemeSerializer");
         string xml = Path.Combine(folder, id + ".xml");
         if (!(bool)Call(writer, "SaveToPath", (object)save.GetResultSCCollection(), xml))
@@ -198,6 +231,7 @@ internal static class MillingWorker
             root.SelectSingleNode("Name/@DefaultValue")?.Value != id ||
             doc.SelectNodes("//ImageFile")!.Count != images.Count) throw new InvalidDataException("XML_MISMATCH");
         CheckTree(root, parents);
+        if (axisY != null) CheckReferenceXml(root, axisY);
         load.Start();
         load.SetSCCollectionItems(Call(reader, "LoadSCCollectionItemsFromPath", xml, true), xml);
         dynamic task = Call(Core(Scheme + "MachineSchemeDataConverter"), "LoadMechanismFromXML",
@@ -216,11 +250,13 @@ internal static class MillingWorker
                 throw new ModelContextProtocol.McpException("CARD_READBACK_FAILED");
         }
         var restored = Nodes((object)task.Result[0], parents);
+        if (axisY != null) CheckFrames((object)task.Result[0], restored, axisY);
         foreach (var (axis, node) in restored)
         {
-            for (int i = 0; i < 16; i++)
-                if (node.Location.MatrixD[i / 4, i % 4] != original[axis].Location.MatrixD[i / 4, i % 4])
-                    throw new InvalidDataException("JOINT_MISMATCH");
+            if (axisY == null || axis is not ("X" or "Y" or "Z"))
+                for (int i = 0; i < 16; i++)
+                    if (node.Location.MatrixD[i / 4, i % 4] != original[axis].Location.MatrixD[i / 4, i % 4])
+                        throw new InvalidDataException("JOINT_MISMATCH");
             string? file = node.VisualModel.FileName;
             if (!images.TryGetValue(axis, out var image))
             {
@@ -246,6 +282,73 @@ internal static class MillingWorker
                 throw new InvalidDataException("POSE_MISMATCH");
         }
         return new { id, guid, xml, imageCount = images.Count, readBack = true };
+    }
+
+    // Apply only to the new mechanism. Always verify against the plan, never against a
+    // possibly normalized copy of the mechanism returned by MachineCore.
+    private static void CheckFrames(dynamic machine, Dictionary<string, dynamic> nodes, double[] axisY,
+        Action<object, double[]>? initialize = null)
+    {
+        double[] identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+        double[] table = [.. identity];
+        (table[3], table[7], table[11]) = (axisY[0], axisY[1], axisY[2]);
+        static void Verify(dynamic matrix, double[] expected)
+        {
+            for (int i = 0; i < 16; i++)
+                if (!(Math.Abs((double)matrix[i / 4, i % 4] - expected[i]) <= 1e-8))
+                    throw new InvalidDataException("REFERENCE_READBACK_FAILED");
+        }
+        static dynamic Holder(System.Collections.IEnumerable places)
+        {
+            var items = places.Cast<object>().ToArray();
+            if (items.Length != 1) throw new InvalidDataException("REFERENCE_READBACK_FAILED");
+            return items[0];
+        }
+        dynamic tool = Holder((System.Collections.IEnumerable)machine.ToolConnectors);
+        dynamic work = Holder((System.Collections.IEnumerable)machine.WorkpieceConnectors);
+        foreach (var key in new[] { "X", "Y", "Z" })
+        {
+            var expected = key == "Y" ? table : identity;
+            dynamic location = nodes[key].Location;
+            initialize?.Invoke((object)location, expected);
+            Verify((object)location.MatrixD, expected);
+        }
+        initialize?.Invoke((object)tool.Location, identity);
+        initialize?.Invoke((object)work.Location, identity);
+        Verify((object)tool.Location.MatrixD, identity);
+        Verify((object)work.Location.MatrixD, identity);
+        Verify((object)machine.GetConnectionPlaceLocationFromBaseD(tool), identity);
+        Verify((object)machine.GetConnectionPlaceLocationFromBaseD(work), table);
+    }
+
+    internal static void CheckReferenceXml(XmlNode root, double[] axisY)
+    {
+        const string y = "Schema/SCType[@ID='AxisY']";
+        const string x = y + "/SCType[@ID='AxisX']";
+        const string wrapper = x + "/SCType[@ID='WorkpieceWorkpieceWrapper']";
+        const string z = "Schema/SCType[@ID='AxisZ']";
+        foreach (var path in new[] { "Schema", y, x, wrapper, wrapper + "/SCType[@ID='Workpiece']",
+                                     z, z + "/SCType[@ID='Tool']" })
+        {
+            var nodes = root.SelectNodes(path)!;
+            if (nodes.Count != 1 || nodes[0]!.SelectNodes("Matrix")!.Count > 1)
+                throw new InvalidDataException("REFERENCE_READBACK_FAILED");
+            double[] shift = new double[3];
+            foreach (XmlElement op in nodes[0]!.SelectNodes("Matrix/*")!)
+            {
+                int index = op.GetAttribute("Type") switch
+                {
+                    "TTranslateX" => 0, "TTranslateY" => 1, "TTranslateZ" => 2, _ => -1
+                };
+                if (op.Name != "SCType" || index < 0 || !double.TryParse(op.GetAttribute("DefaultValue"),
+                    System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value))
+                    throw new InvalidDataException("REFERENCE_READBACK_FAILED");
+                shift[index] += value;
+            }
+            for (int i = 0; i < 3; i++)
+                if (!(Math.Abs(shift[i] - (path == y ? axisY[i] : 0)) <= 1e-8))
+                    throw new InvalidDataException("REFERENCE_READBACK_FAILED");
+        }
     }
 
     internal static void CheckTree(XmlNode root, IReadOnlyDictionary<string, string> parents)

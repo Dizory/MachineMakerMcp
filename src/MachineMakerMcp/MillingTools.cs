@@ -28,24 +28,24 @@ public static class MillingTools
         [Description("Оси с намеренно пустыми OSD, как в check_milling_export. Например, [\"Y\"].")] string[]? allowEmptyAxes = null,
         [Description(AssemblyTools.FixedDescription)] string[]? fixedNodeIds = null,
         [Description(MillingCard.Description)] JsonElement? card = null,
-        RequestContext<ModelContextProtocol.Protocol.CallToolRequestParams>? context = null)
+        RequestContext<ModelContextProtocol.Protocol.CallToolRequestParams>? context = null,
+        [Description("Только вместе с assemblyPoses. " + AssemblyTools.PointsDescription)] JsonElement? referencePoints = null,
+        [Description("Только вместе с referencePoints. " + AssemblyTools.AssemblyDescription)] JsonElement? assemblyPoses = null)
     {
-        // Never silently write the legacy Z+400 template for a reference-based plan.
-        if (context?.Params?.Arguments is { } args &&
-            (args.ContainsKey("referencePoints") || args.ContainsKey("assemblyPoses")))
-            throw new McpException("REFERENCE_DRAFT_UNSUPPORTED");
         await Gate.WaitAsync(cancellationToken);
         try
         {
             return await Run(path, layout, poses, TimeSpan.FromSeconds(60), cancellationToken, allowEmptyAxes, fixedNodeIds,
-                AssemblyTools.Argument(nameof(card), card, context));
+                AssemblyTools.Argument(nameof(card), card, context),
+                AssemblyTools.Argument(nameof(referencePoints), referencePoints, context),
+                AssemblyTools.Argument(nameof(assemblyPoses), assemblyPoses, context));
         }
         finally { Gate.Release(); }
     }
 
     internal static async Task<string> Run(string path, JsonElement layout, JsonElement poses,
         TimeSpan timeout, CancellationToken cancellationToken, string[]? allowEmptyAxes, string[]? fixedNodeIds = null,
-        JsonElement card = default)
+        JsonElement card = default, JsonElement referencePoints = default, JsonElement assemblyPoses = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         string? dotnet = Environment.ProcessPath;
@@ -84,16 +84,22 @@ public static class MillingTools
             {
                 var output = worker.StandardOutput.ReadToEndAsync(token);
                 var errors = worker.StandardError.ReadToEndAsync(token);
-                object request = card.ValueKind == JsonValueKind.Undefined
-                    ? new { path, layout, poses, allowEmptyAxes, fixedNodeIds }
-                    : new { path, layout, poses, allowEmptyAxes, fixedNodeIds, card };
+                var request = new Dictionary<string, object?>
+                {
+                    [nameof(path)] = path, [nameof(layout)] = layout, [nameof(poses)] = poses,
+                    [nameof(allowEmptyAxes)] = allowEmptyAxes, [nameof(fixedNodeIds)] = fixedNodeIds
+                };
+                if (card.ValueKind != JsonValueKind.Undefined) request.Add(nameof(card), card);
+                if (referencePoints.ValueKind != JsonValueKind.Undefined) request.Add(nameof(referencePoints), referencePoints);
+                if (assemblyPoses.ValueKind != JsonValueKind.Undefined) request.Add(nameof(assemblyPoses), assemblyPoses);
                 await JsonSerializer.SerializeAsync(worker.StandardInput.BaseStream, request, cancellationToken: token);
                 worker.StandardInput.Close();
                 await worker.WaitForExitAsync(token);
                 string text = await output;
                 string error = (await errors).Trim();
                 if (worker.ExitCode != 0)
-                    throw new McpException(MillingCard.IsError(error) || error is "MILLING_INPUT_REJECTED" or "OSD_DIGEST_MISMATCH"
+                    throw new McpException(MillingCard.IsError(error) || MillingWorker.IsReferenceError(error) ||
+                        error is "MILLING_INPUT_REJECTED" or "OSD_DIGEST_MISMATCH"
                         or "LAYOUT_FORMAT" or "LAYOUT_MANIFEST_MISMATCH"
                         or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH" or "OSD_CONTENT_MISMATCH"
                         ? error : "MILLING_WORKER_FAILED");
