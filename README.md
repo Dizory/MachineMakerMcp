@@ -8,7 +8,7 @@
 
 1. Вызовите `mm_knowledge_list()`. В ответе найдите точное совпадение кода в `codes` с учётом регистра. Темы с пустым массивом `codes` можно найти по ID или заголовку.
 2. Передайте ID в `mm_knowledge`, например `{"id":"swiss.manual_b"}`. Ответ содержит полный объект `topic`. При ошибке неизвестного ID можно сразу повторить запрос с ID из списка.
-3. Сравните `revision` темы и `sourceCommit`. Список и отдельные темы ссылаются на [общий набор из 13 файлов](https://github.com/anzory/MachineMaker19-Research/tree/5c7614d51f985bb90ce00653c2043e7effeb2002/knowledge/topics). У `swiss.operation_channel` редакция 2, у остальных тем редакция 1. Исходные версии и разрешения автора перечислены в [NOTICE](src/MachineMakerMcp/knowledge/NOTICE.md).
+3. Сравните `revision` темы и `sourceCommit`. Список и отдельные темы ссылаются на [общий набор из 13 файлов](https://github.com/anzory/MachineMaker19-Research/tree/db138c2a53d8015dc0bb2e910065bd94b1ef5aa2/knowledge/topics). У `swiss.operation_channel` и `machine.reference_points` редакция 2, у остальных тем редакция 1. Исходные версии и разрешения автора перечислены в [NOTICE](src/MachineMakerMcp/knowledge/NOTICE.md).
 
 | ID | Содержание | Коды диагностики |
 |---|---|---|
@@ -24,7 +24,7 @@
 | `cldata.axis_matching` | Сопоставление осей XML с MultiGoto и MultiArc | — |
 | `machine.card` | Картинка и группа в окне выбора станка SprutCAM 20.4.1 | `card-image-unset`, `card-image-missing`, `card-group-unset` в sprutmm validate |
 | `machine.editor_version` | Сообщение «Неподдерживаемая схема робота» при открытии фрезерного станка в MachineMaker 20.0.1.7 | — |
-| `machine.reference_points` | Начало координат на торце шпинделя, крепление на столе и сверка поз | `FRAME_FORMAT` (sprutmm), `REFERENCE_FORMAT`, `REFERENCE_PAIR_REQUIRED`, `REFERENCE_CONFLICT` |
+| `machine.reference_points` | Начало координат на торце шпинделя, крепление на столе, точность переноса и сверка поз | `FRAME_FORMAT` (sprutmm), `REFERENCE_FORMAT`, `REFERENCE_PAIR_REQUIRED`, `REFERENCE_CONFLICT` |
 
 У станка поля карточки `Image` и `Group` находятся непосредственно под `AbstractMachine`. У `Schema` атрибут `ImageFile` может ссылаться на значок, а элементы `ImageFile` внутри дерева указывают на модели OSD. Встроенная тема объясняет предупреждения sprutmm. Для нового черновика можно передать [карточку станка](#карточка-станка).
 
