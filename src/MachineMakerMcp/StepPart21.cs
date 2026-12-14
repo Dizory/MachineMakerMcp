@@ -1,7 +1,10 @@
+using System.Globalization;
+using ModelContextProtocol;
+
 namespace MachineMakerMcp;
 
-// Structural subset only. No schema interpretation, reference expansion or decoding of
-// identifiers, comments or quoted fields. Do not retain partial counts on failure.
+// Both modes share one scanner. Only the occurrence reader retains numeric IDs.
+// Never decode comments or quoted fields, or return partial results on failure.
 internal static class StepPart21
 {
     internal sealed record Summary(string Status, int DataSections, int EntityRecords, int ProductRecords,
@@ -14,7 +17,16 @@ internal static class StepPart21
         return reader.Scan() ?? new Summary("unrecognized", 0, 0, 0, 0);
     }
 
-    private ref struct Reader(ReadOnlySpan<byte> bytes, CancellationToken token)
+    internal static string Structure(ReadOnlySpan<byte> bytes, string sourceSha256, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var graph = new StepStructure();
+        var reader = new Reader(bytes, token, graph);
+        if (reader.Scan() is null) throw new McpException("STEP_STRUCTURE_FORMAT");
+        return graph.Serialize(sourceSha256, token);
+    }
+
+    private ref struct Reader(ReadOnlySpan<byte> bytes, CancellationToken token, StepStructure? graph = null)
     {
         private readonly ReadOnlySpan<byte> data = bytes;
         private readonly CancellationToken cancellation = token;
@@ -49,25 +61,75 @@ internal static class StepPart21
 
         private bool Entity()
         {
-            int start = pos;
-            while (pos < data.Length && char.IsAsciiDigit((char)data[pos])) Advance();
-            if (pos == start || !Take('=')) return false;
+            if (!Number(out int id) || !Take('=')) return false;
             if (Take('('))
             {
+                graph?.Register(id, default);
                 // In a complex instance, component names are not separate entity records.
                 do
                 {
-                    if (!Name(out _) || !Arguments()) return false;
+                    if (!Name(out var component) || (graph != null && AssemblyType(component)) || !Arguments())
+                        return false;
                 } while (!Take(')'));
             }
             else
             {
-                if (!Name(out var type) || !Arguments()) return false;
+                if (!Name(out var type)) return false;
+                graph?.Register(id, type);
+                if (graph != null && AssemblyType(type))
+                {
+                    if (!AssemblyRecord(type, id, graph)) return false;
+                }
+                else if (!Arguments()) return false;
                 if (type.SequenceEqual("PRODUCT"u8)) products++;
                 else if (type.SequenceEqual("NEXT_ASSEMBLY_USAGE_OCCURRENCE"u8)) usages++;
             }
             entities++;
             return Take(';');
+        }
+
+        private bool Number(out int id)
+        {
+            id = 0;
+            int start = pos;
+            while (pos < data.Length && char.IsAsciiDigit((char)data[pos])) Advance();
+            return pos > start && (graph == null ||
+                int.TryParse(data[start..pos], NumberStyles.None, CultureInfo.InvariantCulture, out id) && id > 0);
+        }
+
+        private bool Reference(out int id)
+        {
+            id = 0;
+            return Take('#') && Number(out id);
+        }
+
+        private bool TextField(bool optional = false) =>
+            (optional && Take('$')) || (Take('\'') && Quoted((byte)'\''));
+
+        // Other relationship encodings could hide children. Reject them rather than
+        // reporting their parent as a leaf. PRODUCT_DEFINITION_SHAPE is unrelated.
+        private static bool AssemblyType(scoped ReadOnlySpan<byte> name) =>
+            name.SequenceEqual("PRODUCT_DEFINITION"u8) || name.EndsWith("ASSEMBLY_USAGE_OCCURRENCE"u8) ||
+            name.SequenceEqual("ASSEMBLY_COMPONENT_USAGE"u8) || name.SequenceEqual("PRODUCT_DEFINITION_USAGE"u8) ||
+            name.SequenceEqual("PRODUCT_DEFINITION_RELATIONSHIP"u8) || name.SequenceEqual("QUANTIFIED_ASSEMBLY_COMPONENT_USAGE"u8) ||
+            name.SequenceEqual("SPECIFIED_HIGHER_USAGE_OCCURRENCE"u8) || name.SequenceEqual("PROMISSORY_USAGE_OCCURRENCE"u8);
+
+        private bool AssemblyRecord(scoped ReadOnlySpan<byte> type, int id, StepStructure target)
+        {
+            if (!Take('(') || !TextField() || !Take(',')) return false;
+            if (type.SequenceEqual("PRODUCT_DEFINITION"u8))
+            {
+                if (!TextField(optional: true) || !Take(',') || !Reference(out int formation) ||
+                    !Take(',') || !Reference(out int context) || !Take(')')) return false;
+                target.AddDefinition(id, formation, context);
+                return true;
+            }
+            if (!type.SequenceEqual("NEXT_ASSEMBLY_USAGE_OCCURRENCE"u8) ||
+                !TextField() || !Take(',') || !TextField(optional: true) || !Take(',') ||
+                !Reference(out int parent) || !Take(',') || !Reference(out int child) ||
+                !Take(',') || !TextField(optional: true) || !Take(')')) return false;
+            target.AddUsage(id, parent, child);
+            return true;
         }
 
         private bool Header(scoped ReadOnlySpan<byte> name) => Match(name) && Arguments() && Take(';');

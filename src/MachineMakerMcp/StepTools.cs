@@ -14,6 +14,7 @@ public static class StepTools
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static readonly StepSession Session = new();
     private const string Manifest = StepSession.Manifest;
+    private const int InspectionLimit = 64 * 1024 * 1024;
 
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
@@ -37,11 +38,10 @@ public static class StepTools
         [Description("Абсолютный локальный путь к .step или .stp")] string path,
         CancellationToken cancellationToken = default)
     {
-        const int inspectionLimit = 64 * 1024 * 1024;
         await Gate.WaitAsync(cancellationToken);
         try
         {
-            byte[] data = await ReadSource(path, inspectionLimit, cancellationToken);
+            byte[] data = await ReadSource(path, InspectionLimit, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             string sourceSha256 = Digest(data);
             string? profile = StepWorker.Profile(sourceSha256, data.Length);
@@ -60,6 +60,35 @@ public static class StepTools
         finally { Gate.Release(); }
     }
 
+    [McpServerTool(Name = "inspect_step_structure", ReadOnly = true, Destructive = false),
+     Description("Развернуть дерево вхождений STEP по прямым связям NEXT_ASSEMBLY_USAGE_OCCURRENCE. " +
+        "Передайте SHA-256 из inspect_step_source. Возвращает числовые пути от корня в порядке записей. " +
+        "Без конвертера. Геометрия, единицы, позы и соответствие OSD не проверяются.")]
+    public static async Task<string> InspectStepStructure(
+        [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
+        [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateDigest(sourceSha256, cancellationToken);
+        await Gate.WaitAsync(cancellationToken);
+        try
+        {
+            var input = await ReadSource(path, InspectionLimit, cancellationToken);
+            if (Digest(input) != sourceSha256) throw new McpException("STEP_DIGEST_MISMATCH");
+            return StepPart21.Structure(input, sourceSha256, cancellationToken);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException)
+        { throw new McpException("STEP_READ_FAILED"); }
+        finally { Gate.Release(); }
+    }
+
+    private static void ValidateDigest(string sourceSha256, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (sourceSha256 is not { Length: 64 } || !sourceSha256.All(char.IsAsciiHexDigitLower))
+            throw new McpException("STEP_DIGEST_FORMAT");
+    }
+
     [McpServerTool(Name = "import_step_assembly", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Экспериментальный импорт только девяти контрольных STEP на проверенных сборках 19 и 20. " +
         "Поддерживаются Pair, Twin CD и Twin DC в мм, см и м. Манифест и OSD временные до конца сеанса. " +
@@ -70,9 +99,7 @@ public static class StepTools
         [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
         CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (sourceSha256 is not { Length: 64 } || !sourceSha256.All(char.IsAsciiHexDigitLower))
-            throw new McpException("STEP_DIGEST_FORMAT");
+        ValidateDigest(sourceSha256, cancellationToken);
         await Gate.WaitAsync(cancellationToken);
         try
         {
