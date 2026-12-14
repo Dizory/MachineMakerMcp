@@ -884,6 +884,8 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 Положение моделей доступно до создания CH. Проверка файлов остаётся прежней, при отсутствии обязательных оболочек возвращается `complete=false`. Для проверки пары по CH используйте `check_swiss_ch_pair`. Без параметра `swissHeadDeg` ответ не содержит `swissHead`.
 
+Оба расчёта позы опираются на штатную кинематику AxisB из SwissTemplate. Допускаются явные значения `Scale=1`, `AxisType=Rotary` и `ParameterName=AxisBPos`. При другом значении, дублировании этих параметров или переопределении `Matrix`, `Direction`, `Point` либо `DesignTimeAxisValue` сервер возвращает `SWISS_CONTACT_LAYOUT`. Например, при `Scale=-1` направление поворота меняется. Для проверки самих файлов вызовите `audit_machine_files` без `swissHeadDeg`.
+
 Для [первого этапа приёмки](https://github.com/Dizory/MachineMaker19-Research/blob/integration/mm-tools-v1/mcp.md#приёмка-первой-полной-модели) вызовите `audit_machine_files`. В примере обе половины головки должны иметь свою геометрию. Для результата `assemble_swiss_osd_package` возьмите `xmlPath` и SHA-256 XML из `inventory.files`. Если в копию XML добавлены ссылки на CH, укажите хеш этой копии.
 
 ```json

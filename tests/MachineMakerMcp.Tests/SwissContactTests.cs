@@ -143,6 +143,42 @@ public sealed class SwissContactTests : IDisposable
             () => OsdTools.AuditMachineFiles(customPath, customDigest, ["AxisX1", "AxisB"], swissHeadDeg: 0));
     }
 
+    [Theory]
+    [InlineData("<Scale DefaultValue='-1'/>")]
+    [InlineData("<SCType ID='Scale' DefaultValue='2'/>")]
+    [InlineData("<Scale/>")]
+    [InlineData("<Scale DefaultValue='[Gain]'/>")]
+    [InlineData("<Scale DefaultValue='1'/><SCType ID='Scale' DefaultValue='1'/>")]
+    [InlineData("<AxisType DefaultValue='Linear'/>")]
+    [InlineData("<SCType ID='ParameterName' DefaultValue='AxisC2Pos'/>")]
+    [InlineData("<Point><X DefaultValue='1'/></Point>")]
+    [InlineData("<SCType ID='DesignTimeAxisValue' DefaultValue='45'/>")]
+    [InlineData("<SCType ID='Direction'/>")]
+    public async Task RejectsUnsupportedBTransformsOnlyWhenComputingPoses(string setting)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var xml = Xml.Replace("<AxisB>", $"<AxisB>{setting}");
+        var (path, digest) = WriteOsdOnlyAudit(xml);
+        string[] required = ["AxisX1", "AxisB"];
+        var audit = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest, required));
+        Assert.Equal(2, audit.GetProperty("links").GetArrayLength());
+        await Reject("SWISS_CONTACT_LAYOUT",
+            () => OsdTools.AuditMachineFiles(path, digest, required, swissHeadDeg: 90));
+        var x = Write("x", X);
+        var b = Write("b", B);
+        await Reject("SWISS_CONTACT_LAYOUT", () => Check(x, b, xml: xml));
+    }
+
+    [Fact]
+    public async Task AcceptsExplicitSwissAxisDefaults()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var xml = Xml.Replace("<AxisB>", "<AxisB><SCType ID='Scale' DefaultValue='1.0'/>" +
+            "<AxisType DefaultValue='Rotary'/><ParameterName DefaultValue='AxisBPos'/>");
+        var result = await Check(Write("x", X), Write("b", B), xml: xml);
+        Assert.True(JsonSerializer.Deserialize<JsonElement>(result).GetProperty("matches").GetBoolean());
+    }
+
     [Fact]
     public async Task ReproducesGoodwaySw20WithLocalChMakerCopy()
     {
