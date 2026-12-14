@@ -901,7 +901,13 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 Оба расчёта позы опираются на штатную кинематику AxisB из SwissTemplate. Допускаются явные значения `Scale=1`, `AxisType=Rotary` и `ParameterName=AxisBPos`. При другом значении, дублировании этих параметров или переопределении `Matrix`, `Direction`, `Point` либо `DesignTimeAxisValue` сервер возвращает `SWISS_CONTACT_LAYOUT`. Например, при `Scale=-1` направление поворота меняется. Для проверки самих файлов вызовите `audit_machine_files` без `swissHeadDeg`.
 
-Для [первого этапа приёмки](https://github.com/Dizory/MachineMaker19-Research/blob/integration/mm-tools-v1/mcp.md#приёмка-первой-полной-модели) вызовите `audit_machine_files`. В примере обе половины головки должны иметь свою геометрию. Для результата `assemble_swiss_osd_package` возьмите `xmlPath` и SHA-256 XML из `inventory.files`. Если в копию XML добавлены ссылки на CH, укажите хеш этой копии.
+Для [первого этапа приёмки](https://github.com/Dizory/MachineMaker19-Research/blob/integration/mm-tools-v1/mcp.md#приёмка-первой-полной-модели) передайте **значение `auditArguments` из ответа `assemble_swiss_osd_package`** как аргументы вызова `audit_machine_files`. Дополнительная обёртка не нужна. Функция доступна в ветке разработки после 0.2.0. Сборка сама аудит не запускает.
+
+- `path` и `sourceSha256` относятся к готовому XML. Если весь комплект перенесён без изменений, замените только `path`. Если в копию XML добавлены ссылки на CH, укажите хеш проверенной копии.
+- В `expectedImages` включены все записанные OSD, в том числе намеренно пустые. Для привязок с подтверждённой цепочкой каркаса добавлены `schemaPath` и `schemaIndex`. Если модель Y2 есть, а в `expectedAxes` отсутствует строка Y2, для неё сохраняются родитель и хеш, оба поля пути равны `null`.
+- `requiredBodies` — начальный список изображений со статусом `ok`. Сверьте его со спецификацией станка. Статусы `EMPTY_AXIS`, `METADATA_ONLY` и `NO_SURFACE` не делают узел обязательным телом. Если ни одной модели со статусом `ok` нет, `auditArguments=null`. У `create_swiss_osd_images` нет XML и этого поля.
+
+Для комплекта без CH ожидается `complete=false`, даже если все файлы OSD совпали. При суммарном размере уникальных связанных файлов свыше 64 МиБ аудит вернёт `OSD_LINKS_BYTE_LIMIT`. Для ранее сохранённой сборки без `auditArguments` возьмите `xmlPath` и SHA-256 XML из `inventory.files`. В примере ниже обе половины головки должны иметь свою геометрию.
 
 ```json
 {

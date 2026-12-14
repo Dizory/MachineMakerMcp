@@ -24,6 +24,7 @@ public static partial class OsdTools
      Description("Собрать временный Swiss Type A (X2 - Y) из двух частей головки, с возможностью добавить " +
         "модели шпинделей, основания и линейных осей. " +
         "MachineCore создаёт и читает каркас с контрольными моделями. Ваши модели размещаются отдельно в C#. " +
+        "Поле auditArguments содержит стартовые параметры audit_machine_files при наличии тел. " +
         "Финальный комплект XML и OSD не проверен в MachineCore, редакторе и CAM.")]
     public static Task<string> AssembleSwissOsdPackage(
         [Description("Локальный путь к *.mm.json из create_osd_package.")] string path,
@@ -122,11 +123,15 @@ public static partial class OsdTools
                         f.Path == $"Images/{SwissImageNodes.Stem(s.Axis)}.osd").Sha256 != s.Sha256))
                     throw new McpException("SWISS_ASSEMBLY_MISMATCH");
                 cancellationToken.ThrowIfCancellationRequested();
+                string xmlPath = Path.Combine(output.Path, xml);
+                var auditArguments = SwissAuditArguments.Create(xmlPath, frame.XmlSha256,
+                    frame.ReadBack.KinematicChains!, images.Select(i => (i.ParentId, i.sha256, i.Status))
+                        .Concat(spindles.Concat(nodes).Select(i => (i.ParentId, i.Sha256, i.Status))));
                 var result = new
                 {
                     schema = "mm.swiss-osd-assembly/1", template = "Type A (X2 - Y)", units = "mm",
                     manifestSha256, directory = output.Path, temporary = true, frame.Id, frame.Guid,
-                    xmlPath = Path.Combine(output.Path, xml), frame.ReadBack.EditorVersion,
+                    xmlPath, frame.ReadBack.EditorVersion, auditArguments,
                     images, inventory, document.Diagnostics,
                     skeleton = new
                     {
@@ -143,14 +148,14 @@ public static partial class OsdTools
                 if (includeSpindles)
                     response["spindleImages"] = JsonSerializer.SerializeToNode(spindles.Select(s => new
                     {
-                        s.Axis, parentId = "Axis" + s.Axis, model = $"Images/Axis{s.Axis}.osd",
+                        s.Axis, s.ParentId, model = $"Images/Axis{s.Axis}.osd",
                         frame = "axis-local", units = "mm", sourceSha256 = s.Sha256, s.Sha256,
                         s.LocalMatrixRowMajor, s.Status, s.SnapCount
                     }), JsonSerializerOptions.Web);
                 if (nodes.Length != 0)
                     response["nodeImages"] = JsonSerializer.SerializeToNode(nodes.Select(n => new
                     {
-                        role = n.Axis, parentId = n.Axis == "Base" ? "Schema" : SwissImageNodes.Stem(n.Axis),
+                        role = n.Axis, n.ParentId,
                         model = $"Images/{SwissImageNodes.Stem(n.Axis)}.osd",
                         frame = "node-local", units = "mm", sourceSha256 = n.Sha256, n.Sha256,
                         n.LocalMatrixRowMajor, n.Status, n.SnapCount

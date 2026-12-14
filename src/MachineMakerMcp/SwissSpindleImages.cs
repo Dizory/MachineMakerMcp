@@ -6,7 +6,10 @@ namespace MachineMakerMcp;
 public static partial class OsdTools
 {
     internal sealed record SpindleImage(string Axis, byte[] Bytes, string Sha256,
-        double[] LocalMatrixRowMajor, string Status, int SnapCount);
+        double[] LocalMatrixRowMajor, string Status, int SnapCount)
+    {
+        internal string ParentId => Axis == "Base" ? "Schema" : SwissImageNodes.Stem(Axis);
+    }
 
     private sealed record SpindleImageInput(string Axis, string Path, string SourceSha256,
         string Frame, string Units, bool AllowEmptyAxis = false);
