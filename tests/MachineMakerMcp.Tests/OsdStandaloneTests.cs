@@ -36,7 +36,39 @@ public sealed class OsdStandaloneTests
         return buffer.ToArray();
     }
 
-    // One session with neither MachineMaker nor an external CAD or Python executable on its PATH.
+    private static async Task<McpClient> StartClient(string server, string temp, CancellationToken token)
+    {
+        string dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ??
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "dotnet.exe");
+        return await McpClient.CreateAsync(new StdioClientTransport(new()
+        {
+            Name = "Built-in OSD pipeline", Command = "dotnet", Arguments = [server],
+            EnvironmentVariables = new Dictionary<string, string?>
+            {
+                ["MM19_HOME"] = Path.Combine(temp, "absent"), ["MM_CAM_EXE"] = "", ["PATH"] = Path.GetDirectoryName(dotnet),
+                ["TEMP"] = temp, ["TMP"] = temp
+            }
+        }), cancellationToken: token);
+    }
+
+    private static async Task<JsonElement> CallTool(
+        McpClient client, CancellationToken token, string method, object args, string? error = null)
+    {
+        var response = await client.CallToolAsync(method,
+            JsonSerializer.SerializeToElement(args).Deserialize<Dictionary<string, object?>>(),
+            cancellationToken: token);
+        var json = Assert.Single(response.Content.OfType<TextContentBlock>()).Text!;
+        if (error != null)
+        {
+            Assert.True(response.IsError);
+            Assert.Contains(error, json);
+            return default;
+        }
+        Assert.False(response.IsError == true, json);
+        return JsonSerializer.Deserialize<JsonElement>(json);
+    }
+
+    // Neither server process has MachineMaker or an external CAD or Python executable on its PATH.
     [Fact]
     public async Task RunsGeometryPipelineWithoutPlugins()
     {
@@ -47,34 +79,9 @@ public sealed class OsdStandaloneTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var token = timeout.Token;
             var server = Environment.GetEnvironmentVariable("MM_TEST_SERVER") ?? typeof(OsdTools).Assembly.Location;
-            string missing = Path.Combine(folder.FullName, "absent");
-            string dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ??
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "dotnet.exe");
-            await using var client = await McpClient.CreateAsync(new StdioClientTransport(new()
-            {
-                Name = "Built-in OSD pipeline", Command = "dotnet", Arguments = [server],
-                EnvironmentVariables = new Dictionary<string, string?>
-                {
-                    ["MM19_HOME"] = missing, ["MM_CAM_EXE"] = "", ["PATH"] = Path.GetDirectoryName(dotnet),
-                    ["TEMP"] = folder.FullName, ["TMP"] = folder.FullName
-                }
-            }), cancellationToken: token);
-
-            async Task<JsonElement> Call(string method, object args, string? error = null)
-            {
-                var response = await client.CallToolAsync(method,
-                    JsonSerializer.SerializeToElement(args).Deserialize<Dictionary<string, object?>>(),
-                    cancellationToken: token);
-                var json = Assert.Single(response.Content.OfType<TextContentBlock>()).Text!;
-                if (error != null)
-                {
-                    Assert.True(response.IsError);
-                    Assert.Contains(error, json);
-                    return default;
-                }
-                Assert.False(response.IsError == true, json);
-                return JsonSerializer.Deserialize<JsonElement>(json);
-            }
+            await using var client = await StartClient(server, folder.FullName, token);
+            Task<JsonElement> Call(string method, object args, string? error = null) =>
+                CallTool(client, token, method, args, error);
 
             var status = await Call("machine_status", new { });
             Assert.False(status.GetProperty("readerAvailable").GetBoolean());
@@ -447,6 +454,7 @@ public sealed class OsdStandaloneTests
                 Assert.Equal(44d, MatrixAt(localized.GetProperty("poses"), 1)[11]);
                 Assert.Equal(47d, MatrixAt(localized.GetProperty("poses"), 2)[11]);
                 Assert.Equal(JsonValueKind.Null, package.GetProperty("poses").ValueKind);
+                await VerifyReopenedPackage(manifestPath, manifestSha256, result, asBase, asAssembly);
                 var existingDirectories = Directory.GetDirectories(folder.FullName, "*", SearchOption.AllDirectories)
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
                 double[] invalidDelta = (double[])deltaRowMajor.Clone();
@@ -460,6 +468,71 @@ public sealed class OsdStandaloneTests
                     directory => !existingDirectories.Contains(directory));
                 Assert.Equal(originalSnaps, await File.ReadAllBytesAsync(allSnaps, token));
                 Assert.Equal(originalAxis, await File.ReadAllBytesAsync(empty, token));
+            }
+
+            async Task VerifyReopenedPackage(string manifestPath, string manifestSha256, params JsonElement[] created)
+            {
+                const string inspect = "inspect_osd_package";
+                await using var reopened = await StartClient(server, folder.FullName, token);
+                var status = await CallTool(reopened, token, "machine_status", new { });
+                Assert.False(status.GetProperty("readerAvailable").GetBoolean());
+                string[] planKeys = ["poses", "basePoses", "assemblyPoses"];
+
+                static (string Path, string? Hash, DateTime? LastWrite)[] Snapshot(string directory) =>
+                    Directory.EnumerateFileSystemEntries(directory, "*", SearchOption.AllDirectories)
+                        .OrderBy(entry => entry, StringComparer.Ordinal)
+                        .Select(entry => Directory.Exists(entry)
+                            ? (entry, (string?)null, (DateTime?)null)
+                            : (entry, OsdTools.Hash(File.ReadAllBytes(entry)), (DateTime?)File.GetLastWriteTimeUtc(entry)))
+                        .ToArray();
+
+                var before = Snapshot(folder.FullName);
+                var unframed = await CallTool(reopened, token, inspect, new { path = manifestPath, manifestSha256 });
+                Assert.Equal(manifestSha256, unframed.GetProperty("manifestSha256").GetString());
+                Assert.Equal("mm", unframed.GetProperty("units").GetString());
+                Assert.False(unframed.GetProperty("camVerified").GetBoolean());
+                Assert.Equal(JsonValueKind.Null, unframed.GetProperty("placementFrame").ValueKind);
+                foreach (string key in planKeys)
+                    Assert.Equal(JsonValueKind.Null, unframed.GetProperty(key).ValueKind);
+
+                var entries = unframed.GetProperty("entries");
+                var originalEntries = created[0].GetProperty("entries");
+                Assert.Equal(originalEntries.GetArrayLength(), entries.GetArrayLength());
+                for (int i = 0; i < entries.GetArrayLength(); i++)
+                {
+                    var entry = entries[i];
+                    foreach (string key in new[] { "nodeId", "file", "sha256", "matrixRowMajor", "snapCount" })
+                        Assert.True(JsonElement.DeepEquals(originalEntries[i].GetProperty(key), entry.GetProperty(key)), key);
+                    Assert.Equal("", entry.GetProperty("parent").GetString());
+                    Assert.Equal(JsonValueKind.Null, entry.GetProperty("name").ValueKind);
+                    bool metadataOnly = i == 1;
+                    Assert.Equal(metadataOnly, entry.GetProperty("metadataOnly").GetBoolean());
+                    Assert.Equal(metadataOnly ? "METADATA_ONLY" : "ok", entry.GetProperty("status").GetString());
+                    Assert.Equal(metadataOnly ? 0 : 12, entry.GetProperty("surfaceVertices").GetInt32());
+                    var snaps = entry.GetProperty("snaps");
+                    foreach (string key in new[] { "points", "lines", "arcs" })
+                        Assert.Equal(metadataOnly ? 0 : 1, snaps.GetProperty(key).GetInt32());
+                }
+
+                foreach (var expected in created)
+                {
+                    string placementFrame = expected.GetProperty("placementFrame").GetString()!;
+                    var inspected = await CallTool(reopened, token, inspect,
+                        new { path = manifestPath, manifestSha256, placementFrame });
+                    Assert.Equal(placementFrame, inspected.GetProperty("placementFrame").GetString());
+                    foreach (string key in planKeys)
+                        Assert.True(JsonElement.DeepEquals(expected.GetProperty(key), inspected.GetProperty(key)), key);
+                }
+
+                await CallTool(reopened, token, inspect, new { path = manifestPath, manifestSha256 = new string('0', 64) },
+                    "LAYOUT_MANIFEST_MISMATCH");
+                Assert.Equal(before, Snapshot(folder.FullName));
+
+                string partPath = Path.Combine(Path.GetDirectoryName(manifestPath)!, entries[0].GetProperty("file").GetString()!);
+                await File.WriteAllBytesAsync(partPath, tetra, token);
+                var afterReplacement = Snapshot(folder.FullName);
+                await CallTool(reopened, token, inspect, new { path = manifestPath, manifestSha256 }, "OSD_DIGEST_MISMATCH");
+                Assert.Equal(afterReplacement, Snapshot(folder.FullName));
             }
 
             string xml = Path.Combine(folder.FullName, "model.xml");

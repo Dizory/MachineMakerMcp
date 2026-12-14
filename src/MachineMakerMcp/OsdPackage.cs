@@ -12,7 +12,35 @@ public static partial class OsdTools
 {
     private sealed record PackageEntry(string NodeId, string File, string Sha256, string Status,
         double[] MatrixRowMajor, string SourceSha256, bool DeltaApplied, int SnapCount);
-    private sealed record PackageNode(string Id, string? Parent, string? Name, string? Model);
+    private const int PackageLimit = 96 * 1024 * 1024;
+    private const string FrameDescription =
+        "Задайте только при известных итоговых системах координат и units=mm. " +
+        "node-local возвращает poses в локальных системах назначенных узлов, Base — basePoses для localize_milling_poses, " +
+        "assembly-zero — assemblyPoses для localize_assembly_poses. Без поля план поз не формируется.";
+
+    private static void ValidatePackageFrame(string units, string? frame)
+    {
+        if (units is not ("mm" or "unknown") || (frame != null && units != "mm"))
+            throw new McpException("OSD_PACKAGE_UNITS");
+        if (frame is not (null or "node-local" or "Base" or "assembly-zero"))
+            throw new McpException("OSD_PACKAGE_FRAME");
+    }
+
+    private static (object? Poses, object? BasePoses, object? AssemblyPoses) PackagePlans(
+        string units, string? frame, IEnumerable<AssemblyTools.Placement> items)
+    {
+        if (frame == null) return (null, null, null);
+        var placements = items.ToArray();
+        if (placements.Any(p => !AssemblyTools.IsRigid(p.MatrixRowMajor)))
+            throw new McpException("OSD_SOURCE_MATRIX");
+        return frame switch
+        {
+            "node-local" => (new { units, placements }, null, null),
+            "Base" => (null, new { units, frame, placements }, null),
+            "assembly-zero" => (null, null, new { units, frame, placements }),
+            _ => throw new McpException("OSD_PACKAGE_FRAME")
+        };
+    }
 
     [McpServerTool(Name = "create_osd_package", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Собрать до 64 локальных OSD в новый каталог и создать манифест mm.assembly/1 для preview_machine_layout. " +
@@ -23,20 +51,13 @@ public static partial class OsdTools
             "В matrixRowMajor ответа эта дельта уже учтена.")]
         OsdPackageItem[] items,
         [Description("mm, если миллиметры подтверждены, иначе unknown.")] string units = "unknown",
-        [Description("Задайте только при известных итоговых системах координат и units=mm. " +
-            "node-local возвращает poses в локальных системах назначенных узлов, Base — basePoses для localize_milling_poses, " +
-            "assembly-zero — assemblyPoses для localize_assembly_poses. Без поля план поз не формируется.")]
-        string? placementFrame = null,
+        [Description(FrameDescription)] string? placementFrame = null,
         CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
     {
-        if (units is not ("mm" or "unknown") || (placementFrame != null && units != "mm"))
-            throw new McpException("OSD_PACKAGE_UNITS");
-        if (placementFrame is not (null or "node-local" or "Base" or "assembly-zero"))
-            throw new McpException("OSD_PACKAGE_FRAME");
+        ValidatePackageFrame(units, placementFrame);
         if (items is not { Length: >= 1 and <= 64 })
             throw new McpException("OSD_PACKAGE_ITEM_COUNT");
 
-        const int packageLimit = 96 * 1024 * 1024;
         var entries = new PackageEntry[items.Length];
         var copies = new byte[items.Length][];
         int total = 0;
@@ -45,7 +66,7 @@ public static partial class OsdTools
             cancellationToken.ThrowIfCancellationRequested();
             var item = items[i] ?? throw new McpException("OSD_PACKAGE_ITEM");
             var bytes = await Snapshot(item.Path, item.SourceSha256, cancellationToken);
-            if (bytes.Length > packageLimit - total)
+            if (bytes.Length > PackageLimit - total)
                 throw new McpException("OSD_PACKAGE_SIZE");
             total += bytes.Length;
 
@@ -55,8 +76,6 @@ public static partial class OsdTools
                 bytes = OsdRigid.Apply(bytes, delta, cancellationToken, out info);
             else
                 info = OsdExchange.Read(bytes, cancellationToken, out _);
-            if (placementFrame != null && !AssemblyTools.IsRigid(info.matrixRowMajor))
-                throw new McpException("OSD_SOURCE_MATRIX");
             string status;
             if (info.metadataOnly)
             {
@@ -83,12 +102,12 @@ public static partial class OsdTools
 
         // The frame is an explicit declaration about the output coordinates. It does not
         // imply a machine offset or a second transformation of the model.
-        var placements = placementFrame == null ? null : entries
-            .Select(entry => new AssemblyTools.Placement(entry.NodeId, entry.MatrixRowMajor)).ToArray();
-        PackageNode[] nodes =
+        var plans = PackagePlans(units, placementFrame,
+            entries.Select(entry => new AssemblyTools.Placement(entry.NodeId, entry.MatrixRowMajor)));
+        AssemblyTools.Node[] nodes =
         [
             new("", null, null, null),
-            .. entries.Select(entry => new PackageNode(entry.NodeId, "", null, entry.File))
+            .. entries.Select(entry => new AssemblyTools.Node(entry.NodeId, "", null, entry.File))
         ];
         byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(new
         {
@@ -123,9 +142,7 @@ public static partial class OsdTools
                 units,
                 entries,
                 placementFrame,
-                poses = placementFrame == "node-local" ? new { units, placements } : null,
-                basePoses = placementFrame == "Base" ? new { units, frame = placementFrame, placements } : null,
-                assemblyPoses = placementFrame == "assembly-zero" ? new { units, frame = placementFrame, placements } : null,
+                plans.Poses, plans.BasePoses, plans.AssemblyPoses,
                 warning = "Проверьте привязки вхождений к узлам станка через preview_machine_layout.",
                 camVerified = false
             };

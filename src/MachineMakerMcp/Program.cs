@@ -70,8 +70,9 @@ builder.Services.AddMcpServer(options =>
         "export_osd_to_sc и import_sc_to_osd для сетки без плагинов. При возврате неизменённой геометрии " +
         "передавайте originalPath и originalSha256 для сохранения исходных привязок. " +
         "Для строго проверяемого возврата с поворотом или переносом дополнительно задайте deltaRowMajor. " +
-        "Для оси без геометрии " +
-        "используйте create_osd_package с явным allowEmptyAxis, без конвертации.";
+        "Для оси без геометрии используйте create_osd_package с явным allowEmptyAxis, без конвертации. " +
+        "Для повторного открытия пакета используйте inspect_osd_package с сохранённым manifestSha256. " +
+        "Указывайте placementFrame только при известной системе координат.";
 }).WithStdioServerTransport().WithToolsFromAssembly();
 using var host = builder.Build();
 if (args is ["--self-test"])
