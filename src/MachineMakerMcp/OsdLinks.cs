@@ -13,9 +13,10 @@ public static partial class OsdTools
     private const int LinksDepthLimit = 64;
     private const int LinksCountLimit = 512;
 
-    private sealed record LinkOccurrence(string[] NodePath, string? Reference);
+    private sealed record LinkOccurrence(string[] NodePath, string? Reference, string? ParentId, string? ChReference);
     private sealed record LinkTarget(string Status, string? Sha256 = null, string? PayloadSha256 = null,
-        int? ByteCount = null, bool? MetadataOnly = null);
+        int? ByteCount = null, bool? MetadataOnly = null, int? SurfaceTriangles = null,
+        ChStream.Summary? HullData = null);
     private sealed record LinkResult(LinkOccurrence Occurrence, string? RelativePath, LinkTarget Target);
     private sealed record PendingLink(int Depth, int Index, StringBuilder Text);
 
@@ -28,32 +29,11 @@ public static partial class OsdTools
         byte[] xml = await Snapshot(path, sourceSha256, cancellationToken, ".xml", limit: LinksXmlLimit);
         string folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
         var occurrences = ParseLinks(xml, cancellationToken);
-        var targets = new Dictionary<string, LinkTarget>(StringComparer.OrdinalIgnoreCase);
+        var reader = new LinkReader(folder, cancellationToken, audit: false);
         var results = new List<LinkResult>(occurrences.Count);
-        int uniqueBytes = 0;
         foreach (var occurrence in occurrences)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            string? reference = occurrence.Reference;
-            if (string.IsNullOrWhiteSpace(reference))
-            {
-                results.Add(new LinkResult(occurrence, null, new LinkTarget("unassigned")));
-                continue;
-            }
-
-            string? relative = RelativeOsd(reference);
-            if (relative == null)
-            {
-                results.Add(new LinkResult(occurrence, null, new LinkTarget("invalid_path")));
-                continue;
-            }
-
-            if (!targets.TryGetValue(relative, out LinkTarget? target))
-            {
-                target = await ReadLinkTarget(folder, relative, LinksByteLimit - uniqueBytes, cancellationToken);
-                uniqueBytes += target.ByteCount ?? 0;
-                targets.Add(relative, target);
-            }
+            var (relative, target) = await reader.Resolve(occurrence.Reference, ".osd");
             results.Add(new LinkResult(occurrence, relative, target));
         }
 
@@ -66,7 +46,7 @@ public static partial class OsdTools
 
         return new
         {
-            schema = "mm.osd-links/1", sourceSha256 = Hash(xml), linkCount = results.Count, uniqueBytes,
+            schema = "mm.osd-links/1", sourceSha256 = Hash(xml), linkCount = results.Count, reader.UniqueBytes,
             branchActivityChecked = false, posesChecked = false,
             links = results.Select(link => new
             {
@@ -83,6 +63,7 @@ public static partial class OsdTools
     {
         var links = new List<LinkOccurrence>();
         var ids = new string?[LinksDepthLimit];
+        var names = new string[LinksDepthLimit];
         var pending = new Stack<PendingLink>();
         using var buffer = new MemoryStream(xml, writable: false);
         using var reader = XmlReader.Create(buffer, new XmlReaderSettings
@@ -104,6 +85,7 @@ public static partial class OsdTools
                 if (reader.NodeType == XmlNodeType.Element)
                 {
                     ids[depth] = reader.GetAttribute("ID");
+                    names[depth] = reader.LocalName;
                     if (reader.LocalName != "ImageFile") continue;
                     if (links.Count == LinksCountLimit)
                         throw new McpException("OSD_LINKS_COUNT_LIMIT");
@@ -112,7 +94,9 @@ public static partial class OsdTools
                     string? reference = reader.GetAttribute("DefaultValue");
                     if (reference == null && !reader.IsEmptyElement)
                         pending.Push(new PendingLink(depth, links.Count, new StringBuilder()));
-                    links.Add(new LinkOccurrence(nodePath, reference));
+                    // Built-in Swiss axes use element names. Custom SCType nodes use explicit IDs.
+                    string? parentId = depth == 0 ? null : ids[depth - 1] ?? names[depth - 1];
+                    links.Add(new LinkOccurrence(nodePath, reference, parentId, reader.GetAttribute("CHFileName")));
                 }
                 else if (pending.TryPeek(out PendingLink? link))
                 {
@@ -134,10 +118,10 @@ public static partial class OsdTools
         return links;
     }
 
-    private static string? RelativeOsd(string reference)
+    private static string? RelativeModel(string reference, string extension)
     {
         if (reference.Length > 4096 || reference.Contains(':') ||
-            !reference.EndsWith(".osd", StringComparison.OrdinalIgnoreCase))
+            !reference.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
             return null;
 
         string[] parts = reference.Split('/', '\\');
@@ -147,8 +131,29 @@ public static partial class OsdTools
         return string.Join('/', parts);
     }
 
+    private sealed class LinkReader(string folder, CancellationToken token, bool audit)
+    {
+        private readonly Dictionary<string, LinkTarget> targets = new(StringComparer.OrdinalIgnoreCase);
+        public int UniqueBytes { get; private set; }
+
+        public async Task<(string? Relative, LinkTarget Target)> Resolve(string? reference, string extension)
+        {
+            token.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(reference)) return (null, new("unassigned"));
+            string? relative = RelativeModel(reference, extension);
+            if (relative == null) return (null, new("invalid_path"));
+            if (!targets.TryGetValue(relative, out var target))
+            {
+                target = await ReadLinkTarget(folder, relative, LinksByteLimit - UniqueBytes, token, audit);
+                UniqueBytes += target.ByteCount ?? 0;
+                targets.Add(relative, target);
+            }
+            return (relative, target);
+        }
+    }
+
     private static async Task<LinkTarget> ReadLinkTarget(string folder, string relative, int budget,
-        CancellationToken token)
+        CancellationToken token, bool audit)
     {
         byte[] bytes;
         try
@@ -175,15 +180,27 @@ public static partial class OsdTools
             return new LinkTarget("read_failed");
         }
 
+        bool isCh = relative.EndsWith(".ch", StringComparison.OrdinalIgnoreCase);
         try
         {
-            var summary = OsdExchange.Read(bytes, token, out _);
+            if (isCh)
+                return new LinkTarget("ok", Hash(bytes), ByteCount: bytes.Length, HullData: ChStream.Read(bytes, token));
+
+            var summary = OsdExchange.Read(bytes, token, out int offset);
+            if (audit && !summary.metadataOnly)
+            {
+                var surface = OsdSurfaceOrder.Measure(bytes, offset, summary.matrixRowMajor, token);
+                string status = surface.DegenerateCount == null ? "surface_range" :
+                    surface.TriangleCount == surface.DegenerateCount ? "no_surface" : "ok";
+                return new LinkTarget(status, summary.sha256, summary.payloadSha256, bytes.Length, false,
+                    surface.TriangleCount);
+            }
             return new LinkTarget(summary.metadataOnly ? "metadata_only" : "ok", summary.sha256,
                 summary.payloadSha256, bytes.Length, summary.metadataOnly);
         }
         catch (InvalidDataException)
         {
-            return new LinkTarget("invalid_osd", Hash(bytes), ByteCount: bytes.Length);
+            return new LinkTarget(isCh ? "invalid_ch" : "invalid_osd", Hash(bytes), ByteCount: bytes.Length);
         }
     }
 }
