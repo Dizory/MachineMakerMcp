@@ -3,9 +3,9 @@ using ModelContextProtocol;
 
 namespace MachineMakerMcp;
 
-// Both modes share one scanner. Only the occurrence reader retains numeric IDs.
+// All modes share one scanner. Source inspection retains no entity data.
 // Never decode comments or quoted fields, or return partial results on failure.
-internal static class StepPart21
+internal static partial class StepPart21
 {
     internal sealed record Summary(string Status, int DataSections, int EntityRecords, int ProductRecords,
         int AssemblyUsageRecords);
@@ -17,22 +17,27 @@ internal static class StepPart21
         return reader.Scan() ?? new Summary("unrecognized", 0, 0, 0, 0);
     }
 
-    internal static string Structure(ReadOnlySpan<byte> bytes, string sourceSha256, CancellationToken token)
+    internal static string Structure(ReadOnlySpan<byte> bytes, string sourceSha256, CancellationToken token,
+        bool includePlacements = false)
     {
         token.ThrowIfCancellationRequested();
         var graph = new StepStructure();
-        var reader = new Reader(bytes, token, graph);
+        var placements = includePlacements ? new StepPlacements() : null;
+        var reader = new Reader(bytes, token, graph, placements);
         if (reader.Scan() is null) throw new McpException("STEP_STRUCTURE_FORMAT");
-        return graph.Serialize(sourceSha256, token);
+        return placements == null ? graph.Serialize(sourceSha256, token)
+            : placements.Serialize(sourceSha256, graph.Expand(token), token);
     }
 
-    private ref struct Reader(ReadOnlySpan<byte> bytes, CancellationToken token, StepStructure? graph = null)
+    private ref partial struct Reader(ReadOnlySpan<byte> bytes, CancellationToken token,
+        StepStructure? graph = null, StepPlacements? placements = null)
     {
         private readonly ReadOnlySpan<byte> data = bytes;
         private readonly CancellationToken cancellation = token;
         private int pos;
         private int nextCheck = 16384;
         private int entities, products, usages;
+        private int listItems;
 
         internal Summary? Scan()
         {
@@ -65,12 +70,19 @@ internal static class StepPart21
             if (Take('('))
             {
                 graph?.Register(id, default);
-                // In a complex instance, component names are not separate entity records.
-                do
+                if (placements != null)
                 {
-                    if (!Name(out var component) || (graph != null && AssemblyType(component)) || !Arguments())
-                        return false;
-                } while (!Take(')'));
+                    if (!PlacementComplex(id, placements) || !Take(')')) return false;
+                }
+                else
+                {
+                    // A complex instance counts once, irrespective of its component count.
+                    do
+                    {
+                        if (!Name(out var component) || (graph != null && AssemblyType(component)) || !Arguments())
+                            return false;
+                    } while (!Take(')'));
+                }
             }
             else
             {
@@ -79,6 +91,10 @@ internal static class StepPart21
                 if (graph != null && AssemblyType(type))
                 {
                     if (!AssemblyRecord(type, id, graph)) return false;
+                }
+                else if (placements != null)
+                {
+                    if (!PlacementRecord(type, id, placements)) return false;
                 }
                 else if (!Arguments()) return false;
                 if (type.SequenceEqual("PRODUCT"u8)) products++;

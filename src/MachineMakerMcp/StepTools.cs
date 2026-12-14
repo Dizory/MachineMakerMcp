@@ -64,10 +64,24 @@ public static class StepTools
      Description("Развернуть дерево вхождений STEP по прямым связям NEXT_ASSEMBLY_USAGE_OCCURRENCE. " +
         "Передайте SHA-256 из inspect_step_source. Возвращает числовые пути от корня в порядке записей. " +
         "Без конвертера. Геометрия, единицы, позы и соответствие OSD не проверяются.")]
-    public static async Task<string> InspectStepStructure(
+    public static Task<string> InspectStepStructure(
         [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
         [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        InspectAssembly(path, sourceSha256, false, cancellationToken);
+
+    [McpServerTool(Name = "inspect_step_placements", ReadOnly = true, Destructive = false),
+     Description("Прочитать размещения STEP без конвертера. Для поддерживаемых связей и единиц СИ выдаёт " +
+        "матрицы из локальных координат в систему корня в мм. Укажите SHA-256 из inspect_step_source. " +
+        "Геометрия и соответствие OSD не проверяются. Не применяйте эти матрицы повторно к экспорту OSD.")]
+    public static Task<string> InspectStepPlacements(
+        [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
+        [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
+        CancellationToken cancellationToken = default) =>
+        InspectAssembly(path, sourceSha256, true, cancellationToken);
+
+    private static async Task<string> InspectAssembly(string path, string sourceSha256, bool placements,
+        CancellationToken cancellationToken)
     {
         ValidateDigest(sourceSha256, cancellationToken);
         await Gate.WaitAsync(cancellationToken);
@@ -75,7 +89,7 @@ public static class StepTools
         {
             var input = await ReadSource(path, InspectionLimit, cancellationToken);
             if (Digest(input) != sourceSha256) throw new McpException("STEP_DIGEST_MISMATCH");
-            return StepPart21.Structure(input, sourceSha256, cancellationToken);
+            return StepPart21.Structure(input, sourceSha256, cancellationToken, placements);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException)
         { throw new McpException("STEP_READ_FAILED"); }

@@ -39,6 +39,24 @@ internal sealed class StepStructure
 
     internal string Serialize(string sourceSha256, CancellationToken token)
     {
+        var occurrences = Expand(token);
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.step-structure/1",
+            sourceSha256,
+            rootDefinitionId = occurrences[0].DefinitionId,
+            definitionCount = definitions.Count,
+            usageCount = usages.Count,
+            leafCount = occurrences.Count(o => o.Leaf),
+            occurrences,
+            units = "unknown",
+            converterRun = false,
+            geometryChecked = false
+        }, JsonSerializerOptions.Web);
+    }
+
+    internal IReadOnlyList<Occurrence> Expand(CancellationToken token)
+    {
         token.ThrowIfCancellationRequested();
         var childrenByDefinition = new Dictionary<int, List<Usage>>(definitions.Count);
         var incoming = new Dictionary<int, int>(definitions.Count);
@@ -82,22 +100,8 @@ internal sealed class StepStructure
 
         var occurrences = new List<Occurrence>();
         var path = new int[MaxDepth];
-        int leafCount = 0;
         Visit(root, 0);
-
-        return JsonSerializer.Serialize(new
-        {
-            schema = "mm.step-structure/1",
-            sourceSha256,
-            rootDefinitionId = root,
-            definitionCount = definitions.Count,
-            usageCount = usages.Count,
-            leafCount,
-            occurrences,
-            units = "unknown",
-            converterRun = false,
-            geometryChecked = false
-        }, JsonSerializerOptions.Web);
+        return occurrences;
 
         void Visit(int id, int depth)
         {
@@ -107,7 +111,6 @@ internal sealed class StepStructure
             var children = childrenByDefinition[id];
             bool leaf = children.Count == 0;
             occurrences.Add(new Occurrence(path[..depth], id, leaf));
-            if (leaf) leafCount++;
 
             foreach (Usage usage in children)
             {
@@ -120,5 +123,5 @@ internal sealed class StepStructure
 
     private readonly record struct Definition(int Formation, int Context);
     private readonly record struct Usage(int Id, int Parent, int Child);
-    private sealed record Occurrence(int[] Path, int DefinitionId, bool Leaf);
+    internal sealed record Occurrence(int[] Path, int DefinitionId, bool Leaf);
 }
