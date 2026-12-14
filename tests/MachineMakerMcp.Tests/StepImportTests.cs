@@ -7,6 +7,8 @@ namespace MachineMakerMcp.Tests;
 public sealed class StepImportTests : IDisposable
 {
     private const string PairDigest = "ba441a7c8096fdaf5e0a82a1860688ba11be547af091eb50131e10b2ef5db2e0";
+    private const string PairCentimetresDigest = "a9d85e3bbdb4fc190ef883058bfea3fdd08f1b7519cc421fb61e348d92c6fa59";
+    private const string PairMetresDigest = "20d1aebcb24b5ae5657fd4c8c1f5d0884e65dacff328edc54a8474dcfc1577a8";
     private const string FirstModel = "0123456789abcdef0123456789abcdef.OSD";
     private const string SecondModel = "fedcba9876543210fedcba9876543210.OSD";
     private static readonly string UnrelatedDigest = new('0', 64);
@@ -62,15 +64,53 @@ public sealed class StepImportTests : IDisposable
         await Reject(path, Digest(bytes), "STEP_FIXTURE_REQUIRED");
     }
 
+    [Theory]
+    [InlineData(PairCentimetresDigest, 3757, 3751)]
+    [InlineData(PairMetresDigest, 3751, 3757)]
+    public void PairUnitVariantsRequireTheirExactPinnedLengths(string digest, int length, int otherVariantLength)
+    {
+        Assert.True(StepWorker.Supports(digest, length));
+        Assert.False(StepWorker.Supports(digest, length - 1));
+        Assert.False(StepWorker.Supports(digest, length + 1));
+        Assert.False(StepWorker.Supports(digest, otherVariantLength));
+        Assert.False(StepWorker.Supports(UnrelatedDigest, length));
+    }
+
+    [Theory]
+    [InlineData(PairCentimetresDigest, "19", 4, "")]
+    [InlineData(PairMetresDigest, "19", 4, "")]
+    [InlineData(PairCentimetresDigest, "20", 6, "/Items/0")]
+    [InlineData(PairMetresDigest, "20", 6, "/Items/0")]
+    public void PairUnitVariantsKeepTheVersionTreeAndUnknownManifestUnits(
+        string digest, string version, int nodeCount, string modelNodeSuffix)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var export = CreateSyntheticPairExport();
+        using var manifest = ReadManifest(export, FirstModel, SecondModel, version, digest);
+        var root = manifest.RootElement;
+        Assert.Equal("mm.assembly/1", root.GetProperty("schema").GetString());
+        Assert.Equal("unknown", root.GetProperty("units").GetString());
+        Assert.Equal([FirstModel, SecondModel], root.GetProperty("models").EnumerateArray()
+            .Select(model => model.GetProperty("path").GetString()!).ToArray());
+        var nodes = root.GetProperty("nodes");
+        Assert.Equal(nodeCount, nodes.GetArrayLength());
+        Assert.Equal([("/Items/0/Items/0" + modelNodeSuffix, FirstModel),
+                      ("/Items/0/Items/1" + modelNodeSuffix, SecondModel)], nodes.EnumerateArray()
+            .Where(node => node.GetProperty("model").ValueKind != JsonValueKind.Null)
+            .Select(node => (node.GetProperty("id").GetString(), node.GetProperty("model").GetString())).ToArray());
+
+        var otherVersion = version == "19" ? "20" : "19";
+        Assert.Throws<InvalidDataException>(() => StepWorker.BuildManifest(folder.FullName, otherVersion, digest));
+        Assert.Throws<InvalidDataException>(() => StepWorker.BuildManifest(folder.FullName, version, UnrelatedDigest));
+    }
+
     [Fact]
     public void ManifestUsesTreeOrderAndSanitizesLogDiagnostics()
     {
         if (!OperatingSystem.IsWindows()) return;
 
-        var export = folder.CreateSubdirectory("export");
-        File.WriteAllText(Path.Combine(folder.FullName, "pair.step"), "Synthetic source");
-        File.WriteAllBytes(Path.Combine(export.FullName, FirstModel), "first"u8.ToArray());
-        File.WriteAllBytes(Path.Combine(export.FullName, SecondModel), "second"u8.ToArray());
+        var export = CreateSyntheticPairExport();
         File.WriteAllText(Path.Combine(folder.FullName, "LogSTEP.txt"), "\uFEFFinformation\r\n ERR: indented\r\nERR: first detail");
         File.WriteAllText(Path.Combine(export.FullName, "(LogSTEP).txt"), "ERR: second detail\u2028information\nERR: third detail");
 
@@ -108,24 +148,38 @@ public sealed class StepImportTests : IDisposable
         Assert.Equal(diagnostics.GetRawText(), forward.RootElement.GetProperty("diagnostics").GetRawText());
     }
 
-    private JsonDocument ReadManifest(DirectoryInfo export, string first, string second)
+    private DirectoryInfo CreateSyntheticPairExport()
     {
+        var export = folder.CreateSubdirectory("export");
+        File.WriteAllText(Path.Combine(folder.FullName, "pair.step"), "Synthetic source");
+        File.WriteAllBytes(Path.Combine(export.FullName, FirstModel), "first"u8.ToArray());
+        File.WriteAllBytes(Path.Combine(export.FullName, SecondModel), "second"u8.ToArray());
+        return export;
+    }
+
+    private JsonDocument ReadManifest(DirectoryInfo export, string first, string second,
+        string version = "19", string digest = PairDigest)
+    {
+        var firstPart = new { Name = "First", Model = first, Items = "" };
+        var secondPart = new { Name = "Second", Model = second, Items = "" };
         var tree = new
         {
             Name = "Assembly", Model = "", Items = new[]
             {
                 new
                 {
-                    Name = "Group", Model = "", Items = new[]
-                    {
-                        new { Name = "First", Model = first, Items = "" },
-                        new { Name = "Second", Model = second, Items = "" }
-                    }
+                    Name = "Group", Model = "", Items = version == "19"
+                        ? new object[] { firstPart, secondPart }
+                        : new object[]
+                        {
+                            new { Name = "First group", Model = "", Items = new[] { firstPart } },
+                            new { Name = "Second group", Model = "", Items = new[] { secondPart } }
+                        }
                 }
             }
         };
         File.WriteAllBytes(Path.Combine(export.FullName, "pair.step.JSON"), JsonSerializer.SerializeToUtf8Bytes(tree));
-        return JsonDocument.Parse(StepWorker.BuildManifest(folder.FullName, "19", PairDigest));
+        return JsonDocument.Parse(StepWorker.BuildManifest(folder.FullName, version, digest));
     }
 
     private static async Task Reject(string path, string digest, string code)

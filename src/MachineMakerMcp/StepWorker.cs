@@ -12,6 +12,8 @@ namespace MachineMakerMcp;
 internal static class StepWorker
 {
     private const string Pair = "ba441a7c8096fdaf5e0a82a1860688ba11be547af091eb50131e10b2ef5db2e0";
+    private const string PairCm = "a9d85e3bbdb4fc190ef883058bfea3fdd08f1b7519cc421fb61e348d92c6fa59";
+    private const string PairM = "20d1aebcb24b5ae5657fd4c8c1f5d0884e65dacff328edc54a8474dcfc1577a8";
     private const string TwinCD = "8bae99c6ddae43a9904cf45b4a56e4a44ee44e2850f580bfe159c07ef1dff4fa";
     private const string TwinDC = "4c2e763240e47b81ec93aa621cd5a10544b3a0da5eac1bced3114508ffd57a54";
     private const int FileLimit = 4 * 1024 * 1024;
@@ -27,7 +29,8 @@ internal static class StepWorker
 
     private static int SourceLength(string digest) => digest switch
     {
-        Pair => 3757,
+        Pair or PairCm => 3757,
+        PairM => 3751,
         TwinCD or TwinDC => 4998,
         _ => 0
     };
@@ -38,8 +41,8 @@ internal static class StepWorker
 
     private static (int Models, int Nodes) Shape(string version, string digest) => (version, digest) switch
     {
-        ("19", Pair) => (2, 4),
-        ("20", Pair) => (2, 6),
+        ("19", Pair or PairCm or PairM) => (2, 4),
+        ("20", Pair or PairCm or PairM) => (2, 6),
         ("19", TwinCD or TwinDC) => (4, 10),
         ("20", TwinCD or TwinDC) => (4, 14),
         _ => throw new InvalidDataException()

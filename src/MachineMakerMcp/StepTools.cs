@@ -18,7 +18,7 @@ public static class StepTools
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     [McpServerTool(Name = "import_step_assembly", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Экспериментальный импорт только трёх контрольных STEP Pair и Twin CD/DC на проверенных " +
+     Description("Экспериментальный импорт только пяти контрольных STEP Pair (мм, см, м) и Twin CD/DC на проверенных " +
         "сборках 19 и 20. Манифест и OSD временные до конца сеанса. Единицы неизвестны. Для проверки " +
         "передайте manifestPath и layout.manifestSha256 в inspect_machine_layout.")]
     public static async Task<string> ImportStepAssembly(
