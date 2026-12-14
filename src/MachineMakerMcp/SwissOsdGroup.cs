@@ -84,24 +84,38 @@ internal static class SwissOsdGroup
     private static double[] Offset(ReadOnlySpan<byte> first, ReadOnlySpan<byte> current, bool allow)
     {
         if (first.SequenceEqual(current)) return [0, 0, 0];
-        if (!allow || !IsTranslation(first) || !IsTranslation(current))
+        if (!allow) throw new McpException("SWISS_OSD_GROUP_MATRIX");
+        var basis = ReadPose(first);
+        var member = ReadPose(current);
+        if (!AssemblyTools.IsRigid(basis, 0) || !AssemblyTools.IsRigid(member, 0))
             throw new McpException("SWISS_OSD_GROUP_MATRIX");
+
+        // The shared rotation stays in the first Matrix. A signed permutation lets us
+        // apply R^T to the translation difference by selecting and signing one term.
+        // Never round a nearly axis-aligned rotation to the nearest quarter turn.
         double[] delta = new double[3];
-        for (int i = 0; i < 3; i++)
+        for (int row = 0; row < 12; row += 4)
+        for (int col = 0; col < 3; col++)
         {
-            int offset = (12 + i) * sizeof(double);
-            delta[i] = AddExact(BinaryPrimitives.ReadDoubleLittleEndian(current[offset..]),
-                -BinaryPrimitives.ReadDoubleLittleEndian(first[offset..]));
+            double sign = basis[row + col];
+            if (sign != member[row + col] || sign is not (-1 or 0 or 1))
+                throw new McpException("SWISS_OSD_GROUP_MATRIX");
+        }
+        for (int row = 0; row < 12; row += 4)
+        {
+            double difference = AddExact(member[row + 3], -basis[row + 3]);
+            for (int col = 0; col < 3; col++)
+                if (basis[row + col] != 0) delta[col] = basis[row + col] * difference;
         }
         return delta;
 
-        static bool IsTranslation(ReadOnlySpan<byte> matrix)
+        static double[] ReadPose(ReadOnlySpan<byte> matrix)
         {
-            // ReadPackage has validated the affine bottom row. OSD stores columns first.
-            for (int i = 0; i < 12; i++)
-                if (BinaryPrimitives.ReadDoubleLittleEndian(matrix[(i * sizeof(double))..]) !=
-                    (i % 5 == 0 ? 1 : 0)) return false;
-            return true;
+            double[] pose = new double[16];
+            for (int col = 0; col < 4; col++)
+            for (int row = 0; row < 4; row++)
+                pose[4 * row + col] = BinaryPrimitives.ReadDoubleLittleEndian(matrix[((4 * col + row) * sizeof(double))..]);
+            return pose;
         }
     }
 

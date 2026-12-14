@@ -12,7 +12,8 @@ public static partial class OsdTools
         "По умолчанию внутри группы нужны одинаковые Matrix и заголовки, цветные треугольники с нормалями. " +
         "Объединяет потоки в порядке манифеста. В ответе версии 2 см. images[].sources.";
     private const string RebaseDescription = "Только с groupByBranch=true. Разрешить разные переносы Matrix " +
-        "без поворота. Перенести вершины, Box и позиции Snap в систему первой детали ветви без округления. " +
+        "при одной из 24 общих ориентаций вдоль осей без отражений. Перенести вершины, Box и позиции Snap " +
+        "в систему первой детали ветви без округления. " +
         "Смещения в мм указаны в images[].sources[].translationToGroupMm.";
 
     private sealed record SwissImageSource(string NodeId, string SourceModel, string SourceOsdSha256,

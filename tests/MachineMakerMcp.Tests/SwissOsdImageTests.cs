@@ -262,6 +262,97 @@ public sealed class SwissOsdImageTests
     }
 
     [Fact]
+    public void RebasesTranslationsForAllProperSignedPermutationRotations()
+    {
+        int[][] evenPermutations = [[0, 1, 2], [1, 2, 0], [2, 0, 1]];
+        int[][] oddPermutations = [[0, 2, 1], [1, 0, 2], [2, 1, 0]];
+        double[] worldDelta = [5, -12, 19];
+        foreach (var (permutations, parity) in new[] { (evenPermutations, 1), (oddPermutations, -1) })
+        foreach (int[] rows in permutations)
+        foreach (int xSign in new[] { 1, -1 })
+        foreach (int ySign in new[] { 1, -1 })
+        {
+            int[] signs = [xSign, ySign, parity * xSign * ySign];
+            double[] firstPose = [0,0,0,3, 0,0,0,-7, 0,0,0,11, 0,0,0,1];
+            for (int column = 0; column < 3; column++)
+                firstPose[4 * rows[column] + column] = signs[column];
+            double[] secondPose = [.. firstPose];
+            (secondPose[3], secondPose[7], secondPose[11]) = (8, -19, 30);
+            byte[] first = GroupMember(firstPose);
+            byte[] second = GroupMember(secondPose);
+
+            byte[] result = SwissOsdGroup.Combine([first, second], default, true, out var translations);
+
+            double[] expected = rows.Select((row, column) => signs[column] * worldDelta[row]).ToArray();
+            Assert.Collection(translations,
+                firstTranslation => Assert.Equal([0d, 0d, 0d], firstTranslation),
+                secondTranslation => Assert.Equal(expected, secondTranslation));
+            Assert.Equal(first[MeshMatrixOffset..MeshPayloadOffset], result[MeshMatrixOffset..MeshPayloadOffset]);
+        }
+    }
+
+    [Theory]
+    [InlineData("reflection")]
+    [InlineData("different rotations")]
+    [InlineData("near permutation")]
+    [InlineData("shared oblique rotation")]
+    [InlineData("non-affine")]
+    public void RebasingRejectsUnsupportedMatricesInCombine(string change)
+    {
+        double[] firstPose = [0,-1,0,3, 1,0,0,-7, 0,0,1,11, 0,0,0,1];
+        double[] secondPose = [.. firstPose];
+        secondPose[3] = 8;
+        switch (change)
+        {
+            case "reflection":
+                firstPose[10] = secondPose[10] = -1;
+                break;
+            case "different rotations":
+                secondPose[1] = 1;
+                secondPose[4] = -1;
+                break;
+            case "near permutation":
+                firstPose[1] = secondPose[1] = Math.BitIncrement(-1d);
+                break;
+            case "shared oblique rotation":
+                firstPose[0] = secondPose[0] = firstPose[5] = secondPose[5] = 0.6;
+                firstPose[1] = secondPose[1] = -0.8;
+                firstPose[4] = secondPose[4] = 0.8;
+                break;
+            case "non-affine":
+                firstPose[12] = secondPose[12] = 1;
+                break;
+        }
+        byte[] first = GroupMember(firstPose);
+        byte[] second = GroupMember(secondPose);
+
+        var error = Assert.Throws<McpException>(() => SwissOsdGroup.Combine([first, second], default, true, out _));
+        Assert.Equal("SWISS_OSD_GROUP_MATRIX", error.Message);
+    }
+
+    [Fact]
+    public void RebasingPreservesIdenticalMatricesWithAnArbitraryRotation()
+    {
+        double[] pose = [0.6,-0.8,0,3, 0.8,0.6,0,-7, 0,0,1,11, 0,0,0,1];
+        byte[] member = GroupMember(pose);
+
+        byte[] result = SwissOsdGroup.Combine([member, member], default, true, out var translations);
+
+        byte[] expected = [.. member, .. member[MeshPayloadOffset..]];
+        Assert.Equal(expected, result);
+        Assert.Collection(translations,
+            firstTranslation => Assert.Equal([0d, 0d, 0d], firstTranslation),
+            secondTranslation => Assert.Equal([0d, 0d, 0d], secondTranslation));
+    }
+
+    private static byte[] GroupMember(double[] pose)
+    {
+        byte[] member = MeshWithSnap([[0,0,0], [1,0,0], [0,1,0]], SourcePose, [1,0,0], 1);
+        WriteMatrix(member, MeshMatrixOffset, pose);
+        return member;
+    }
+
+    [Fact]
     public async Task RequiresGroupingBeforeReadingTheManifest()
     {
         var error = await Assert.ThrowsAsync<McpException>(async () =>
