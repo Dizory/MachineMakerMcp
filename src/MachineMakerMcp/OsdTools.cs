@@ -60,7 +60,12 @@ public static partial class OsdTools
     private static object Result(byte[] data, string action, CancellationToken token,
         string? sourceSha256 = null, int? previousSnaps = null, bool rebuilt = false)
     {
-        var summary = OsdExchange.Read(data, token, out _);
+        return Result(data, OsdExchange.Read(data, token, out _), action, token, sourceSha256, previousSnaps, rebuilt);
+    }
+
+    private static object Result(byte[] data, OsdExchange.Summary summary, string action, CancellationToken token,
+        string? sourceSha256, int? previousSnaps, bool rebuilt = false)
+    {
         return new
         {
             schema = "mm.osd-result/1", action, path = Publish("model.osd", data, token),

@@ -113,6 +113,31 @@ public class OsdScContainerTests
     private static void Fails(byte[] bytes, string code) =>
         Assert.Equal(code, Assert.Throws<McpException>(() => OsdScContainer.Decode(bytes, default)).Message);
 
+    [Fact]
+    public void StrictTransformChecksEveryOrderedCoordinateWithoutRoundingOrDroppingVertices()
+    {
+        double[] pose = [0,-1,0,20, 1,0,0,-30, 0,0,1,50, 0,0,0,1];
+        double[] delta = [1,0,0,7, 0,0,-1,-11, 0,1,0,13, 0,0,0,1];
+        byte[] source = OsdMeshWriter.Encode(ExampleMesh(), pose, "The CAM", [0.2,0.3,0.4], default);
+        OsdMesh moved = new([[27,-61,-17], [27,-61,-15.75], [26,-57.5,-16], [26,-61,-17]],
+            [[0,1,2], [2,3,0]]);
+        var returned = OsdTools.RestoreTransformed(source, moved, delta, default, out _);
+        Assert.Equal(source[..171], returned[..171]);
+        Assert.Equal(source[299..], returned[299..]);
+        Assert.True(OsdTools.SameSurface(OsdMesh.Decode(returned, true, default), moved, default));
+        void Reject(OsdMesh modified)
+        {
+            var error = Assert.Throws<McpException>(() => OsdTools.RestoreTransformed(source, modified, delta, default, out _));
+            Assert.Equal("OSD_TRANSFORM_MISMATCH", error.Message);
+        }
+        Reject(moved with { Triangles = [[2,3,0], [0,1,2]] });
+        Reject(moved with { Triangles = [[0,1,2], [2,0,3]] });
+        Reject(moved with { Triangles = [[0,1,2]] });
+        Reject(moved with { Vertices = [..moved.Vertices, [10,20,30]] });
+        moved.Vertices[3][2] = Math.BitIncrement(-17d);
+        Reject(moved);
+    }
+
     private static OsdMesh ExampleMesh() =>
         new([[0, 0, 0], [1.25, 0, 0], [1, 1, -3.5], [0, 1, 0]], [[0, 1, 2], [2, 3, 0]]);
 

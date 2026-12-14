@@ -116,6 +116,116 @@ public sealed class OsdStandaloneTests
             await Call("inspect_osd_snaps", new { path = allSnaps, snapCount = 513 }, "OSD_PAGE_RANGE");
             await Call("inspect_osd_snaps", new { path = allSnaps, firstSnap = 4 }, "OSD_PAGE_RANGE");
             await Call("inspect_osd_snaps", new { path = allSnaps, sourceSha256 = digest }, "OSD_DIGEST_MISMATCH");
+            await VerifyRigidTransform();
+
+            async Task VerifyRigidTransform()
+            {
+                double[] deltaRowMajor = [
+                    1, 0, 0, 7,
+                    0, 0, -1, -11,
+                    0, 1, 0, 13,
+                    0, 0, 0, 1
+                ];
+                var original = await File.ReadAllBytesAsync(allSnaps, token);
+                var movedSnaps = await Call("transform_osd", new
+                {
+                    path = allSnaps, sourceSha256 = snapsDigest, deltaRowMajor
+                });
+                Assert.Equal("transform", movedSnaps.GetProperty("action").GetString());
+                Assert.Equal(3, movedSnaps.GetProperty("snapCount").GetInt32());
+                Assert.False(movedSnaps.GetProperty("rebuilt").GetBoolean());
+                Assert.False(movedSnaps.GetProperty("requiresReview").GetBoolean());
+                string movedSnapsPath = movedSnaps.GetProperty("path").GetString()!;
+                string movedSnapsHash = movedSnaps.GetProperty("sha256").GetString()!;
+                Assert.Equal("0ad2e3d523d0650dc7f7978508f004918bceabe8bdb0033b490582250541c9d5", movedSnapsHash);
+                byte[] movedBytes = await File.ReadAllBytesAsync(movedSnapsPath, token);
+                Assert.Equal(original[..171], movedBytes[..171]);
+                Assert.Equal(original[299..], movedBytes[299..]);
+
+                var placedSnaps = await Call("inspect_osd_snaps", new
+                {
+                    path = movedSnapsPath, sourceSha256 = movedSnapsHash, placed = true
+                });
+                var records = placedSnaps.GetProperty("records");
+                Assert.Equal(3, records.GetArrayLength());
+                // (18, -29, 53) rotates to (18, -53, -29) before adding the translation.
+                var geometry = records[0].GetProperty("geometry");
+                Assert.Equal(new double[] { 25, -64, -16 }, geometry.GetProperty("position").Deserialize<double[]>());
+                Assert.Equal(new double[] { 0, 0, 1 }, geometry.GetProperty("normal").Deserialize<double[]>());
+                Assert.Equal(new double[] { 0, 0, -1 }, records[0].GetProperty("readerNormal").Deserialize<double[]>());
+
+                var movedSc = await Call("export_osd_to_sc", new
+                {
+                    path = movedSnapsPath, sourceSha256 = movedSnapsHash, units = "mm"
+                });
+                string movedScPath = movedSc.GetProperty("path").GetString()!;
+                string movedScHash = movedSc.GetProperty("sha256").GetString()!;
+                string originalPath = allSnaps;
+                string originalSha256 = snapsDigest;
+                var restoredSnaps = await Call("import_sc_to_osd", new
+                {
+                    path = movedScPath, sourceSha256 = movedScHash, originalPath, originalSha256, deltaRowMajor
+                });
+                Assert.Equal("preserve-transformed", restoredSnaps.GetProperty("action").GetString());
+                Assert.Equal(3, restoredSnaps.GetProperty("snapCount").GetInt32());
+                Assert.False(restoredSnaps.GetProperty("rebuilt").GetBoolean());
+                Assert.False(restoredSnaps.GetProperty("requiresReview").GetBoolean());
+                Assert.Equal(movedBytes, await File.ReadAllBytesAsync(restoredSnaps.GetProperty("path").GetString()!, token));
+
+                const string mismatch = "OSD_TRANSFORM_MISMATCH";
+                double[] wrongRotation = [1, 0, 0, 7, 0, 0, 1, -11, 0, -1, 0, 13, 0, 0, 0, 1];
+                double[] identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+                foreach (var wrongDelta in new[] { wrongRotation, identity })
+                    await Call("import_sc_to_osd", new
+                    {
+                        path = movedScPath, sourceSha256 = movedScHash, originalPath, originalSha256, deltaRowMajor = wrongDelta
+                    }, mismatch);
+                // This surface would take the preserve-original path if no delta were supplied.
+                var originalSc = await Call("export_osd_to_sc", new { path = allSnaps, sourceSha256 = snapsDigest, units = "mm" });
+                await Call("import_sc_to_osd", new
+                {
+                    path = originalSc.GetProperty("path"), sourceSha256 = originalSc.GetProperty("sha256"),
+                    originalPath, originalSha256, deltaRowMajor
+                }, mismatch);
+                await Call("import_sc_to_osd", new
+                {
+                    path = movedScPath, sourceSha256 = movedScHash, deltaRowMajor
+                }, "OSD_ORIGINAL_PAIR");
+                await Call("import_sc_to_osd", new
+                {
+                    path = movedScPath, sourceSha256 = movedScHash, originalPath, originalSha256,
+                    deltaRowMajor, color = new[] { .25, .75, .5 }
+                }, "OSD_PRESERVE_STYLE_CONFLICT");
+                await Call("import_sc_to_osd", new
+                {
+                    path = movedScPath, sourceSha256 = movedScHash, originalPath, originalSha256,
+                    deltaRowMajor, signature = "SprutCAM"
+                }, "OSD_PRESERVE_STYLE_CONFLICT");
+                foreach (double x in new[] { 2d, -1d })
+                {
+                    double[] invalidDelta = (double[])deltaRowMajor.Clone();
+                    invalidDelta[0] = x;
+                    await Call("transform_osd", new
+                    {
+                        path = allSnaps, sourceSha256 = snapsDigest, deltaRowMajor = invalidDelta
+                    }, "OSD_DELTA_MATRIX");
+                    await Call("import_sc_to_osd", new
+                    {
+                        path = movedScPath, sourceSha256 = movedScHash, originalPath, originalSha256,
+                        deltaRowMajor = invalidDelta
+                    }, "OSD_DELTA_MATRIX");
+                }
+                await Call("transform_osd", new { path = allSnaps, sourceSha256 = digest, deltaRowMajor }, "OSD_DIGEST_MISMATCH");
+                await Call("import_sc_to_osd", new
+                {
+                    path = movedScPath, sourceSha256 = digest, originalPath, originalSha256, deltaRowMajor
+                }, "OSD_DIGEST_MISMATCH");
+                await Call("import_sc_to_osd", new
+                {
+                    path = movedScPath, sourceSha256 = movedScHash, originalPath, originalSha256 = digest, deltaRowMajor
+                }, "OSD_DIGEST_MISMATCH");
+            }
+
             string reference = Path.Combine(folder.FullName, "tetra.osd");
             await File.WriteAllBytesAsync(reference, tetra, token);
             var exported = await Call("export_osd_to_sc", new { path = reference, sourceSha256 = digest, units = "mm" });

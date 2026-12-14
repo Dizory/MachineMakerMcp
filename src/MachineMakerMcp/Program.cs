@@ -65,9 +65,12 @@ builder.Services.AddMcpServer(options =>
 {
     options.ServerInstructions = "Для автономной справки вызовите mm_knowledge_list(). Найдите точное совпадение " +
         "кода диагностики в codes или выберите тему по ID или заголовку. Передайте её ID в mm_knowledge(id). " +
-        "Для автономной работы с OSD начните с inspect_osd_mesh. Используйте translate_osd для переноса, " +
+        "Для автономной работы с OSD начните с inspect_osd_mesh и inspect_osd_snaps. " +
+        "Используйте transform_osd для поворота и переноса без потери привязок, " +
         "export_osd_to_sc и import_sc_to_osd для сетки без плагинов. При возврате неизменённой геометрии " +
-        "передавайте originalPath и originalSha256 для сохранения исходных привязок. Для оси без геометрии " +
+        "передавайте originalPath и originalSha256 для сохранения исходных привязок. " +
+        "Для строго проверяемого возврата с поворотом или переносом дополнительно задайте deltaRowMajor. " +
+        "Для оси без геометрии " +
         "используйте create_osd_package с явным allowEmptyAxis, без конвертации.";
 }).WithStdioServerTransport().WithToolsFromAssembly();
 using var host = builder.Build();
