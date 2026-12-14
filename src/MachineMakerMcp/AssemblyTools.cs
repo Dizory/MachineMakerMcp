@@ -68,7 +68,7 @@ public static class AssemblyTools
     private sealed record LayoutNode(string Id, string? Parent);
     private sealed record Binding(string NodeId, string Target);
     private sealed record Layout(LayoutNode[] Nodes, Binding[] Bindings, JsonElement ManifestSha256 = default);
-    private sealed record Assignment(string NodeId, string Model, string Target);
+    internal sealed record Assignment(string NodeId, string Model, string Target);
     private sealed record ModelResult(string Path, string Ch, string Status, JsonElement? Mesh);
 
     [McpServerTool(Name = "preview_machine_layout", ReadOnly = true),
@@ -126,9 +126,9 @@ public static class AssemblyTools
         return (plan.Nodes, occurrences.Select(n => new Assignment(n.Id, n.Model!, targets[n.Id])).ToArray());
     }
 
-    private sealed record Placement(string NodeId, double[] MatrixRowMajor);
+    internal sealed record Placement(string NodeId, double[] MatrixRowMajor);
     private sealed record PosePlan(string Units, Placement[] Placements);
-    private sealed record BasePosePlan(string Frame, string Units, Placement[] Placements);
+    private sealed record FramedPosePlan(string Frame, string Units, Placement[] Placements);
 
     [McpServerTool(Name = "preview_machine_placements", ReadOnly = true),
      Description("Проверить привязки и заданные локальные позы вхождений в миллиметрах. Читает только манифест. Не проверяет OSD и кинематику.")]
@@ -157,12 +157,23 @@ public static class AssemblyTools
         PosePlan plan;
         try { plan = poses.Deserialize<PosePlan>(Json) ?? throw new JsonException(); }
         catch (JsonException) { throw new McpException("POSE_FORMAT"); }
-        return ValidatePoses(document, assignments, plan);
+        return ValidatePoses(document.Units, assignments, plan);
     }
 
-    private static Dictionary<string, double[]> ValidatePoses(Manifest document, Assignment[] assignments, PosePlan plan)
+    private static Dictionary<string, double[]> BindFramedPoses(string units, Assignment[] assignments,
+        JsonElement poses, string frame)
     {
-        if (document.Units != "mm" || plan.Units != "mm") throw new McpException("POSE_UNITS");
+        if (poses.ValueKind != JsonValueKind.Object) throw new McpException("POSE_FORMAT");
+        FramedPosePlan plan;
+        try { plan = poses.Deserialize<FramedPosePlan>(Json) ?? throw new JsonException(); }
+        catch (JsonException) { throw new McpException("POSE_FORMAT"); }
+        if (plan.Frame != frame) throw new McpException("POSE_FRAME");
+        return ValidatePoses(units, assignments, new PosePlan(plan.Units, plan.Placements));
+    }
+
+    private static Dictionary<string, double[]> ValidatePoses(string units, Assignment[] assignments, PosePlan plan)
+    {
+        if (units != "mm" || plan.Units != "mm") throw new McpException("POSE_UNITS");
         var ids = assignments.Select(a => a.NodeId).ToHashSet(StringComparer.Ordinal);
         var matrices = new Dictionary<string, double[]>(StringComparer.Ordinal);
         foreach (var item in plan.Placements)
@@ -174,6 +185,58 @@ public static class AssemblyTools
         }
         if (matrices.Count != ids.Count) throw new McpException("POSE_INCOMPLETE");
         return matrices;
+    }
+
+    private sealed record ReferencePoints(string Frame, string Units, double[] SpindleFace, double[] TableCenter);
+    internal sealed record ReferencePlan(double[] AxisY, Placement[] Placements);
+
+    // Z/YX at zero, with aligned assembly and Base directions. Only AxisY has a static offset.
+    // Assignments must already be bound to the template, including any Fixed occurrences.
+    internal static ReferencePlan LocalizeAssembly(string units, Assignment[] assignments, JsonElement referencePoints,
+        JsonElement assemblyPoses, IReadOnlyDictionary<string, double[]>? explicitLocal = null)
+    {
+        const string frame = "assembly-zero";
+        if (referencePoints.ValueKind != JsonValueKind.Object) throw new McpException("REFERENCE_FORMAT");
+        ReferencePoints points;
+        try { points = referencePoints.Deserialize<ReferencePoints>(Json) ?? throw new JsonException(); }
+        catch (JsonException) { throw new McpException("REFERENCE_FORMAT"); }
+        if (points.Frame != frame || points.Units != "mm" ||
+            points.SpindleFace.Length != 3 || points.TableCenter.Length != 3 ||
+            !points.SpindleFace.All(double.IsFinite) || !points.TableCenter.All(double.IsFinite))
+            throw new McpException("REFERENCE_FORMAT");
+
+        static double Difference(double value, double origin)
+        {
+            double result = value - origin;
+            return double.IsFinite(result) ? result : throw new McpException("REFERENCE_FORMAT");
+        }
+
+        var axisY = points.TableCenter.Zip(points.SpindleFace, Difference).ToArray();
+        var source = BindFramedPoses(units, assignments, assemblyPoses, frame);
+        if (explicitLocal != null && explicitLocal.Count != assignments.Length)
+            throw new McpException("REFERENCE_CONFLICT");
+        var placements = new Placement[assignments.Length];
+        for (int i = 0; i < assignments.Length; i++)
+        {
+            var a = assignments[i];
+            var origin = a.Target switch
+            {
+                "X" or "Y" => points.TableCenter,
+                "Base" or "Z" => points.SpindleFace,
+                _ => throw new McpException("TEMPLATE_TREE")
+            };
+            double[] local = [.. source[a.NodeId]];
+            for (int row = 0; row < 3; row++)
+            {
+                int index = row * 4 + 3;
+                local[index] = Difference(local[index], origin[row]);
+            }
+            if (explicitLocal != null && (!explicitLocal.TryGetValue(a.NodeId, out var given) ||
+                !local.AsSpan().SequenceEqual(given)))
+                throw new McpException("REFERENCE_CONFLICT");
+            placements[i] = new Placement(a.NodeId, local);
+        }
+        return new ReferencePlan(axisY, placements);
     }
 
     private static bool IsMillingTree(LayoutNode[] nodes) =>
@@ -220,11 +283,7 @@ public static class AssemblyTools
         var (nodes, assignments) = BindLayout(document, layout);
         if (!IsMillingTree(nodes)) throw new McpException("TEMPLATE_TREE");
         if (HasRepeatedTarget(assignments, FixedImages(assignments, fixedNodeIds))) throw new McpException("TARGET_REUSED");
-        BasePosePlan plan;
-        try { plan = basePoses.Deserialize<BasePosePlan>(Json) ?? throw new JsonException(); }
-        catch (JsonException) { throw new McpException("POSE_FORMAT"); }
-        if (plan.Frame != "Base") throw new McpException("POSE_FRAME");
-        var matrices = ValidatePoses(document, assignments, new PosePlan(plan.Units, plan.Placements));
+        var matrices = BindFramedPoses(document.Units, assignments, basePoses, "Base");
         var placements = assignments.Select(a =>
         {
             double[] local = [.. matrices[a.NodeId]];
@@ -235,7 +294,7 @@ public static class AssemblyTools
         return JsonSerializer.Serialize(new
         {
             schema = "mm.milling-local-poses/1", template = MillingResources.Template,
-            poses = new PosePlan(plan.Units, placements), document.Diagnostics,
+            poses = new PosePlan(document.Units, placements), document.Diagnostics,
             geometryChecked = false, kinematicsChecked = false
         }, Json);
     }
