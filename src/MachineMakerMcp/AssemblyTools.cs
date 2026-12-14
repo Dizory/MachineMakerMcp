@@ -57,6 +57,8 @@ public static class AssemblyTools
             doc.Nodes.Where(n => n.Model != null).Select(n => (n.Id, n.Model!)).ToArray());
     }
 
+    internal static void ValidateGeneratedManifest(byte[] bytes) => _ = ParseManifest(bytes);
+
     private static Manifest ParseManifest(byte[] bytes)
     {
         Manifest document;

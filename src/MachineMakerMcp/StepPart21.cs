@@ -33,7 +33,8 @@ internal static partial class StepPart21
         var facets = new StepFacets();
         var occurrences = Parse(bytes, token, placements, facets).Expand(token);
         var resolved = placements.Resolve(occurrences, token);
-        return new(resolved.SourceToMm, facets.Resolve(placements, occurrences[0].DefinitionId, resolved, token));
+        return new(resolved.SourceToMm, facets.Resolve(placements, occurrences[0].DefinitionId, resolved, token),
+            occurrences);
     }
 
     private ref partial struct Reader(ReadOnlySpan<byte> bytes, CancellationToken token,

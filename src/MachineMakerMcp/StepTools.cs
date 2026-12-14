@@ -101,7 +101,18 @@ public static class StepTools
         CancellationToken cancellationToken = default) =>
         ProcessAssembly(path, sourceSha256, Operation.FacetImages, cancellationToken);
 
-    private enum Operation { Structure, Placements, Facets, FacetImages }
+    [McpServerTool(Name = "create_step_facet_package", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("Подготовить временные OSD и mm.assembly/1 из треугольных граней STEP без конвертера. " +
+        "Укажите SHA-256 из inspect_step_source. Вершины уже в мм в системе сборки. " +
+        "Для проверки компоновки передайте manifestPath, layout.manifestSha256 и привязки по nodeId. " +
+        "Скопируйте нужные файлы до конца сеанса. Топология тела и движения не проверяются.")]
+    public static Task<string> CreateStepFacetPackage(
+        [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
+        [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
+        CancellationToken cancellationToken = default) =>
+        ProcessAssembly(path, sourceSha256, Operation.FacetPackage, cancellationToken);
+
+    private enum Operation { Structure, Placements, Facets, FacetImages, FacetPackage }
 
     private static async Task<string> ProcessAssembly(string path, string sourceSha256, Operation operation,
         CancellationToken cancellationToken)
@@ -122,7 +133,8 @@ public static class StepTools
             }
             var geometry = StepPart21.ReadFacets(input, cancellationToken);
             return operation == Operation.Facets ? geometry.Serialize(sourceSha256)
-                : await Session.CreateFacetImages(geometry, sourceSha256, cancellationToken);
+                : await Session.CreateFacetImages(geometry, sourceSha256, cancellationToken,
+                    includeManifest: operation == Operation.FacetPackage);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException)
         { throw new McpException("STEP_READ_FAILED"); }

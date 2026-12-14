@@ -40,7 +40,8 @@ internal sealed class StepFacets
     private static T Link<T>(Dictionary<int, T> records, int id) =>
         records.TryGetValue(id, out var item) ? item : throw new McpException("STEP_FACET_LINK");
 
-    internal sealed record Result(int SourceToMm, IReadOnlyList<Part> Parts)
+    internal sealed record Result(int SourceToMm, IReadOnlyList<Part> Parts,
+        IReadOnlyList<StepStructure.Occurrence> Occurrences)
     {
         internal int TriangleCount => Parts.Sum(p => p.Triangles.Length);
 
