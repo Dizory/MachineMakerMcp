@@ -1,0 +1,222 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using ModelContextProtocol;
+
+namespace MachineMakerMcp.Tests;
+
+public sealed class StepFacetTests : IDisposable
+{
+    private const string Source = """
+        ISO-10303-21;
+        HEADER;
+        FILE_DESCRIPTION(('Synthetic tetrahedron assembly'),'2;1');
+        FILE_NAME('fixture.step','2026-01-01T00:00:00',(''),(''),'','','');
+        FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+        ENDSEC;
+        DATA;
+        #1=APPLICATION_CONTEXT('automotive design');
+        #2=APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#1);
+        #3=PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');
+        #4=PRODUCT_CONTEXT('',#1,'mechanical');
+        #5=PRODUCT('Root','Root','',(#4));
+        #6=PRODUCT('Group','Group','',(#4));
+        #7=PRODUCT('Tetrahedron','Tetrahedron','',(#4));
+        #8=PRODUCT_DEFINITION_FORMATION('','',#5);
+        #9=PRODUCT_DEFINITION_FORMATION('','',#6);
+        #10=PRODUCT_DEFINITION_FORMATION('','',#7);
+        #11=PRODUCT_DEFINITION('design','',#8,#3);
+        #12=PRODUCT_DEFINITION('design','',#9,#3);
+        #13=PRODUCT_DEFINITION('design','',#10,#3);
+        #14=PRODUCT_DEFINITION_SHAPE('','',#11);
+        #15=PRODUCT_DEFINITION_SHAPE('','',#12);
+        #16=PRODUCT_DEFINITION_SHAPE('','',#13);
+        #17=SHAPE_DEFINITION_REPRESENTATION(#14,#30);
+        #18=SHAPE_DEFINITION_REPRESENTATION(#15,#31);
+        #19=SHAPE_DEFINITION_REPRESENTATION(#16,#32);
+        #20=NEXT_ASSEMBLY_USAGE_OCCURRENCE('Group B','Group B','',#11,#12,$);
+        #21=NEXT_ASSEMBLY_USAGE_OCCURRENCE('Group A','Group A','',#11,#12,$);
+        #22=NEXT_ASSEMBLY_USAGE_OCCURRENCE('Part','Part','',#12,#13,$);
+        #30=SHAPE_REPRESENTATION('',(#60,#61,#62),#54);
+        #31=SHAPE_REPRESENTATION('',(#60,#63),#54);
+        #32=FACETED_BREP_SHAPE_REPRESENTATION('',(#60,#100),#54);
+        #40=PRODUCT_DEFINITION_SHAPE('','',#20);
+        #41=PRODUCT_DEFINITION_SHAPE('','',#21);
+        #42=PRODUCT_DEFINITION_SHAPE('','',#22);
+        #43=ITEM_DEFINED_TRANSFORMATION('','',#60,#62);
+        #44=ITEM_DEFINED_TRANSFORMATION('','',#60,#61);
+        #45=ITEM_DEFINED_TRANSFORMATION('','',#60,#63);
+        #46=(REPRESENTATION_RELATIONSHIP('','',#31,#30)
+             REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#43) SHAPE_REPRESENTATION_RELATIONSHIP());
+        #47=(REPRESENTATION_RELATIONSHIP('','',#31,#30)
+             REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#44) SHAPE_REPRESENTATION_RELATIONSHIP());
+        #48=(REPRESENTATION_RELATIONSHIP('','',#32,#31)
+             REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#45) SHAPE_REPRESENTATION_RELATIONSHIP());
+        #49=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#46,#40);
+        #55=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#47,#41);
+        #56=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#48,#42);
+        #50=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+        #51=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));
+        #52=(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT());
+        #53=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-6),#50,'distance_accuracy_value','');
+        #54=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#53))
+             GLOBAL_UNIT_ASSIGNED_CONTEXT((#50,#51,#52)) REPRESENTATION_CONTEXT('','3D'));
+        #60=AXIS2_PLACEMENT_3D('',#64,#68,#69);
+        #61=AXIS2_PLACEMENT_3D('',#65,#68,#69);
+        #62=AXIS2_PLACEMENT_3D('',#66,#68,#70);
+        #63=AXIS2_PLACEMENT_3D('',#67,#68,#69);
+        #64=CARTESIAN_POINT('',(0.,0.,0.));
+        #65=CARTESIAN_POINT('',(1.E1,20.,30.));
+        #66=CARTESIAN_POINT('',(-12.,8.000000123,41.));
+        #67=CARTESIAN_POINT('',(2.,3.,5.));
+        #68=DIRECTION('',(0.,0.,1.));
+        #69=DIRECTION('',(1.,0.,0.));
+        #70=DIRECTION('',(0.,1.,0.));
+        #71=DIRECTION('',(0.,0.,-1.));
+        #72=DIRECTION('',(0.,-1.,0.));
+        #73=DIRECTION('',(-1.,0.,0.));
+        #74=DIRECTION('',(0.5773502691896258,0.5773502691896258,0.5773502691896258));
+        #75=DIRECTION('',(-0.7071067811865475,0.7071067811865475,0.));
+        #90=CARTESIAN_POINT('',(1.,2.,3.));
+        #91=CARTESIAN_POINT('',(2.,2.,3.));
+        #92=CARTESIAN_POINT('',(1.,3.,3.));
+        #93=CARTESIAN_POINT('',(1.,2.,4.));
+        #100=FACETED_BREP('Tetrahedron',#101);
+        #101=CLOSED_SHELL('',(#113,#110,#112,#111));
+        #110=FACE_SURFACE('',(#120),#130,.T.);
+        #111=FACE_SURFACE('',(#121),#131,.T.);
+        #112=FACE_SURFACE('',(#122),#132,.T.);
+        #113=FACE_SURFACE('',(#123),#133,.T.);
+        #120=FACE_OUTER_BOUND('',#140,.T.);
+        #121=FACE_OUTER_BOUND('',#141,.T.);
+        #122=FACE_OUTER_BOUND('',#142,.T.);
+        #123=FACE_OUTER_BOUND('',#143,.T.);
+        #130=PLANE('',#150);
+        #131=PLANE('',#151);
+        #132=PLANE('',#152);
+        #133=PLANE('',#153);
+        #140=POLY_LOOP('',(#90,#92,#91));
+        #141=POLY_LOOP('',(#90,#91,#93));
+        #142=POLY_LOOP('',(#90,#93,#92));
+        #143=POLY_LOOP('',(#91,#92,#93));
+        #150=AXIS2_PLACEMENT_3D('',#90,#71,#70);
+        #151=AXIS2_PLACEMENT_3D('',#90,#72,#69);
+        #152=AXIS2_PLACEMENT_3D('',#90,#73,#68);
+        #153=AXIS2_PLACEMENT_3D('',#91,#74,#75);
+        ENDSEC;
+        END-ISO-10303-21;
+        """;
+
+    private readonly DirectoryInfo folder = Directory.CreateTempSubdirectory("mm-step-facets-");
+
+    [Theory]
+    [InlineData(".MILLI.", 1)]
+    [InlineData(".CENTI.", 10)]
+    [InlineData("$", 1000)]
+    public async Task MapsLeafTrianglesIntoRootInShellAndLoopOrder(string prefix, int scale)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var (path, digest) = await WriteSource(Source.Replace(".MILLI.", prefix, StringComparison.Ordinal));
+        using var document = JsonDocument.Parse(await StepTools.InspectStepFacets(path, digest));
+        var root = document.RootElement;
+        Assert.Equal("mm.step-facets/1", root.GetProperty("schema").GetString());
+        Assert.Equal(digest, root.GetProperty("sourceSha256").GetString());
+        Assert.Equal("mm", root.GetProperty("units").GetString());
+        Assert.Equal((double)scale, root.GetProperty("sourceToMm").GetDouble());
+        Assert.Equal("assembly-root", root.GetProperty("frame").GetString());
+        Assert.False(root.GetProperty("converterRun").GetBoolean());
+        Assert.False(root.GetProperty("topologyChecked").GetBoolean());
+        Assert.Equal(8, root.GetProperty("triangleCount").GetInt32());
+
+        var parts = root.GetProperty("parts").EnumerateArray().ToArray();
+        Assert.Equal(2, parts.Length);
+        // The intermediate offset (2,3,5) also rotates with the top-level frame.
+        AssertPart(parts[0], [20, 22], scale, [[-17, 11.000000123, 49], [-17, 12.000000123, 49],
+            [-18, 11.000000123, 49], [-17, 11.000000123, 50]]);
+        AssertPart(parts[1], [21, 22], scale, [[13, 25, 38], [14, 25, 38], [13, 26, 38], [13, 25, 39]]);
+    }
+
+    [Theory]
+    [InlineData("#100=FACETED_BREP('Tetrahedron',#101);", "#100=FACETED_BREP('Tetrahedron',#999);", "STEP_FACET_LINK")]
+    [InlineData("(#113,#110,#112,#111)", "(#110,#110,#112,#111)", "STEP_FACET_LINK")]
+    [InlineData("(#90,#92,#91)", "(#90,#92,#999)", "STEP_FACET_LINK")]
+    [InlineData("(#90,#92,#91)", "(#90,#92,#68)", "STEP_FACET_LINK")]
+    [InlineData("(#90,#92,#91)", "(#90,#92,#90)", "STEP_FACET_LINK")]
+    [InlineData("(#90,#92,#91)", "(#90,#92,#91,#93)", "STEP_FACET_FORMAT")]
+    [InlineData("FACE_OUTER_BOUND('',#140,.T.)", "FACE_OUTER_BOUND('',#140,.F.)", "STEP_FACET_FORMAT")]
+    [InlineData("FACE_SURFACE('',(#120),#130,.T.)", "FACE_SURFACE('',(#120),#130,.F.)", "STEP_FACET_FORMAT")]
+    [InlineData("#90=CARTESIAN_POINT('',(1.,2.,3.));", "#90=CARTESIAN_POINT('',(2.,2.,3.));", "STEP_FACET_DEGENERATE")]
+    [InlineData("#90=CARTESIAN_POINT('',(1.,2.,3.));", "#90=CARTESIAN_POINT('',(1.5,2.5,3.));", "STEP_FACET_DEGENERATE")]
+    [InlineData("AXIS2_PLACEMENT_3D('',#90,#71,#70)", "AXIS2_PLACEMENT_3D('',#93,#71,#70)", "STEP_FACET_PLANE")]
+    [InlineData("(#90,#92,#91)", "(#90,#91,#92)", "STEP_FACET_PLANE")]
+    [InlineData("(-12.,8.000000123,41.)", "(1.E22,1.E22,1.E22)", "STEP_FACET_DEGENERATE")]
+    [InlineData("('',(#60,#100),#54)", "('',(#60,#100,#101),#54)", "STEP_FACET_LINK")]
+    [InlineData("('',(#60,#63),#54)", "('',(#60,#63,#100),#54)", "STEP_FACET_LINK")]
+    [InlineData("#130=PLANE('',#150);", "#130=PLANE('',#71);", "STEP_FACET_LINK")]
+    [InlineData("('',(#120),#130,.T.)", "('',(#120,#121),#130,.T.)", "STEP_FACET_FORMAT")]
+    public async Task RejectsInvalidFacetSource(string original, string replacement, string code)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        Assert.Contains(original, Source, StringComparison.Ordinal);
+        var (path, digest) = await WriteSource(Source.Replace(original, replacement, StringComparison.Ordinal));
+        await Reject(path, digest, code);
+    }
+
+    [Fact]
+    public async Task RejectsSourceWithMismatchedDigest()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var (path, _) = await WriteSource(Source);
+        await Reject(path, new string('0', 64), "STEP_DIGEST_MISMATCH");
+    }
+
+    private static void AssertPart(JsonElement part, int[] path, int scale, double[][] expectedPoints)
+    {
+        Assert.Equal(path, ReadIds(part.GetProperty("path")));
+        Assert.Equal(13, part.GetProperty("definitionId").GetInt32());
+        Assert.Equal(100, part.GetProperty("solidId").GetInt32());
+
+        int[] faceIds = [113, 110, 112, 111];
+        int[][] pointIds = [[91, 92, 93], [90, 92, 91], [90, 93, 92], [90, 91, 93]];
+        var triangles = part.GetProperty("triangles").EnumerateArray().ToArray();
+        Assert.Equal(faceIds.Length, triangles.Length);
+        for (var index = 0; index < triangles.Length; index++)
+        {
+            var triangle = triangles[index];
+            Assert.Equal(faceIds[index], triangle.GetProperty("faceId").GetInt32());
+            Assert.Equal(pointIds[index], ReadIds(triangle.GetProperty("pointIds")));
+
+            var points = triangle.GetProperty("points").EnumerateArray().ToArray();
+            Assert.Equal(3, points.Length);
+            for (var vertex = 0; vertex < points.Length; vertex++)
+            {
+                var expected = expectedPoints[pointIds[index][vertex] - 90];
+                var actual = points[vertex].EnumerateArray().Select(value => value.GetDouble()).ToArray();
+                Assert.Equal(3, actual.Length);
+                for (var axis = 0; axis < actual.Length; axis++)
+                    Assert.Equal(expected[axis] * scale, actual[axis], precision: 9);
+            }
+        }
+    }
+
+    private static int[] ReadIds(JsonElement list) => list.EnumerateArray().Select(value => value.GetInt32()).ToArray();
+
+    private async Task<(string Path, string Digest)> WriteSource(string source)
+    {
+        var bytes = Encoding.UTF8.GetBytes(source);
+        var path = Path.Combine(folder.FullName, "fixture.step");
+        await File.WriteAllBytesAsync(path, bytes);
+        return (path, Convert.ToHexStringLower(SHA256.HashData(bytes)));
+    }
+
+    private static async Task Reject(string path, string digest, string code)
+    {
+        var error = await Assert.ThrowsAsync<McpException>(() => StepTools.InspectStepFacets(path, digest));
+        Assert.Equal(code, error.Message);
+    }
+
+    public void Dispose() => folder.Delete(recursive: true);
+}

@@ -1,0 +1,52 @@
+using ModelContextProtocol;
+
+namespace MachineMakerMcp;
+
+internal static partial class StepPart21
+{
+    private ref partial struct Reader
+    {
+        private bool FacetRecord(scoped ReadOnlySpan<byte> type, int id, StepFacets target)
+        {
+            if (type.SequenceEqual("FACETED_BREP"u8))
+            {
+                if (!FacetLabel() || !Reference(out int shell) || !Take(')')) return false;
+                target.Solid(id, shell);
+            }
+            else if (type.SequenceEqual("CLOSED_SHELL"u8))
+            {
+                if (!FacetLabel() || !ReferenceList(out var faces) || !Take(')')) return false;
+                target.Shell(id, faces);
+            }
+            else if (type.SequenceEqual("FACE_SURFACE"u8))
+            {
+                if (!FacetLabel() || !ReferenceList(out var bounds) || !Take(',') ||
+                    !Reference(out int plane) || !Take(',')) return false;
+                if (bounds.Length != 1 || !Match(".T."u8)) throw new McpException("STEP_FACET_FORMAT");
+                if (!Take(')')) return false;
+                target.Face(id, bounds[0], plane);
+            }
+            else if (type.SequenceEqual("FACE_OUTER_BOUND"u8))
+            {
+                if (!FacetLabel() || !Reference(out int loop) || !Take(',')) return false;
+                if (!Match(".T."u8)) throw new McpException("STEP_FACET_FORMAT");
+                if (!Take(')')) return false;
+                target.Bound(id, loop);
+            }
+            else if (type.SequenceEqual("POLY_LOOP"u8))
+            {
+                if (!FacetLabel() || !ReferenceList(out var points) || !Take(')')) return false;
+                target.Loop(id, points);
+            }
+            else if (type.SequenceEqual("PLANE"u8))
+            {
+                if (!FacetLabel() || !Reference(out int axis) || !Take(')')) return false;
+                target.Plane(id, axis);
+            }
+            else return Arguments();
+            return true;
+        }
+
+        private bool FacetLabel() => Take('(') && TextField() && Take(',');
+    }
+}

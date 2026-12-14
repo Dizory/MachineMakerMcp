@@ -68,7 +68,7 @@ public static class StepTools
         [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
         [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
         CancellationToken cancellationToken = default) =>
-        InspectAssembly(path, sourceSha256, false, cancellationToken);
+        InspectAssembly(path, sourceSha256, StepPart21.Detail.Structure, cancellationToken);
 
     [McpServerTool(Name = "inspect_step_placements", ReadOnly = true, Destructive = false),
      Description("Прочитать размещения STEP без конвертера. Для поддерживаемых связей и единиц СИ выдаёт " +
@@ -78,9 +78,19 @@ public static class StepTools
         [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
         [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
         CancellationToken cancellationToken = default) =>
-        InspectAssembly(path, sourceSha256, true, cancellationToken);
+        InspectAssembly(path, sourceSha256, StepPart21.Detail.Placements, cancellationToken);
 
-    private static async Task<string> InspectAssembly(string path, string sourceSha256, bool placements,
+    [McpServerTool(Name = "inspect_step_facets", ReadOnly = true, Destructive = false),
+     Description("Прочитать треугольники FACETED_BREP в конечных вхождениях поддерживаемой STEP-сборки " +
+        "без конвертера. Возвращает вершины в системе корня в мм. Укажите SHA-256 из inspect_step_source. " +
+        "Масштаб и поза уже учтены. Топология тела и соответствие OSD не проверяются.")]
+    public static Task<string> InspectStepFacets(
+        [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
+        [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
+        CancellationToken cancellationToken = default) =>
+        InspectAssembly(path, sourceSha256, StepPart21.Detail.Facets, cancellationToken);
+
+    private static async Task<string> InspectAssembly(string path, string sourceSha256, StepPart21.Detail detail,
         CancellationToken cancellationToken)
     {
         ValidateDigest(sourceSha256, cancellationToken);
@@ -89,7 +99,7 @@ public static class StepTools
         {
             var input = await ReadSource(path, InspectionLimit, cancellationToken);
             if (Digest(input) != sourceSha256) throw new McpException("STEP_DIGEST_MISMATCH");
-            return StepPart21.Structure(input, sourceSha256, cancellationToken, placements);
+            return StepPart21.Structure(input, sourceSha256, cancellationToken, detail);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException)
         { throw new McpException("STEP_READ_FAILED"); }

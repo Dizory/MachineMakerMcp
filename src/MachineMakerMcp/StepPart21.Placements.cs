@@ -31,7 +31,7 @@ internal static partial class StepPart21
             {
                 if (!Take('(') || !TextField() || !Take(',') || !ReferenceList(out var items) ||
                     !Take(',') || !Reference(out int context) || !Take(')')) return false;
-                target.Representation(id, items, context);
+                target.Representation(id, items, context, type.SequenceEqual("FACETED_BREP_SHAPE_REPRESENTATION"u8));
             }
             else if (type.SequenceEqual("ITEM_DEFINED_TRANSFORMATION"u8))
             {
@@ -51,7 +51,7 @@ internal static partial class StepPart21
                     !Take(')') || !Take(')')) return false;
                 target.Vector(id, type.SequenceEqual("CARTESIAN_POINT"u8), [x, y, z]);
             }
-            else return Arguments();
+            else return geometry == null ? Arguments() : FacetRecord(type, id, geometry);
             return true;
         }
 

@@ -25,11 +25,11 @@ internal sealed class StepPlacements
 
     internal void ShapeDefinition(int shape, int rep) => Add(representationsByShape, shape, rep);
 
-    internal void Representation(int id, int[] items, int context)
+    internal void Representation(int id, int[] items, int context, bool faceted)
     {
         var itemSet = new HashSet<int>(items);
         if (itemSet.Count != items.Length) throw new McpException("STEP_PLACEMENT_LINK");
-        Add(representations, id, new ShapeRepresentation(itemSet, context));
+        Add(representations, id, new ShapeRepresentation(itemSet, context, faceted));
     }
 
     internal void Dependent(int relation, int shape)
@@ -55,8 +55,21 @@ internal sealed class StepPlacements
 
     internal void Unit(int id, int scale) => Add(units, id, scale, "STEP_PLACEMENT_UNITS");
 
-    internal string Serialize(string sourceSha256, IReadOnlyList<StepStructure.Occurrence> occurrences,
-        CancellationToken token)
+    internal sealed record Result(int SourceToMm, IReadOnlyList<Placement> Placements)
+    {
+        internal string Serialize(string sourceSha256) => JsonSerializer.Serialize(new
+        {
+            schema = "mm.step-placements/1",
+            sourceSha256,
+            units = "mm",
+            SourceToMm,
+            converterRun = false,
+            geometryChecked = false,
+            Placements
+        }, JsonSerializerOptions.Web);
+    }
+
+    internal Result Resolve(IReadOnlyList<StepStructure.Occurrence> occurrences, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (occurrences.Count < 2) throw new McpException("STEP_PLACEMENT_LINK");
@@ -117,16 +130,7 @@ internal sealed class StepPlacements
         }
 
         if (transformByUsage.Count != relationsByShape.Count) throw new McpException("STEP_PLACEMENT_LINK");
-        return JsonSerializer.Serialize(new
-        {
-            schema = "mm.step-placements/1",
-            sourceSha256,
-            units = "mm",
-            sourceToMm,
-            converterRun = false,
-            geometryChecked = false,
-            placements
-        }, JsonSerializerOptions.Web);
+        return new Result(sourceToMm, placements);
 
         int ContextScale(int contextId)
         {
@@ -179,6 +183,24 @@ internal sealed class StepPlacements
     private int DefinitionRepresentation(int definition) =>
         GetLink(representationsByShape, GetLink(shapesByOwner, definition));
 
+    internal ShapeRepresentation ShapeFor(int definition) =>
+        GetLink(representations, DefinitionRepresentation(definition));
+
+    internal bool IsAxis(int id) => axes.ContainsKey(id);
+
+    internal double[] FacetVector(int id, bool point)
+    {
+        if (!vectors.TryGetValue(id, out var vector) || vector.Point != point)
+            throw new McpException("STEP_FACET_LINK");
+        return [vector.Value.X, vector.Value.Y, vector.Value.Z];
+    }
+
+    internal (double[] Origin, double[] Z, double[] X) FacetPlane(int id)
+    {
+        if (!axes.TryGetValue(id, out var axis)) throw new McpException("STEP_FACET_LINK");
+        return (FacetVector(axis.Point, true), FacetVector(axis.Z, false), FacetVector(axis.X, false));
+    }
+
     private Coordinates ResolveVector(int id, bool point)
     {
         StepVector vector = GetLink(vectors, id);
@@ -197,13 +219,13 @@ internal sealed class StepPlacements
     private static T GetLink<T>(Dictionary<int, T> records, int id) =>
         records.TryGetValue(id, out var value) ? value : throw new McpException("STEP_PLACEMENT_LINK");
 
-    private sealed record ShapeRepresentation(HashSet<int> Items, int Context);
+    internal sealed record ShapeRepresentation(IReadOnlySet<int> Items, int Context, bool Faceted);
     private readonly record struct RepresentationRelation(int Child, int Parent, int Transform);
     private readonly record struct Transformation(int From, int To);
     private readonly record struct AxisPlacement(int Point, int Z, int X);
     private readonly record struct StepVector(bool Point, Coordinates Value);
     private readonly record struct ParentPlacement(int RepresentationId, Frame World);
-    private sealed record Placement(int[] Path, int DefinitionId, bool Leaf, double[] Matrix);
+    internal sealed record Placement(int[] Path, int DefinitionId, bool Leaf, double[] Matrix);
 
     private readonly record struct Coordinates(double X, double Y, double Z)
     {

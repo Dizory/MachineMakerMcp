@@ -17,23 +17,30 @@ internal static partial class StepPart21
         return reader.Scan() ?? new Summary("unrecognized", 0, 0, 0, 0);
     }
 
+    internal enum Detail { Structure, Placements, Facets }
+
     internal static string Structure(ReadOnlySpan<byte> bytes, string sourceSha256, CancellationToken token,
-        bool includePlacements = false)
+        Detail detail)
     {
         token.ThrowIfCancellationRequested();
         var graph = new StepStructure();
-        var placements = includePlacements ? new StepPlacements() : null;
-        var reader = new Reader(bytes, token, graph, placements);
+        var placements = detail == Detail.Structure ? null : new StepPlacements();
+        var facets = detail == Detail.Facets ? new StepFacets() : null;
+        var reader = new Reader(bytes, token, graph, placements, facets);
         if (reader.Scan() is null) throw new McpException("STEP_STRUCTURE_FORMAT");
-        return placements == null ? graph.Serialize(sourceSha256, token)
-            : placements.Serialize(sourceSha256, graph.Expand(token), token);
+        if (placements == null) return graph.Serialize(sourceSha256, token);
+        var occurrences = graph.Expand(token);
+        var resolved = placements.Resolve(occurrences, token);
+        return facets == null ? resolved.Serialize(sourceSha256)
+            : facets.Serialize(sourceSha256, placements, occurrences[0].DefinitionId, resolved, token);
     }
 
     private ref partial struct Reader(ReadOnlySpan<byte> bytes, CancellationToken token,
-        StepStructure? graph = null, StepPlacements? placements = null)
+        StepStructure? graph = null, StepPlacements? placements = null, StepFacets? facets = null)
     {
         private readonly ReadOnlySpan<byte> data = bytes;
         private readonly CancellationToken cancellation = token;
+        private readonly StepFacets? geometry = facets;
         private int pos;
         private int nextCheck = 16384;
         private int entities, products, usages;
