@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Security.Cryptography;
 
 namespace MachineMakerMcp.Tests;
@@ -61,11 +62,90 @@ public sealed class SwissOutputTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images));
     }
 
-    [Fact]
-    public async Task RequiresTheExpectedDesignValue()
+    [Theory]
+    [InlineData(30, 0, "30", "0")]
+    [InlineData(0, 90, "0", "90")]
+    [InlineData(90, 45, "90", "45")]
+    [InlineData(12.5, 73.75, "12.5", "73.75")]
+    [InlineData(45.25, 12.5, "45.25", "12.5")]
+    public async Task VerifiesTheSavedInitialAndDesignAngles(
+        double initial, double design, string savedInitial, string savedDesign)
+    {
+        var images = WriteFiles(Xml(DesignNode(savedDesign), savedInitial));
+        await Verify(images, design, initial);
+    }
+
+    [Theory]
+    [InlineData(45)]
+    [InlineData(0.25)]
+    public async Task RequiresTheDesignNodeForANonzeroExpectedAngle(double design)
     {
         var images = WriteFiles(Xml(""));
-        await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images, 45));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images, design));
+    }
+
+    [Theory]
+    [InlineData(12.5, 73.75, "12.75", "73.75")]
+    [InlineData(45.25, 12.5, "45.25", "12.75")]
+    public async Task RejectsAnAngleMismatch(
+        double initial, double design, string savedInitial, string savedDesign)
+    {
+        var images = WriteFiles(Xml(DesignNode(savedDesign), savedInitial));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images, design, initial));
+    }
+
+    [Fact]
+    public async Task RejectsChangedAnglesWithTheSameEffectiveAngle()
+    {
+        var images = WriteFiles(Xml(DesignNode("74"), "12.75"));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images, design: 73.75, initial: 12.5));
+    }
+
+    [Theory]
+    [InlineData("angle")]
+    [InlineData("NaN")]
+    [InlineData("Infinity")]
+    public async Task RejectsNonNumericSavedAngles(string invalidAngle)
+    {
+        var images = WriteFiles(Xml(DesignNode("73.75"), invalidAngle));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images, design: 73.75, initial: 12.5));
+
+        images = WriteFiles(Xml(DesignNode(invalidAngle), "12.5"));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images, design: 73.75, initial: 12.5));
+    }
+
+    [Theory]
+    [InlineData(-0.25, "-0.25")]
+    [InlineData(90.25, "90.25")]
+    public async Task RejectsSavedAnglesOutsideTheRangeEvenWhenExpected(double angle, string savedAngle)
+    {
+        var images = WriteFiles(Xml(DesignNode("73.75"), savedAngle));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images, design: 73.75, initial: angle));
+
+        images = WriteFiles(Xml(DesignNode(savedAngle), "12.5"));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images, design: angle, initial: 12.5));
+    }
+
+    [Fact]
+    public async Task VerifiesAnglesWithInvariantDecimalSeparators()
+    {
+        CultureInfo previousCulture = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("ru-RU");
+        try
+        {
+            var images = WriteFiles(Xml(DesignNode("73.75"), "12.5"));
+            await Verify(images, design: 73.75, initial: 12.5);
+
+            images = WriteFiles(Xml(DesignNode("73.75"), "12,5"));
+            await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images, design: 73.75, initial: 12.5));
+
+            images = WriteFiles(Xml(DesignNode("73,75"), "12.5"));
+            await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images, design: 73.75, initial: 12.5));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previousCulture;
+        }
     }
 
     [Theory]
@@ -129,8 +209,8 @@ public sealed class SwissOutputTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images));
     }
 
-    private Task<MillingInventory> Verify(IReadOnlyDictionary<string, byte[]> images, double design = 0) =>
-        SwissOutput.Verify(folder.FullName, Id, Guid, Editor, 45, design, images, CancellationToken.None);
+    private Task<MillingInventory> Verify(IReadOnlyDictionary<string, byte[]> images, double design = 0, double initial = 45) =>
+        SwissOutput.Verify(folder.FullName, Id, Guid, Editor, initial, design, images, CancellationToken.None);
 
     private Dictionary<string, byte[]> WriteFiles(string xml)
     {
@@ -155,7 +235,9 @@ public sealed class SwissOutputTests : IDisposable
         return bytes;
     }
 
-    private static string Xml(string designNode) => $$"""
+    private static string DesignNode(string value) => $"""<DesignTimeValue DefaultValue="{value}"/>""";
+
+    private static string Xml(string designNode, string initial = "45") => $$"""
         <SCCollection>
           <SCType ID="{{Id}}" Caption="{{Id}}" Type="SwissLathe2ChannelTemplate" Enabled="True">
             <GUID DefaultValue="{{Guid}}"/>
@@ -176,7 +258,7 @@ public sealed class SwissOutputTests : IDisposable
                 <AxisControl DefaultValue="Manual"/>
                 <Min DefaultValue="0"/>
                 <Max DefaultValue="90"/>
-                <InitialValue DefaultValue="45"/>
+                <InitialValue DefaultValue="{{initial}}"/>
                 {{designNode}}
               </AxisBPos>
             </MachineStateParameters>

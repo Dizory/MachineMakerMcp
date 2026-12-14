@@ -18,7 +18,7 @@ internal static class SwissNative
         double design, SwissTools.ManualB expected)
     {
         if (!SwissWorker.SupportedAngles(initial, design))
-            throw new InvalidDataException("SWISS_ANGLE_PAIR");
+            throw new InvalidDataException(SwissWorker.PrecisionError);
 
         var host = new MachineCoreHost(CamPath());
         string editorVersion = host.EditorVersion ?? throw new InvalidDataException(EditorBuild.Error);

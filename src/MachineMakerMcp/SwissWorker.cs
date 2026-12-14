@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -20,8 +21,22 @@ internal static class SwissWorker
         RespectNullableAnnotations = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
+    internal const string PrecisionError = "SWISS_ANGLE_PRECISION";
+
     internal static bool SupportedAngles(double initial, double design) =>
-        (initial, design) is (0, 0) or (45, 0) or (90, 0) or (45, 45) or (90, 90);
+        ExactAngle(initial) && ExactAngle(design);
+
+    private static bool ExactAngle(double degrees)
+    {
+        // Check each field, even when two losses would cancel in the effective rotation.
+        // Both joints store Single. MachineCore emits zero below 0.001 and otherwise
+        // serializes the Single with invariant formatting, which can shorten the decimal.
+        float stored = (float)degrees;
+        if (degrees is not (>= 0 and <= 90) || stored != degrees || stored is > 0 and < 0.001f)
+            return false;
+        string xml = stored.ToString(CultureInfo.InvariantCulture);
+        return double.Parse(xml, CultureInfo.InvariantCulture) == degrees;
+    }
 
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
@@ -42,7 +57,8 @@ internal static class SwissWorker
             StepSession.SwissParts(input, token)).Placements;
         double initial = job.Setup.GetProperty("initialDeg").GetDouble();
         double design = job.Setup.GetProperty("designDeg").GetDouble();
-        if (!SupportedAngles(initial, design) || job.Setup.GetProperty("thicknessMm").GetDouble() != 10 ||
+        if (!SupportedAngles(initial, design)) throw new McpException(PrecisionError);
+        if (job.Setup.GetProperty("thicknessMm").GetDouble() != 10 ||
             !job.Setup.GetProperty("centerInX1Mm").EnumerateArray().Select(v => v.GetDouble())
                 .SequenceEqual([12.5, -25.25, 37.75]) ||
             parts.Length != 2 || parts[0].ParentId == parts[1].ParentId)

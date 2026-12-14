@@ -262,7 +262,8 @@ public static class StepTools
     [McpServerTool(Name = "create_swiss_step_draft", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Создать временный черновик Swiss Type A (X2 - Y) из подтверждённого контрольного Pair в мм. " +
         "Только одна деталь fixed и одна rotating. Центр B [12.5,-25.25,37.75], толщина 10 мм, " +
-        "пары initialDeg/designDeg 0/0, 45/0, 90/0, 45/45, 90/90. Гнёзда №7 и №11 из контрольного примера. " +
+        "initialDeg и designDeg от 0 до 90° включительно. Каждый угол должен точно сохраняться в Single и XML. " +
+        "Подходит шаг 0.0625°. При потере точности SWISS_ANGLE_PRECISION. Гнёзда №7 и №11 из контрольного примера. " +
         "Схема проверяется повторным чтением в MachineCore. Без проверки редактора, движений в CAM и CH.")]
     public static async Task<string> CreateSwissStepDraft(
         [Description(ConfirmedPath)] string path, [Description(ConfirmedPin)] string manifestSha256,
