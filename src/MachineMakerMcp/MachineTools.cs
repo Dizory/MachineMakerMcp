@@ -45,7 +45,8 @@ public static class MachineTools
         CancellationToken cancellationToken)
         => await ReadOsd(path, null, cancellationToken);
 
-    internal static async Task<string> ReadOsd(string path, string? expectedHash, CancellationToken cancellationToken)
+    internal static async Task<string> ReadOsd(string path, string? expectedHash, CancellationToken cancellationToken,
+        Action<ReadOnlySpan<byte>>? verify = null)
     {
         if (!Path.IsPathFullyQualified(path) || !Path.GetExtension(path).Equals(".osd", StringComparison.OrdinalIgnoreCase)
             || Path.GetFullPath(path).StartsWith(@"\\", StringComparison.Ordinal))
@@ -61,6 +62,7 @@ public static class MachineTools
             if (expectedHash != null && Convert.ToHexStringLower(SHA256.HashData(bytes)) != expectedHash)
                 throw new McpException("OSD_DIGEST_MISMATCH");
             CheckStream(bytes);
+            verify?.Invoke(bytes);
             var task = (Task)Reader.Value.Invoke(null, [bytes, cancellationToken])!;
             await task.ConfigureAwait(false);
             dynamic mesh = task.GetType().GetProperty("Result")!.GetValue(task)!;
@@ -77,19 +79,26 @@ public static class MachineTools
         finally { Gate.Release(); }
     }
 
+    internal static int NextRecord(ReadOnlySpan<byte> data, int offset)
+    {
+        ReadOnlySpan<int> sizes = [4, 0, 12, 12, 12, 1, 64, 128, 48, 72, 104];
+        int op = data[offset];
+        if (op >= sizes.Length || data.Length - offset - 1 < sizes[op])
+            throw new InvalidDataException($"Некорректная запись OSD по смещению {offset}.");
+        return offset + 1 + sizes[op];
+    }
+
     // Validate record boundaries before handing the stream to the native-format reader.
     static void CheckStream(ReadOnlySpan<byte> data)
     {
         if (data[..100].IndexOf("OpenGL stream file (version 2.00)"u8) < 0)
             throw new InvalidDataException("Поддерживается OSD версии 2.");
-        ReadOnlySpan<int> sizes = [4, 0, 12, 12, 12, 1, 64, 128, 48, 72, 104];
         int mode = 0, vertices = 0, primitives = 0;
         bool metadataOnly = data.Length > 105;
         for (int i = 105; i < data.Length;)
         {
+            int end = NextRecord(data, i);
             int op = data[i++];
-            if (op >= sizes.Length || data.Length - i < sizes[op])
-                throw new InvalidDataException($"Некорректная запись OSD по смещению {i-1}.");
             // Box, Matrix and ShadeWireMode can occur without a mesh (Mira2).
             if (op is not (5 or 6 or 7)) metadataOnly = false;
             if (op == 0)
@@ -107,7 +116,7 @@ public static class MachineTools
                     throw new InvalidDataException("Недопустимое окончание примитива.");
                 mode = 0;
             }
-            i += sizes[op];
+            i = end;
         }
         // Only report an empty stream after validating every record boundary.
         if (metadataOnly && BinaryPrimitives.ReadInt32LittleEndian(data[101..]) == 2)

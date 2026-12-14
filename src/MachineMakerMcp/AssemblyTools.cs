@@ -157,7 +157,7 @@ public static class AssemblyTools
         var document = await ReadManifest(path, cancellationToken);
         var (nodes, assignments) = BindLayout(document, layout);
         var matrices = BindPoses(document, assignments, poses);
-        var (models, _) = await InspectModels(path, document, cancellationToken);
+        var (models, _) = await InspectModels(path, document, cancellationToken, MillingImage.CheckInput);
         var byPath = models.ToDictionary(m => m.Path, StringComparer.Ordinal);
         var hashes = document.Models.ToDictionary(m => m.Path, m => m.Sha256, StringComparer.Ordinal);
         var blockers = new List<string>();
@@ -241,7 +241,7 @@ public static class AssemblyTools
     }
 
     private static async Task<(List<ModelResult> Models, bool Complete)> InspectModels(
-        string path, Manifest document, CancellationToken cancellationToken)
+        string path, Manifest document, CancellationToken cancellationToken, Action<ReadOnlySpan<byte>>? verify = null)
     {
         var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
 
@@ -258,7 +258,7 @@ public static class AssemblyTools
                 else
                 {
                     var absolute = LocalFile(folder, model.Path);
-                    var response = await MachineTools.ReadOsd(absolute, model.Sha256, cancellationToken);
+                    var response = await MachineTools.ReadOsd(absolute, model.Sha256, cancellationToken, verify);
                     mesh = JsonSerializer.Deserialize<JsonElement>(response);
                     status = "ok";
                 }

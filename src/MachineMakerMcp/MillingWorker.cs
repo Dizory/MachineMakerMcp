@@ -123,7 +123,7 @@ internal static class MillingWorker
             dynamic visual = original[axis].VisualModel;
             var file = Path.Combine(imageFolder, axis + ".osd");
             using (var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                stream.Write(image.Bytes);
+                MillingImage.WriteCopy(stream, image.Bytes);
             visual.FileName = file;
             object matrix = Activator.CreateInstance(matrixType)!;
             for (int i = 0; i < 16; i++)
@@ -163,7 +163,8 @@ internal static class MillingWorker
                 continue;
             }
             if (file != Path.Combine(imageFolder, axis + ".osd")) throw new InvalidDataException("IMAGE_PATH");
-            var response = await MachineTools.ReadOsd(file, null, CancellationToken.None);
+            var response = await MachineTools.ReadOsd(file, null, CancellationToken.None,
+                data => MillingImage.Verify(image.Bytes, data, image.Matrix));
             using var mesh = JsonDocument.Parse(response);
             var saved = mesh.RootElement.GetProperty("matrixRowMajor").Deserialize<double[]>()!;
             if (saved.Length != 16 || saved.Where((x, i) => !(Math.Abs(x - image.Matrix[i]) <= 1e-8)).Any())

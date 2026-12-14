@@ -77,7 +77,7 @@ public static class MillingTools
                 string error = (await errors).Trim();
                 if (worker.ExitCode != 0)
                     throw new McpException(error is "MILLING_INPUT_REJECTED" or "OSD_DIGEST_MISMATCH"
-                        or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH"
+                        or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH" or "OSD_CONTENT_MISMATCH"
                         ? error : "MILLING_WORKER_FAILED");
                 var draft = JsonSerializer.Deserialize<Draft>(text, JsonSerializerOptions.Web);
                 if (draft is not { ReadBack: true, ImageCount: >= 1 and <= 4 } ||
