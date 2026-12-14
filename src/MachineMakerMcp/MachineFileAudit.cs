@@ -76,7 +76,11 @@ public static partial class OsdTools
         [Description("Необязательно, от 1 до 512 пар parentId и sha256 из сохранённой сборки. " +
             "Укажите SHA-256 итогового OSD в нижнем регистре. Можно добавить schemaPath от Schema до родителя " +
             "и schemaIndex с нуля. При расхождениях смотрите imageComparison.differences.")]
-        MachineImagePin[]? expectedImages = null) => Run(cancellationToken, async () =>
+        MachineImagePin[]? expectedImages = null,
+        [Description("Только с swissHeadDeg. Спецификация expectedAxes из assemble_swiss_osd_package. " +
+            "В xmlAxisComparison сравниваются по axis только числа min, max и заданный home с XML. " +
+            "Без проверки единиц и кинематики. Результат не влияет на complete.")]
+        JsonElement? expectedAxes = null) => Run(cancellationToken, async () =>
     {
         if (requiredBodies is not { Length: > 0 and <= LinksCountLimit } ||
             requiredBodies.Any(id => !ValidParentId(id)) ||
@@ -87,6 +91,8 @@ public static partial class OsdTools
              expectedImages.Any(pin => !ValidImagePin(pin)) ||
              expectedImages.Select(pin => pin.ParentId).Distinct(StringComparer.Ordinal).Count() != expectedImages.Length))
             throw new McpException("MACHINE_EXPECTED_IMAGES");
+        if (expectedAxes != null && swissHeadDeg == null) throw new McpException("SWISS_HEAD_ANGLE_REQUIRED");
+        var axisSpec = expectedAxes is { } rows ? SwissAxisComparison.ParseXmlExpectations(rows) : null;
 
         byte[] xml = await Snapshot(path, sourceSha256, cancellationToken, ".xml", limit: LinksXmlLimit);
         string folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
@@ -168,6 +174,9 @@ public static partial class OsdTools
                 matchedCount = expectedImages.Length - differences.Length, differences
             }, JsonSerializerOptions.Web);
         if (setup is null || frame is null || surfaces is null) return response;
+        if (axisSpec != null)
+            response["xmlAxisComparison"] = JsonSerializer.SerializeToNode(
+                axisSpec.CompareXmlParameters(setup.XmlAxisParameters!), JsonSerializerOptions.Web);
 
         // Use the matrices from the exact OSD snapshots reported above. A missing surface has no pose.
         var fixedImage = byParent["AxisX1"].Single().Osd;

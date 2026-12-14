@@ -10,6 +10,8 @@ internal sealed class SwissAxisComparison
         double? Home = null, double? Design = null, double? Scale = null, bool? Inverted = null);
 
     private sealed record Difference(string Role, string Field, object Expected, object? Actual);
+    private sealed record XmlDifference(string Axis, string Field, double Expected, double Actual);
+    private sealed record UnresolvedAxis(string Axis, string Status);
 
     private readonly Dictionary<string, Row> rows = new(StringComparer.Ordinal);
 
@@ -45,6 +47,46 @@ internal sealed class SwissAxisComparison
         }
         catch (JsonException) { throw new McpException(error); }
         return spec;
+    }
+
+    internal static SwissAxisComparison ParseXmlExpectations(JsonElement input)
+    {
+        var spec = Parse(input);
+        // The skeleton is keyed by role. Explicit XML state parameters are keyed by axis instead.
+        if (spec.rows.Values.Select(r => r.Axis).Distinct(StringComparer.Ordinal).Count() != spec.rows.Count)
+            throw new McpException("SWISS_EXPECTED_AXES_INVALID");
+        return spec;
+    }
+
+    internal object CompareXmlParameters(OsdTools.XmlAxisParameter[] parameters)
+    {
+        var actual = parameters.ToDictionary(p => p.Axis, StringComparer.Ordinal);
+        var differences = new List<XmlDifference>();
+        var unresolved = new List<UnresolvedAxis>();
+        int comparedFields = 0;
+        foreach (var row in rows.Values)
+        {
+            if (!actual.TryGetValue(row.Axis, out var item) || item.Status != "ok")
+            {
+                unresolved.Add(new(row.Axis, item?.Status ?? "unsupported"));
+                continue;
+            }
+
+            void Check(string field, double expected, double value)
+            {
+                comparedFields++;
+                if (expected != value) differences.Add(new(row.Axis, field, expected, value));
+            }
+            Check("min", row.Min, item.Min!.Value);
+            Check("max", row.Max, item.Max!.Value);
+            if (row.Home is double home) Check("home", home, item.InitialValue!.Value);
+        }
+        return new
+        {
+            matches = differences.Count == 0 && unresolved.Count == 0,
+            expectedCount = rows.Count, comparedCount = rows.Count - unresolved.Count, comparedFields,
+            kinematicsChecked = false, unitsChecked = false, differences, unresolved
+        };
     }
 
     internal object Compare(SwissChains chains)
