@@ -153,6 +153,43 @@ public sealed class SwissContactTests : IDisposable
     }
 
     [Fact]
+    public async Task PreviewsFloatRoundedOsdWithoutChangingTheStoredTransform()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml);
+        double q = 0.99999988f, e = 1 - q;
+        double[] local = [0,-e,-q,1, q,0,-e,2, e,-q,0,3, 0,0,0,1];
+        Assert.False(AssemblyTools.IsRigid(local));
+        WriteOsd("x", local);
+        WriteOsd("b", local);
+        using (var writer = new BinaryWriter(File.Open(Path.Combine(root.FullName, "b.osd"), FileMode.Append)))
+        {
+            writer.Write((byte)8);
+            foreach (double value in new[] { 1.0, 0, 0, 1, 0, 0 }) writer.Write(value);
+        }
+        var result = await OsdTools.AuditMachineFiles(path, digest, ["AxisX1", "AxisB"], swissHeadDeg: 90);
+        var head = JsonSerializer.Deserialize<JsonElement>(result).GetProperty("swissHead");
+        Assert.Equal(local, head.GetProperty("fixedToX1").Deserialize<double[]>());
+        var snap = head.GetProperty("rotatingSnaps").GetProperty("snapPreview")[0].GetProperty("geometry");
+        EqualValues([15.5 + e, -24.25, 39.75 + q], snap.GetProperty("position").Deserialize<double[]>()!);
+        EqualValues([e, 0, q], snap.GetProperty("normal").Deserialize<double[]>()!);
+    }
+
+    [Theory]
+    [InlineData(-1, 0)]
+    [InlineData(1.00001, 0)]
+    [InlineData(1, 0.00001)]
+    [InlineData(1.00000001, 0)]
+    public async Task RejectsReflectionsScaleShearAndNonFloatDrift(double diagonal, double shear)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml);
+        WriteOsd("b", [diagonal,shear,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+        await Reject("OSD_SOURCE_MATRIX",
+            () => OsdTools.AuditMachineFiles(path, digest, ["AxisX1", "AxisB"], swissHeadDeg: 37));
+    }
+
+    [Fact]
     public async Task EmptyFixedAxisRetainsItsLinkWithoutInventingAnImagePose()
     {
         if (!OperatingSystem.IsWindows()) return;

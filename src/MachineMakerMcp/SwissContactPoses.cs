@@ -45,9 +45,23 @@ public static partial class SwissTools
     internal static double[]? PlaceHeadImage(double[] nodeToX1, double[]? local)
     {
         if (local is null) return null;
-        if (!AssemblyTools.IsRigid(local)) throw new McpException("OSD_SOURCE_MATRIX");
+        // Some stock OSDs store a rotation computed in single precision as doubles.
+        // Only the read-only preview can use this allowance. Keep the actual coefficients.
+        bool strict = AssemblyTools.IsRigid(local);
+        double floatTolerance = 4 * (MathF.BitIncrement(1f) - 1f);
+        if (!strict)
+        {
+            if (!AssemblyTools.IsRigid(local, floatTolerance)) throw new McpException("OSD_SOURCE_MATRIX");
+            for (int row = 0; row < 3; row++)
+            for (int col = 0; col < 3; col++)
+            {
+                var value = local[4 * row + col];
+                if ((float)value != value) throw new McpException("OSD_SOURCE_MATRIX");
+            }
+        }
         var placed = ApplyRotation(nodeToX1, local);
-        if (!AssemblyTools.IsRigid(placed)) throw new McpException("POSE_MATRIX");
+        if (!(strict ? AssemblyTools.IsRigid(placed) : AssemblyTools.IsRigid(placed, floatTolerance)))
+            throw new McpException("POSE_MATRIX");
         return placed;
     }
 
