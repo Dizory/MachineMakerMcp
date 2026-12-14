@@ -40,6 +40,20 @@ internal static class OsdSnaps
 {
     internal sealed record Summary(int Points, int Lines, int Arcs, bool Rigid, string? RawSha256, string? PlacedSha256);
 
+    internal sealed record Preview(int SnapCount, object[] SnapPreview)
+    {
+        public bool HasMoreSnaps => SnapPreview.Length < SnapCount;
+    }
+
+    internal static Preview PlacePreview(List<Sample> samples, int count, double[] matrix) =>
+        new(count, samples.Select(sample => sample.Place(matrix)).ToArray());
+
+    internal static void Capture(List<Sample>? samples, int index, int offset, byte opcode, ReadOnlySpan<byte> payload)
+    {
+        if (samples != null && index < 8)
+            samples.Add(new(index, offset, opcode, payload.ToArray()));
+    }
+
     internal sealed record Sample(int Index, int Offset, byte Opcode, byte[] Payload)
     {
         internal object Place(double[] matrix)
@@ -87,8 +101,7 @@ internal static class OsdSnaps
                 else arcs++;
                 var record = data.AsSpan(offset, next - offset);
                 rawHash.AppendData(record);
-                if (samples != null && index < 8)
-                    samples.Add(new(index, offset, opcode, record[1..].ToArray()));
+                Capture(samples, index, offset, opcode, record[1..]);
                 int length = (record.Length - 1) / sizeof(double);
                 var fields = values[..length];
                 if (project)

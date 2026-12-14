@@ -85,6 +85,7 @@ public sealed class SwissContactTests : IDisposable
         var missing = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(missingPath,
             missingDigest, required, swissHeadDeg: 90)).GetProperty("swissHead");
         Assert.Equal(JsonValueKind.Null, missing.GetProperty("fixedToX1").ValueKind);
+        Assert.Equal(JsonValueKind.Null, missing.GetProperty("fixedSnaps").ValueKind);
         Assert.Equal(15, missing.GetProperty("initialDeg").GetDouble());
         Assert.Equal(90, missing.GetProperty("designDeg").GetDouble());
         Assert.Equal(0, missing.GetProperty("effectiveDeg").GetDouble());
@@ -97,12 +98,57 @@ public sealed class SwissContactTests : IDisposable
                 matrix[4] * x + matrix[5] * y + matrix[6] * z + matrix[7],
                 matrix[8] * x + matrix[9] * y + matrix[10] * z + matrix[11]
             ];
+    }
 
-        static void EqualValues(double[] expected, double[] actual)
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(8, 9)]
+    public async Task PreviewsFirstEightSnapsInX1(int fixedCount, int rotatingCount)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        // The first link to x.osd belongs to another node. The cached snapshot must still have its samples.
+        var (path, digest) = WriteOsdOnlyAudit(Xml.Replace("<AxisY1>",
+            """<ImageFile DefaultValue="x.osd"/><AxisY1>"""));
+        AppendPointSnaps("x", fixedCount);
+        AppendPointSnaps("b", rotatingCount);
+
+        var report = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            ["AxisX1", "AxisB"], swissHeadDeg: 90));
+        Assert.Equal(3, report.GetProperty("linkCount").GetInt32());
+        Assert.Equal(root.GetFiles("*.osd").Sum(file => file.Length), report.GetProperty("uniqueBytes").GetInt64());
+        var head = report.GetProperty("swissHead");
+        CheckPreview(head.GetProperty("fixedSnaps"), fixedCount, -28.25, 55.75, [0,1,0], [0,-1,0]);
+        CheckPreview(head.GetProperty("rotatingSnaps"), rotatingCount, -23.25, 53.75, [0,0,1], [0,0,-1]);
+
+        void AppendPointSnaps(string image, int count)
         {
-            Assert.Equal(expected.Length, actual.Length);
-            for (int i = 0; i < expected.Length; i++)
-                Assert.Equal(expected[i], actual[i], 8);
+            using var writer = new BinaryWriter(File.Open(Path.Combine(root.FullName, image + ".osd"),
+                FileMode.Append, FileAccess.Write));
+            for (int index = 0; index < count; index++)
+            {
+                writer.Write((byte)8);
+                foreach (double value in new[] { 1.0 + index, 2, 3, 0, 1, 0 })
+                    writer.Write(value);
+            }
+        }
+
+        static void CheckPreview(JsonElement snaps, int count, double y, double z, double[] normal, double[] readerNormal)
+        {
+            Assert.Equal(count, snaps.GetProperty("snapCount").GetInt32());
+            Assert.Equal(count > 8, snaps.GetProperty("hasMoreSnaps").GetBoolean());
+            var preview = snaps.GetProperty("snapPreview");
+            Assert.Equal(Math.Min(count, 8), preview.GetArrayLength());
+            int index = 0;
+            foreach (var snap in preview.EnumerateArray())
+            {
+                Assert.Equal(index, snap.GetProperty("index").GetInt32());
+                Assert.Equal("point", snap.GetProperty("kind").GetString());
+                var geometry = snap.GetProperty("geometry");
+                EqualValues([13.5 + index, y, z], geometry.GetProperty("position").Deserialize<double[]>()!);
+                EqualValues(normal, geometry.GetProperty("normal").Deserialize<double[]>()!);
+                EqualValues(readerNormal, snap.GetProperty("readerNormal").Deserialize<double[]>()!);
+                index++;
+            }
         }
     }
 
@@ -123,6 +169,7 @@ public sealed class SwissContactTests : IDisposable
         Assert.Equal("metadata_only", link.GetProperty("osd").GetProperty("status").GetString());
         var head = report.GetProperty("swissHead");
         Assert.Equal(JsonValueKind.Null, head.GetProperty("fixedToX1").ValueKind);
+        Assert.Equal(JsonValueKind.Null, head.GetProperty("fixedSnaps").ValueKind);
         Assert.Equal(16, head.GetProperty("rotatingToX1").GetArrayLength());
     }
 
@@ -392,6 +439,13 @@ public sealed class SwissContactTests : IDisposable
 
     private static async Task Reject(string code, Func<Task<string>> call) =>
         Assert.Equal(code, (await Assert.ThrowsAsync<McpException>(call)).Message);
+
+    private static void EqualValues(double[] expected, double[] actual)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.Equal(expected[i], actual[i], 8);
+    }
 
     private Task<string> Check(SwissBodyHashes x, SwissBodyHashes b, double first = 0, double second = 90,
         string xml = Xml)

@@ -30,13 +30,13 @@ public static partial class OsdTools
             var model = models[node.Model!];
             var info = model.Info;
             var (branch, neutral, current) = place(node.Id, info.matrixRowMajor);
-            var preview = model.Samples!.Select(sample => sample.Place(current)).ToArray();
+            var preview = OsdSnaps.PlacePreview(model.Samples!, info.snapCount, current);
             return new
             {
                 nodeId = node.Id, node.Name, node.Model, info.sha256, branch,
                 parentId = branch == "fixed" ? "AxisX1" : "AxisB",
                 neutralMatrixRowMajor = neutral, matrixRowMajor = current, model.Status,
-                info.snapCount, snapPreview = preview, hasMoreSnaps = preview.Length < info.snapCount
+                preview.SnapCount, preview.SnapPreview, preview.HasMoreSnaps
             };
         }).ToArray();
         return new

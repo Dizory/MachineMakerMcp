@@ -24,7 +24,8 @@ public static partial class OsdTools
         [Description("От 1 до 512 разных ID прямых родителей ImageFile. При отсутствии ID укажите имя элемента, например AxisX1 и AxisB.")]
         string[] requiredBodies,
         [Description("Для Swiss Type A можно указать угол ручной B от 0 до 90°. " +
-            "Вернёт в swissHead позы поверхностей AxisX1 и AxisB в X1 по XML и OSD, без расчёта столкновений.")]
+            "Вернёт в swissHead позы поверхностей AxisX1 и AxisB и первые восемь привязок каждой в X1 " +
+            "по XML и OSD, без расчёта столкновений.")]
         double? swissHeadDeg = null, CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
     {
         if (requiredBodies is not { Length: > 0 and <= LinksCountLimit } ||
@@ -36,6 +37,7 @@ public static partial class OsdTools
         string folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
         var occurrences = ParseLinks(xml, cancellationToken);
         ContactSetup? setup = null;
+        HashSet<string>? samplePaths = null;
         if (swissHeadDeg is double angle)
         {
             if (!(angle is >= 0 and <= 90)) throw new McpException("SWISS_CONTACT_RANGE");
@@ -43,8 +45,12 @@ public static partial class OsdTools
                 occurrences.Count(l => l.ParentId == "AxisB") != 1)
                 throw new McpException("SWISS_CONTACT_LAYOUT");
             setup = ContactSettings(xml);
+            // A different node can reference a head file before the head itself. Sample on the first read.
+            samplePaths = occurrences.Where(l => l.ParentId is "AxisX1" or "AxisB")
+                .Select(l => RelativeModel(l.Reference ?? "", ".osd")).OfType<string>()
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
         }
-        var reader = new LinkReader(folder, cancellationToken, audit: true);
+        var reader = new LinkReader(folder, cancellationToken, audit: true, samplePaths);
         var links = new List<MachineLink>(occurrences.Count);
         foreach (var occurrence in occurrences)
         {
@@ -96,13 +102,18 @@ public static partial class OsdTools
         var frame = SwissTools.HeadFrame(setup, swissHeadDeg!.Value);
         var fixedImage = byParent["AxisX1"].Single().Osd;
         var movingImage = byParent["AxisB"].Single().Osd;
+        var fixedToX1 = SwissTools.PlaceHeadImage(frame.First, fixedImage.Status == "ok" ? fixedImage.LocalMatrix : null);
+        var rotatingToX1 = SwissTools.PlaceHeadImage(frame.Second, movingImage.Status == "ok" ? movingImage.LocalMatrix : null);
+        static OsdSnaps.Preview? Preview(LinkTarget image, double[]? pose) =>
+            pose is null ? null : OsdSnaps.PlacePreview(image.SnapSamples!, image.SnapCount, pose);
+
         var response = JsonSerializer.SerializeToNode(audit, JsonSerializerOptions.Web)!.AsObject();
         response["swissHead"] = JsonSerializer.SerializeToNode(new
         {
             frame = "X1", units = "mm", setup.InitialDeg, setup.DesignDeg, setup.CenterInX1Mm,
             angleDeg = frame.Angle, effectiveDeg = frame.Effective,
-            fixedToX1 = SwissTools.PlaceHeadImage(frame.First, fixedImage.Status == "ok" ? fixedImage.LocalMatrix : null),
-            rotatingToX1 = SwissTools.PlaceHeadImage(frame.Second, movingImage.Status == "ok" ? movingImage.LocalMatrix : null)
+            fixedToX1, rotatingToX1,
+            fixedSnaps = Preview(fixedImage, fixedToX1), rotatingSnaps = Preview(movingImage, rotatingToX1)
         }, JsonSerializerOptions.Web);
         return response;
     });

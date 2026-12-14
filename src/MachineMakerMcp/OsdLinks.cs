@@ -16,7 +16,8 @@ public static partial class OsdTools
     private sealed record LinkOccurrence(string[] NodePath, string? Reference, string? ParentId, string? ChReference);
     private sealed record LinkTarget(string Status, string? Sha256 = null, string? PayloadSha256 = null,
         int? ByteCount = null, bool? MetadataOnly = null, int? SurfaceTriangles = null,
-        ChStream.Summary? HullData = null, double[]? LocalMatrix = null);
+        ChStream.Summary? HullData = null, double[]? LocalMatrix = null, int SnapCount = 0,
+        List<OsdSnaps.Sample>? SnapSamples = null);
     private sealed record LinkResult(LinkOccurrence Occurrence, string? RelativePath, LinkTarget Target);
     private sealed record PendingLink(int Depth, int Index, StringBuilder Text);
 
@@ -131,7 +132,8 @@ public static partial class OsdTools
         return string.Join('/', parts);
     }
 
-    private sealed class LinkReader(string folder, CancellationToken token, bool audit)
+    private sealed class LinkReader(string folder, CancellationToken token, bool audit,
+        HashSet<string>? samplePaths = null)
     {
         private readonly Dictionary<string, LinkTarget> targets = new(StringComparer.OrdinalIgnoreCase);
         public int UniqueBytes { get; private set; }
@@ -144,7 +146,8 @@ public static partial class OsdTools
             if (relative == null) return (null, new("invalid_path"));
             if (!targets.TryGetValue(relative, out var target))
             {
-                target = await ReadLinkTarget(folder, relative, LinksByteLimit - UniqueBytes, token, audit);
+                target = await ReadLinkTarget(folder, relative, LinksByteLimit - UniqueBytes, token, audit,
+                    samplePaths?.Contains(relative) == true);
                 UniqueBytes += target.ByteCount ?? 0;
                 targets.Add(relative, target);
             }
@@ -153,7 +156,7 @@ public static partial class OsdTools
     }
 
     private static async Task<LinkTarget> ReadLinkTarget(string folder, string relative, int budget,
-        CancellationToken token, bool audit)
+        CancellationToken token, bool audit, bool sampleSnaps)
     {
         byte[] bytes;
         try
@@ -186,14 +189,16 @@ public static partial class OsdTools
             if (isCh)
                 return new LinkTarget("ok", Hash(bytes), ByteCount: bytes.Length, HullData: ChStream.Read(bytes, token));
 
-            var summary = OsdExchange.Read(bytes, token, out int offset);
+            List<OsdSnaps.Sample>? samples = sampleSnaps ? [] : null;
+            var summary = OsdExchange.Read(bytes, token, out int offset, samples);
             if (audit && !summary.metadataOnly)
             {
                 var surface = OsdSurfaceOrder.Measure(bytes, offset, summary.matrixRowMajor, token);
                 string status = surface.DegenerateCount == null ? "surface_range" :
                     surface.TriangleCount == surface.DegenerateCount ? "no_surface" : "ok";
                 return new LinkTarget(status, summary.sha256, summary.payloadSha256, bytes.Length, false,
-                    surface.TriangleCount, LocalMatrix: summary.matrixRowMajor);
+                    surface.TriangleCount, LocalMatrix: summary.matrixRowMajor,
+                    SnapCount: summary.snapCount, SnapSamples: samples);
             }
             return new LinkTarget(summary.metadataOnly ? "metadata_only" : "ok", summary.sha256,
                 summary.payloadSha256, bytes.Length, summary.metadataOnly);
