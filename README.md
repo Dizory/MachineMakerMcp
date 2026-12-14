@@ -8,7 +8,7 @@
 
 1. Вызовите `mm_knowledge_list()`. В ответе найдите точное совпадение кода в `codes` с учётом регистра. Темы с пустым массивом `codes` можно найти по ID или заголовку.
 2. Передайте ID в `mm_knowledge`, например `{"id":"swiss.manual_b"}`. Ответ содержит полный объект `topic`. При ошибке неизвестного ID можно сразу повторить запрос с ID из списка.
-3. Сравните `revision` темы и `sourceCommit`. Список и отдельные темы ссылаются на [общий набор из 11 файлов](https://github.com/anzory/MachineMaker19-Research/tree/39ffac2cf7d3aaeae30091e1e4650715fda02461/knowledge/topics). У `swiss.operation_channel` редакция 2, у остальных тем редакция 1. Исходные версии и разрешения автора перечислены в [NOTICE](src/MachineMakerMcp/knowledge/NOTICE.md).
+3. Сравните `revision` темы и `sourceCommit`. Список и отдельные темы ссылаются на [общий набор из 12 файлов](https://github.com/anzory/MachineMaker19-Research/tree/e88cc299fe3577697fc207a66d701f2330d1ab6f/knowledge/topics). У `swiss.operation_channel` редакция 2, у остальных тем редакция 1. Исходные версии и разрешения автора перечислены в [NOTICE](src/MachineMakerMcp/knowledge/NOTICE.md).
 
 | ID | Содержание | Коды диагностики |
 |---|---|---|
@@ -23,6 +23,7 @@
 | `swiss.tool_placement` | Как сопоставить изображение фрезы с её положением в операции | — |
 | `cldata.axis_matching` | Сопоставление осей XML с MultiGoto и MultiArc | — |
 | `machine.card` | Картинка и группа в окне выбора станка SprutCAM 20.4.1 | `card-image-unset`, `card-image-missing`, `card-group-unset` в sprutmm validate |
+| `machine.editor_version` | Сообщение «Неподдерживаемая схема робота» при открытии фрезерного станка в MachineMaker 20.0.1.7 | — |
 
 У станка поля карточки `Image` и `Group` находятся непосредственно под `AbstractMachine`. У `Schema` атрибут `ImageFile` может ссылаться на значок, а элементы `ImageFile` внутри дерева указывают на модели OSD. Встроенная тема объясняет предупреждения sprutmm. Генератор черновиков MCP пока не добавляет карточку.
 
