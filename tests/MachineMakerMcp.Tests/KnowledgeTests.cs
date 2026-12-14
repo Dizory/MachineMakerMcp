@@ -7,7 +7,8 @@ namespace MachineMakerMcp.Tests;
 
 public class KnowledgeTests
 {
-    const string Commit = "6c174cd9fd91705df06ff69043a188e9649b1421";
+    const string Commit = "39ffac2cf7d3aaeae30091e1e4650715fda02461";
+    const string ChannelCommit = "6c174cd9fd91705df06ff69043a188e9649b1421";
     const string CardCommit = "36a19da14bf751ecc0e20c254f1b0378b060ada3";
     const string FirstTenTopicCommit = "158bb2a434a9e6bbfe7190efc7a5d5d3d3f7be21";
     static int Revision(string id) => id == "swiss.operation_channel" ? 2 : 1;
@@ -25,7 +26,7 @@ public class KnowledgeTests
         ["step.assembly"] = ("318b53c121d3e3ffebe8dcd7bdf63dd8692908c5cad200873028ac6f92392901", SixTopicCommit),
         ["swiss.manual_b"] = ("b9fea671c7fe564a4f8c51f35f835f915b5ff58b8d966310dc1f498fa244ddd8", SixTopicCommit),
         ["swiss.tool_connectors"] = ("94e803acfcf833c9c2cf4e59a6d7a41aee6320ecaa342876d9fa84ab6b584d76", SevenTopicCommit),
-        ["swiss.operation_channel"] = ("c12d82eafab176fb4ca39c1fd84567439bd51d4c0fca01aff894914f077c07f1", Commit),
+        ["swiss.operation_channel"] = ("c12d82eafab176fb4ca39c1fd84567439bd51d4c0fca01aff894914f077c07f1", ChannelCommit),
         ["swiss.tool1_enabled"] = ("6b7186e5d7ca75bafa33effa4c78db074ebe4ac9ea5a73fb849ea7103c886ad3", FirstTenTopicCommit),
         ["swiss.tool_placement"] = ("55e87d5ad7dc3ad872cbb9947201dc4abe4bd9599950604e860491e0d28fc12b", FirstTenTopicCommit),
     };
@@ -74,9 +75,7 @@ public class KnowledgeTests
 
         var list = JsonSerializer.Deserialize<JsonElement>(await Call("mm_knowledge_list"));
         Assert.Equal(Commit, list.GetProperty("sourceCommit").GetString());
-        var overrides = list.GetProperty("sourceOverrides");
-        Assert.Single(overrides.EnumerateObject());
-        Assert.Equal(CardCommit, overrides.GetProperty("machine.card").GetString());
+        Assert.False(list.TryGetProperty("sourceOverrides", out _));
         var summaries = list.GetProperty("topics").EnumerateArray()
             .ToDictionary(t => t.GetProperty("id").GetString()!, StringComparer.Ordinal);
         Assert.Equal(Approved.Keys.Order(), summaries.Keys.Order());
@@ -101,7 +100,7 @@ public class KnowledgeTests
             Assert.Equal(4, summary.EnumerateObject().Count());
             Assert.Equal(Revision(id), summary.GetProperty("revision").GetInt32());
             var full = JsonSerializer.Deserialize<JsonElement>(await Call("mm_knowledge", id));
-            Assert.Equal(id == "machine.card" ? CardCommit : Commit, full.GetProperty("sourceCommit").GetString());
+            Assert.Equal(Commit, full.GetProperty("sourceCommit").GetString());
             var topic = full.GetProperty("topic");
             foreach (var key in new[] { "id", "revision", "title", "codes" })
                 Assert.True(JsonElement.DeepEquals(summary.GetProperty(key), topic.GetProperty(key)));

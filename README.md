@@ -8,7 +8,7 @@
 
 1. Вызовите `mm_knowledge_list()`. В ответе найдите точное совпадение кода в `codes` с учётом регистра. Темы с пустым массивом `codes` можно найти по ID или заголовку.
 2. Передайте ID в `mm_knowledge`, например `{"id":"swiss.manual_b"}`. Ответ содержит полный объект `topic`. При ошибке неизвестного ID можно сразу повторить запрос с ID из списка.
-3. Сравните `revision` темы и её источник. В списке используйте `sourceOverrides[id]`, если он задан, иначе `sourceCommit`. Ответ `mm_knowledge` сразу возвращает подходящий `sourceCommit`. К [десяти исходным темам](https://github.com/anzory/MachineMaker19-Research/tree/6c174cd9fd91705df06ff69043a188e9649b1421/knowledge/topics) добавлена [machine.card](https://github.com/anzory/MachineMaker19-Research/blob/36a19da14bf751ecc0e20c254f1b0378b060ada3/knowledge/topics/machine.card.json). У `swiss.operation_channel` редакция 2, у остальных тем редакция 1.
+3. Сравните `revision` темы и `sourceCommit`. Список и отдельные темы ссылаются на [общий набор из 11 файлов](https://github.com/anzory/MachineMaker19-Research/tree/39ffac2cf7d3aaeae30091e1e4650715fda02461/knowledge/topics). У `swiss.operation_channel` редакция 2, у остальных тем редакция 1. Исходные версии и разрешения автора перечислены в [NOTICE](src/MachineMakerMcp/knowledge/NOTICE.md).
 
 | ID | Содержание | Коды диагностики |
 |---|---|---|

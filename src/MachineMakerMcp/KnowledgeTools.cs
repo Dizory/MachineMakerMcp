@@ -8,11 +8,7 @@ namespace MachineMakerMcp;
 [McpServerToolType]
 public static class KnowledgeTools
 {
-    private const string SourceCommit = "6c174cd9fd91705df06ff69043a188e9649b1421";
-    private static readonly Dictionary<string, string> SourceOverrides = new(StringComparer.Ordinal)
-    {
-        ["machine.card"] = "36a19da14bf751ecc0e20c254f1b0378b060ada3"
-    };
+    private const string SourceCommit = "39ffac2cf7d3aaeae30091e1e4650715fda02461";
     private static readonly Dictionary<string, JsonElement> Topics = LoadTopics();
 
     private static Dictionary<string, JsonElement> LoadTopics()
@@ -44,7 +40,7 @@ public static class KnowledgeTools
             title = topic.GetProperty("title"),
             codes = topic.GetProperty("codes")
         });
-        return JsonSerializer.Serialize(new { sourceCommit = SourceCommit, sourceOverrides = SourceOverrides, topics });
+        return JsonSerializer.Serialize(new { sourceCommit = SourceCommit, topics });
     }
 
     [McpServerTool(Name = "mm_knowledge", ReadOnly = true),
@@ -53,6 +49,6 @@ public static class KnowledgeTools
     {
         if (id is null || !Topics.TryGetValue(id, out var topic))
             throw new McpException($"Неизвестный ID темы {JsonSerializer.Serialize(id)}. Вызовите mm_knowledge_list().");
-        return JsonSerializer.Serialize(new { sourceCommit = SourceOverrides.GetValueOrDefault(id, SourceCommit), topic });
+        return JsonSerializer.Serialize(new { sourceCommit = SourceCommit, topic });
     }
 }
