@@ -479,7 +479,7 @@ public static class AssemblyTools
         return (result.ToJsonString(), preview);
     }
 
-    private static bool IsRigid(double[] m)
+    internal static bool IsRigid(double[] m)
     {
         const double tolerance = 1e-9;
         if (m.Length != 16 || !m.All(double.IsFinite) ||

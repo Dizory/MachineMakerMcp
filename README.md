@@ -71,6 +71,35 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 | 45 / 0 | 10,5 | −23,835786 | 34,921573 |
 | 90 / 0 | 10,5 | −22,25 | 36,75 |
 
+### Положение деталей двух половин блока
+
+`preview_swiss_placements` применяет поворот B к деталям с `branch="rotating"`. Детали с `branch="fixed"` остаются на X1. В `neutralPoses` передайте исходные позы при равных Initial и Design. Каждая матрица переводит точки из системы детали в X1. Для другого угла меняйте только `setup` и повторно передавайте исходные позы. Если подставить результат предыдущего вызова, повороты сложатся.
+
+```json
+{
+  "setup": {"initialDeg":90,"designDeg":0,"centerInX1Mm":[12.5,-25.25,37.75],"thicknessMm":10},
+  "neutralPoses": {
+    "frame": "X1",
+    "units": "mm",
+    "placements": [
+      {"nodeId":"body","branch":"fixed","matrixRowMajor":[0,-1,0,31,0,0,-1,-6,1,0,0,19,0,0,0,1]},
+      {"nodeId":"swing","branch":"rotating","matrixRowMajor":[0,0,1,-7,1,0,0,18,0,1,0,-9,0,0,0,1]}
+    ]
+  }
+}
+```
+
+В ответе `mm.swiss-placements/1` массив `placements` сохраняет порядок, идентификаторы и названия ветвей. В примере при 90° начало `body` остаётся в (31, −6, 19) мм. Начало `swing` переходит из (−7, 18, −9) в (−7, 21,5, 81) мм. Матрицы результата уже учитывают поворот. Инструмент вычисляет позы в памяти, не читает и не перезаписывает OSD.
+
+| Что проверить в `neutralPoses` | Код отказа |
+|---|---|
+| Строгий состав полей и типы, от 1 до 256 поз | `POSE_FORMAT` |
+| Система X1 и миллиметры | `POSE_FRAME`, `POSE_UNITS` |
+| Непустой `nodeId` длиной до 128 единиц UTF-16 без пробелов по краям и управляющих символов | `POSE_SOURCE` |
+| Уникальность `nodeId` с учётом регистра во всём списке | `POSE_DUPLICATE` |
+| Ветвь `fixed` или `rotating` | `SWISS_B_BRANCH` |
+| 16 конечных чисел, жёсткое преобразование без отражения, отсутствие переполнения | `POSE_MATRIX` |
+
 ## Экспериментальный импорт STEP в MM-09
 
 В ветке `integration/mm-tools-v1` инструмент `import_step_assembly(path, sourceSha256)` принимает **только пять синтетических файлов**. [Pair](https://github.com/Dizory/MachineMaker19-Research/blob/8356091490c54f771b95cc64e8c267d55696e4d9/contracts/layout/pair.step) содержит два вхождения и доступен в трёх вариантах единицы длины. [Twin CD и DC](https://github.com/Dizory/MachineMaker19-Research/blob/8356091490c54f771b95cc64e8c267d55696e4d9/contracts/layout/README.md#два-порядка-twin-через-c) содержат по четыре вхождения в разном порядке. Произвольные CAD-файлы пока не поддерживаются. Для пробы нужны Windows x64, запуск сервера через `dotnet` и одна из двух проверенных OSDMaker.dll в штатном каталоге MachineMaker под ProgramData. Проверены установки 19.11.0 и 20.4.1. Версию 20 выбирают до запуска сервера через `MM19_HOME`.

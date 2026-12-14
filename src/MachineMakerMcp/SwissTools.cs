@@ -10,6 +10,10 @@ namespace MachineMakerMcp;
 public static class SwissTools
 {
     private sealed record Setup(double InitialDeg, double DesignDeg, double[] CenterInX1Mm, double ThicknessMm);
+    private sealed record ManualB(double EffectiveDeg, double[] AxisB, double[] Lathe7, double[] Axial11,
+        double[] PredictedCounter11, double[] FixedTransform, double[] RotatingTransform);
+    private sealed record NeutralPoses(string Frame, string Units, Placement[] Placements);
+    private sealed record Placement(string NodeId, string Branch, double[] MatrixRowMajor);
     private static readonly JsonSerializerOptions Input = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -28,6 +32,83 @@ public static class SwissTools
             "центра B в X1, thicknessMm — положительная толщина осевого блока в мм. " +
             "Исходные точки гнёзд №7 и №11 в их блоках фиксированы по примеру MM-05.")]
         JsonElement setup)
+    {
+        var result = CalculateManualB(setup);
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.swiss-manual-b/1", template = "Type A (X2 - Y)", frame = "X1", units = "mm",
+            effectiveDeg = result.EffectiveDeg, axisB = result.AxisB, lathe7 = result.Lathe7,
+            axial11 = result.Axial11, predictedCounter11 = result.PredictedCounter11,
+            fixedTransform = result.FixedTransform, rotatingTransform = result.RotatingTransform,
+            camVerified = false, motionChecked = false, chChecked = false
+        });
+    }
+
+    [McpServerTool(Name = "preview_swiss_placements", ReadOnly = true, Destructive = false, Idempotent = true),
+     Description("Статический расчёт размещений в X1 для Swiss Type A (X2 - Y) с ручной B.")]
+    public static string PreviewSwissPlacements(
+        [Description("Как в preview_swiss_manual_b. Укажите initialDeg и designDeg от 0 до 90°, " +
+            "centerInX1Mm (три координаты) и положительную толщину thicknessMm.")] JsonElement setup,
+        [Description("Объект с frame=X1, units=mm и массивом placements из 1–256 поз при равных углах. " +
+            "Каждая поза содержит уникальный nodeId, branch (fixed или rotating) и жёсткую матрицу " +
+            "matrixRowMajor (16 чисел по строкам). Для каждого угла передавайте исходные позы.")]
+        JsonElement neutralPoses)
+    {
+        var result = CalculateManualB(setup);
+        if (neutralPoses.ValueKind != JsonValueKind.Object) throw new McpException("POSE_FORMAT");
+        NeutralPoses poses;
+        try { poses = neutralPoses.Deserialize<NeutralPoses>(Input) ?? throw new JsonException(); }
+        catch (JsonException) { throw new McpException("POSE_FORMAT"); }
+        if (poses.Placements.Length is < 1 or > 256 || poses.Placements.Any(pose => pose is null))
+            throw new McpException("POSE_FORMAT");
+        if (poses.Frame != "X1") throw new McpException("POSE_FRAME");
+        if (poses.Units != "mm") throw new McpException("POSE_UNITS");
+
+        var nodeIds = new HashSet<string>(StringComparer.Ordinal);
+        var placements = new Placement[poses.Placements.Length];
+        for (int i = 0; i < placements.Length; i++)
+        {
+            var pose = poses.Placements[i];
+            if (string.IsNullOrWhiteSpace(pose.NodeId) || pose.NodeId.Length > 128 ||
+                pose.NodeId.Trim() != pose.NodeId || pose.NodeId.Any(char.IsControl))
+                throw new McpException("POSE_SOURCE");
+            if (!nodeIds.Add(pose.NodeId)) throw new McpException("POSE_DUPLICATE");
+            if (pose.Branch is not ("fixed" or "rotating")) throw new McpException("SWISS_B_BRANCH");
+            if (!AssemblyTools.IsRigid(pose.MatrixRowMajor)) throw new McpException("POSE_MATRIX");
+
+            placements[i] = pose.Branch == "rotating"
+                ? pose with { MatrixRowMajor = ApplyRotation(result.RotatingTransform, pose.MatrixRowMajor) }
+                : pose;
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.swiss-placements/1", template = "Type A (X2 - Y)", frame = "X1", units = "mm",
+            effectiveDeg = result.EffectiveDeg,
+            placements = placements.Select(pose => new
+            {
+                nodeId = pose.NodeId, branch = pose.Branch, matrixRowMajor = pose.MatrixRowMajor
+            }),
+            camVerified = false, motionChecked = false, chChecked = false
+        });
+    }
+
+    private static double[] ApplyRotation(double[] transform, double[] pose)
+    {
+        var matrix = new double[16];
+        for (int row = 0; row < 12; row += 4)
+        {
+            for (int column = 0; column < 4; column++)
+                matrix[row + column] = transform[row] * pose[column] +
+                    transform[row + 1] * pose[4 + column] + transform[row + 2] * pose[8 + column];
+            matrix[row + 3] += transform[row + 3];
+        }
+        matrix[15] = 1;
+        if (!matrix.All(double.IsFinite)) throw new McpException("POSE_MATRIX");
+        return matrix;
+    }
+
+    private static ManualB CalculateManualB(JsonElement setup)
     {
         if (setup.ValueKind != JsonValueKind.Object) throw new McpException("SWISS_B_FORMAT");
         Setup p;
@@ -72,11 +153,6 @@ public static class SwissTools
         if (!rotatingTransform.All(double.IsFinite) || !predictedCounter11.All(double.IsFinite))
             throw new McpException("SWISS_B_RANGE");
 
-        return JsonSerializer.Serialize(new
-        {
-            schema = "mm.swiss-manual-b/1", template = "Type A (X2 - Y)", frame = "X1", units = "mm",
-            effectiveDeg, axisB, lathe7, axial11, predictedCounter11, fixedTransform, rotatingTransform,
-            camVerified = false, motionChecked = false, chChecked = false
-        });
+        return new ManualB(effectiveDeg, axisB, lathe7, axial11, predictedCounter11, fixedTransform, rotatingTransform);
     }
 }
