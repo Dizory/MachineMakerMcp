@@ -28,6 +28,8 @@ internal static class SwissNative
             throw new InvalidDataException(SwissWorker.PrecisionError);
         if (!SwissWorker.SupportedDimensions(centerInX1Mm, thicknessMm))
             throw new InvalidDataException(SwissWorker.DimensionPrecisionError);
+        if (!SwissWorker.SupportedHolders(expected.Holders))
+            throw new InvalidDataException(SwissWorker.HolderPrecisionError);
 
         var host = new MachineCoreHost(CamPath());
         string editorVersion = host.EditorVersion ?? throw new InvalidDataException(EditorBuild.Error);
@@ -83,17 +85,17 @@ internal static class SwissNative
 
         var holderType = host.Core(Model + "MachineNodeType.ToolHolderNode");
         dynamic fixedConnection = Enum.Parse(host.Core(Model + "MachineNode+ConnectionType"), "Fixed");
-        void AddHolder(dynamic block, int number)
+        void AddHolder(dynamic block, int number, double[] position)
         {
             block.Enabled = true;
             dynamic holder = Activator.CreateInstance(holderType, (object)machine)!;
             holder.Name = $"Test{number}";
             holder.N = number;
             holder.ConnectToNode(block, fixedConnection);
-            SetPosition((object)holder.Location, vector, 1, 2, 3);
+            SetPosition((object)holder.Location, vector, position[0], position[1], position[2]);
         }
-        AddHolder(machine.X1TurnBlockNode, 7);
-        AddHolder(machine.BTools1BlockNode, 11);
+        AddHolder(machine.X1TurnBlockNode, 7, expected.Holders.Lathe7);
+        AddHolder(machine.BTools1BlockNode, 11, expected.Holders.Axial11);
 
         var osdReader = host.Core(Model + "OSD.OSDReader");
         void AssignImage(dynamic node, string image)
@@ -154,21 +156,21 @@ internal static class SwissNative
             ((IEnumerable)restored.BTools2BlockNode.GetChilds()).Cast<object>().Any())
             throw new InvalidDataException("SWISS_HOLDER_READBACK_FAILED");
         var blocks = ((IEnumerable)restored.GetToolsBlockNodes()).Cast<object>().ToArray();
-        (object Node, Holder Report) CheckHolder(dynamic block, object parent, string name)
+        (object Node, Holder Report) CheckHolder(dynamic block, object parent, string name, double[] position)
         {
             var holders = ((IEnumerable)block.GetChilds()).Cast<object>().ToArray();
             if (blocks.Count(item => ReferenceEquals(item, (object)block)) != 1 ||
                 !ReferenceEquals((object)block.GetParent(), parent) ||
                 holders.Length != 1 || holders[0].GetType() != holderType ||
                 !ReferenceEquals((object)((dynamic)holders[0]).GetParent(), (object)block) ||
-                !AtPosition(holders[0], 1, 2, 3))
+                !AtPosition(holders[0], position[0], position[1], position[2]))
                 throw new InvalidDataException("SWISS_HOLDER_READBACK_FAILED");
             dynamic child = holders[0];
             return (holders[0], new Holder((int)child.N, (string)((dynamic)parent).AxisParameters.Address,
                 name, holderType.Name, (string)child.GetIncomingConnectionType().ToString(), (bool)child.Enabled));
         }
-        var turn = CheckHolder((object)restored.X1TurnBlockNode, (object)x1, "X1TurnBlockNode");
-        var axial = CheckHolder((object)restored.BTools1BlockNode, (object)b, "BTools1BlockNode");
+        var turn = CheckHolder((object)restored.X1TurnBlockNode, (object)x1, "X1TurnBlockNode", expected.Holders.Lathe7);
+        var axial = CheckHolder((object)restored.BTools1BlockNode, (object)b, "BTools1BlockNode", expected.Holders.Axial11);
         var report = new HolderReadback((int)restored.GetSocketNodes().Count, blocks.Length, turn.Report, axial.Report);
         if (!report.IsValid()) throw new InvalidDataException("SWISS_HOLDER_READBACK_FAILED");
         // Check the restored frames in X1 independently of the visual model matrices.

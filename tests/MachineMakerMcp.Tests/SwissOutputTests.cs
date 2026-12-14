@@ -86,6 +86,48 @@ public sealed class SwissOutputTests : IDisposable
     }
 
     [Theory]
+    [InlineData(".")]
+    [InlineData(",")]
+    public async Task VerifiesFractionalHolderCoordinatesWithEitherDecimalSeparator(string separator)
+    {
+        var holders = new SwissTools.HolderPositions([-0.000125, 2.25, -3.5], [4.75, -5.125, 0]);
+        var images = WriteFiles(Xml("",
+            latheCoordinates: HolderCoordinates($"-3{separator}5", $"1{separator}25E-4", $"-2{separator}25"),
+            axialCoordinates: HolderCoordinates($"5{separator}125", $"-4{separator}75", "0")));
+
+        await Verify(images, holders: holders);
+    }
+
+    [Theory]
+    [InlineData("X", "3", "")]
+    [InlineData("Y", "-1", "<Y DefaultValue=\"-1\"/><Y DefaultValue=\"-1\"/>")]
+    [InlineData("Z", "-2", "<Z DefaultValue=\"2\"/>")]
+    [InlineData("X", "-2", "<X DefaultValue=\"NaN\"/>")]
+    [InlineData("Y", "-1", "<Y DefaultValue=\"-1.000000000000001\"/>")]
+    [InlineData("Z", "-3", "<Z DefaultValue=\"Infinity\"/>")]
+    [InlineData("Z", "-3", "<Z/>")]
+    [InlineData("X", "-2", "<X DefaultValue=\"-2,0.0\"/>")]
+    public async Task RejectsMissingDuplicateOrChangedHolderCoordinates(string axis, string value, string replacement)
+    {
+        string xml = Xml("");
+        string element = DimensionNode(axis, value);
+        Assert.Contains(element, xml);
+        var images = WriteFiles(xml.Replace(element, replacement, StringComparison.Ordinal));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images));
+    }
+
+    [Fact]
+    public async Task RejectsHolderPositionsWithInvalidDimensions()
+    {
+        var images = WriteFiles(Xml(""));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            Verify(images, holders: new SwissTools.HolderPositions([1, 2], [1, 2, 3])));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            Verify(images, holders: new SwissTools.HolderPositions([1, 2, 3], [1, 2, 3, 4])));
+    }
+
+    [Theory]
     [InlineData("CenterX", "-4.5", null)]
     [InlineData("CenterY", "6.25", null)]
     [InlineData("CenterZ", "-8.75", null)]
@@ -260,11 +302,12 @@ public sealed class SwissOutputTests : IDisposable
     }
 
     private Task<MillingInventory> Verify(IReadOnlyDictionary<string, byte[]> images, double design = 0,
-        double initial = 45, (double X, double Y, double Z)? center = null, double thickness = 10)
+        double initial = 45, (double X, double Y, double Z)? center = null, double thickness = 10,
+        SwissTools.HolderPositions? holders = null)
     {
         var (x, y, z) = center ?? (12.5, -25.25, 37.75);
         return SwissOutput.Verify(folder.FullName, Id, Guid, Editor, initial, design, [x, y, z],
-            thickness, images, CancellationToken.None);
+            thickness, images, CancellationToken.None, holders);
     }
 
     private Dictionary<string, byte[]> WriteFiles(string xml)
@@ -294,8 +337,12 @@ public sealed class SwissOutputTests : IDisposable
 
     private static string DimensionNode(string field, string value) => $"""<{field} DefaultValue="{value}"/>""";
 
+    private static string HolderCoordinates(string x, string y, string z) =>
+        DimensionNode("X", x) + DimensionNode("Y", y) + DimensionNode("Z", z);
+
     private static string Xml(string designNode, string initial = "45", string centerX = "12.5",
-        string centerY = "-25.25", string centerZ = "37.75", string thickness = "10") => $$"""
+        string centerY = "-25.25", string centerZ = "37.75", string thickness = "10",
+        string? latheCoordinates = null, string? axialCoordinates = null) => $$"""
         <SCCollection>
           <SCType ID="{{Id}}" Caption="{{Id}}" Type="SwissLathe2ChannelTemplate" Enabled="True">
             <GUID DefaultValue="{{Guid}}"/>
@@ -308,8 +355,8 @@ public sealed class SwissOutputTests : IDisposable
                 <CenterY DefaultValue="{{centerY}}"/>
                 <CenterZ DefaultValue="{{centerZ}}"/>
               </BAxis>
-              <LatheTools><Tool1><N DefaultValue="7"/><Enabled DefaultValue="True"/></Tool1></LatheTools>
-              <AxialTools><Thickness DefaultValue="{{thickness}}"/><Tool1><N DefaultValue="11"/><Enabled DefaultValue="True"/></Tool1></AxialTools>
+              <LatheTools><Tool1><N DefaultValue="7"/><Enabled DefaultValue="True"/>{{latheCoordinates ?? HolderCoordinates("3", "-1", "-2")}}</Tool1></LatheTools>
+              <AxialTools><Thickness DefaultValue="{{thickness}}"/><Tool1><N DefaultValue="11"/><Enabled DefaultValue="True"/>{{axialCoordinates ?? HolderCoordinates("-2", "-1", "-3")}}</Tool1></AxialTools>
             </MachineDimensions>
             <MachineStateParameters>
               <AxisBPos>

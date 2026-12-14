@@ -14,7 +14,7 @@ internal static class SwissWorker
         bool Grouped = false);
     internal sealed record Plan(double Initial, double Design, double[] Center, double Thickness,
         SwissTools.StepLocalPart[] Parts,
-        Dictionary<string, byte[]> Images, SwissFacetImages? Facets = null);
+        Dictionary<string, byte[]> Images, SwissTools.ManualB Setup, SwissFacetImages? Facets = null);
     private sealed record Receipt(string Directory, string Id, string Guid, SwissNative.ReadBack ReadBack,
         MillingInventory Inventory);
     private static readonly JsonSerializerOptions Strict = new()
@@ -25,6 +25,16 @@ internal static class SwissWorker
 
     internal const string PrecisionError = "SWISS_ANGLE_PRECISION";
     internal const string DimensionPrecisionError = "SWISS_DIMENSION_PRECISION";
+    internal const string HolderPrecisionError = "SWISS_HOLDER_PRECISION";
+
+    internal static bool SupportedHolders(SwissTools.HolderPositions positions)
+    {
+        // Tool1 coordinates pass through Single text without the B-center zero threshold.
+        static bool Exact(double value) => float.IsFinite((float)value) &&
+            double.Parse(((float)value).ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture) == value;
+        return positions is { Lathe7.Length: 3, Axial11.Length: 3 } &&
+            positions.Lathe7.All(Exact) && positions.Axial11.All(Exact);
+    }
 
     internal static bool SupportedAngles(double initial, double design) =>
         ExactAngle(initial) && ExactAngle(design);
@@ -72,8 +82,11 @@ internal static class SwissWorker
                 throw new McpException("OSD_DIGEST_MISMATCH");
 
         var input = new StepSession.VerifiedImport(job.SourceSha256, job.Manifest, doc, job.Contents);
-        var parts = SwissTools.BuildStepLocalPlan(job.Setup, job.AssemblyToX1, job.Bindings,
-            StepSession.SwissParts(input, token)).Placements;
+        var local = SwissTools.BuildStepLocalPlan(job.Setup, job.AssemblyToX1, job.Bindings,
+            StepSession.SwissParts(input, token));
+        // Only the pinned facet profile has been tested with custom tool locations.
+        if (job.Setup.TryGetProperty("holderPositionsMm", out _)) throw new McpException("SWISS_DRAFT_PROFILE");
+        var parts = local.Placements;
         double initial = job.Setup.GetProperty("initialDeg").GetDouble();
         double design = job.Setup.GetProperty("designDeg").GetDouble();
         if (!SupportedAngles(initial, design)) throw new McpException(PrecisionError);
@@ -91,7 +104,7 @@ internal static class SwissWorker
             var placed = group.Select(p => StepImage.Place(job.Contents[p.Model], p.LocalMatrixRowMajor)).ToArray();
             images.Add(group.Key, job.Grouped ? SwissGroupedImage.Combine(placed[0], placed[1]) : placed[0]);
         }
-        return new Plan(initial, design, center, thickness, parts, images);
+        return new Plan(initial, design, center, thickness, parts, images, local.Setup);
     }
 
     internal static Task<string> Create(Job job, CancellationToken token) =>
@@ -113,7 +126,7 @@ internal static class SwissWorker
                     StringComparison.OrdinalIgnoreCase) || result.ReadBack.EditorVersion is not ("19.0.0.5" or "20.0.1.7"))
                 throw new McpException("SWISS_READBACK_FAILED");
             var inventory = await SwissOutput.Verify(result.Directory, result.Id, result.Guid, result.ReadBack.EditorVersion,
-                plan.Initial, plan.Design, plan.Center, plan.Thickness, plan.Images, token);
+                plan.Initial, plan.Design, plan.Center, plan.Thickness, plan.Images, token, plan.Setup.Holders);
             if (inventory.Schema != result.Inventory.Schema || !inventory.Files.SequenceEqual(result.Inventory.Files))
                 throw new McpException("SWISS_READBACK_FAILED");
             var response = JsonSerializer.SerializeToNode(new
@@ -167,19 +180,16 @@ internal static class SwissWorker
         int length = await input.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false);
         if (length == buffer.Length) throw new McpException("SWISS_DRAFT_PROFILE");
         Plan plan;
-        JsonElement setup;
         if (facets)
         {
             var job = JsonSerializer.Deserialize<SwissFacetDraft.Job>(buffer.AsSpan(0, length), Strict)
                 ?? throw new JsonException();
             plan = SwissFacetDraft.Prepare(job, CancellationToken.None);
-            setup = job.Setup;
         }
         else
         {
             var job = JsonSerializer.Deserialize<Job>(buffer.AsSpan(0, length), Strict) ?? throw new JsonException();
             plan = Prepare(job, CancellationToken.None);
-            setup = job.Setup;
         }
         string id = "MM_" + Guid.NewGuid().ToString("N");
         string guid = Guid.NewGuid().ToString("B");
@@ -192,9 +202,9 @@ internal static class SwissWorker
             file.Write(data);
         }
         var readBack = await SwissNative.Save(folder, id, guid, plan.Initial, plan.Design,
-            plan.Center, plan.Thickness, SwissTools.CalculateManualB(setup));
+            plan.Center, plan.Thickness, plan.Setup);
         var inventory = await SwissOutput.Verify(folder, id, guid, readBack.EditorVersion, plan.Initial, plan.Design,
-            plan.Center, plan.Thickness, plan.Images, CancellationToken.None);
+            plan.Center, plan.Thickness, plan.Images, CancellationToken.None, plan.Setup.Holders);
         Console.WriteLine(JsonSerializer.Serialize(new Receipt(folder, id, guid, readBack, inventory)));
     }
 }

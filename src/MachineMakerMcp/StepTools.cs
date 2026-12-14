@@ -388,7 +388,8 @@ public static class StepTools
     [McpServerTool(Name = "create_swiss_facet_draft", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Записать временный черновик Swiss Type A (X2 - Y) через MachineCore. Только эталон " +
         "pair-distinct.step. Задайте жёсткую позу сборки в X1 при равных углах и назначьте все три " +
-        "вхождения, хотя бы одно на каждую ветвь. " +
+        "вхождения, хотя бы одно на каждую ветвь. В setup можно добавить holderPositionsMm с тройками " +
+        "lathe7 и axial11 в локальных координатах соответствующих блоков, по умолчанию обе [1,2,3] мм. " +
         "Центр B в X1 и положительная толщина в мм " +
         "должны точно сохраняться в XML, оба угла от 0 до 90° в Single и XML. Без проверки в CAM и редакторе.")]
     public static Task<string> CreateSwissFacetDraft(

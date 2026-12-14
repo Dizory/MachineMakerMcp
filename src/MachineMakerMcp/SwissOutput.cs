@@ -14,15 +14,18 @@ internal static class SwissOutput
 
     internal static async Task<MillingInventory> Verify(string folder, string id, string guid, string editorVersion,
         double initial, double design, double[] centerInX1Mm, double thicknessMm,
-        IReadOnlyDictionary<string, byte[]> images, CancellationToken token)
+        IReadOnlyDictionary<string, byte[]> images, CancellationToken token, SwissTools.HolderPositions? holders = null)
     {
         token.ThrowIfCancellationRequested();
+        holders ??= SwissTools.HolderPositions.Default;
         if (id is null || !Regex.IsMatch(id, @"\AMM_[0-9a-f]{32}\z") ||
             !Guid.TryParseExact(guid, "B", out var value) || value == Guid.Empty ||
             (guid.Length != 38 || guid[0] != '{' || guid[^1] != '}') ||
             string.IsNullOrWhiteSpace(editorVersion) ||
             !InRange(initial) || !InRange(design) || centerInX1Mm is not { Length: 3 } ||
             !centerInX1Mm.All(double.IsFinite) || !double.IsFinite(thicknessMm) || thicknessMm <= 0 ||
+            holders.Lathe7 is not { Length: 3 } || !holders.Lathe7.All(double.IsFinite) ||
+            holders.Axial11 is not { Length: 3 } || !holders.Axial11.All(double.IsFinite) ||
             images is null || images.Count != 2 ||
             !images.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(["AxisB", "AxisX1"]))
             throw new InvalidDataException(Error);
@@ -41,7 +44,7 @@ internal static class SwissOutput
                 string local = LocalSnapshot.LocalPath(Path.Combine(folder, path), Error);
                 byte[] saved = await LocalSnapshot.Read(local, "SWISS_OUTPUT", token,
                     isXml ? MillingInventory.SmallLimit : MillingInventory.ImageLimit);
-                if (isXml) VerifyXml(saved, id, guid, editorVersion, initial, design, centerInX1Mm, thicknessMm);
+                if (isXml) VerifyXml(saved, id, guid, editorVersion, initial, design, centerInX1Mm, thicknessMm, holders);
                 else VerifyImage(images[path[7..^4]], saved, token);
                 entries[i] = new(path, saved.Length, Convert.ToHexStringLower(SHA256.HashData(saved)));
             }
@@ -85,7 +88,7 @@ internal static class SwissOutput
     }
 
     private static void VerifyXml(byte[] bytes, string id, string guid, string editorVersion,
-        double initial, double design, double[] centerInX1Mm, double thicknessMm)
+        double initial, double design, double[] centerInX1Mm, double thicknessMm, SwissTools.HolderPositions holders)
     {
         using var buffer = new MemoryStream(bytes, writable: false);
         using var reader = XmlReader.Create(buffer, new XmlReaderSettings
@@ -127,8 +130,10 @@ internal static class SwissOutput
         Number(center, "CenterX", centerInX1Mm[0]);
         Number(center, "CenterY", centerInX1Mm[1]);
         Number(center, "CenterZ", centerInX1Mm[2]);
-        VerifyTool(dimensions, "LatheTools", 7);
-        VerifyTool(dimensions, "AxialTools", 11);
+        var lathe = holders.Lathe7;
+        var axial = holders.Axial11;
+        VerifyTool(dimensions, "LatheTools", 7, lathe[2], -lathe[0], -lathe[1]);
+        VerifyTool(dimensions, "AxialTools", 11, -axial[1], -axial[0], -axial[2]);
         Number(Single(dimensions, "AxialTools"), "Thickness", thicknessMm);
 
         var joint = Single(Single(machine, "MachineStateParameters"), "AxisBPos");
@@ -159,11 +164,22 @@ internal static class SwissOutput
             throw new InvalidDataException(Error);
     }
 
-    private static void VerifyTool(XmlElement dimensions, string group, int number)
+    private static void VerifyTool(XmlElement dimensions, string group, int number, double x, double y, double z)
     {
         var tool = Single(Single(dimensions, group), "Tool1");
         if (Default(tool, "Enabled") != "True") throw new InvalidDataException(Error);
         Number(tool, "N", number);
+        Coordinate("X", x);
+        Coordinate("Y", y);
+        Coordinate("Z", z);
+
+        void Coordinate(string axis, double expected)
+        {
+            string text = Default(tool, axis).Replace(',', '.');
+            if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ||
+                !double.IsFinite(value) || value != expected)
+                throw new InvalidDataException(Error);
+        }
     }
 
     private static void VerifyImage(byte[] expected, byte[] saved, CancellationToken token)

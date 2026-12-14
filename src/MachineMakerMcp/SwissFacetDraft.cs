@@ -82,9 +82,11 @@ internal static class SwissFacetDraft
         if (!SwissWorker.SupportedAngles(initial, design)) throw new McpException(SwissWorker.PrecisionError);
         if (!SwissWorker.SupportedDimensions(center, thickness))
             throw new McpException(SwissWorker.DimensionPrecisionError);
+        if (!SwissWorker.SupportedHolders(plan.Setup.Holders))
+            throw new McpException(SwissWorker.HolderPrecisionError);
 
         return new(initial, design, center, thickness, plan.Placements,
-            new Dictionary<string, byte[]>(StringComparer.Ordinal) { ["AxisX1"] = x1, ["AxisB"] = b }, facets);
+            new Dictionary<string, byte[]>(StringComparer.Ordinal) { ["AxisX1"] = x1, ["AxisB"] = b }, plan.Setup, facets);
     }
 
     internal static bool MatchesImages(int fixedMask, ReadOnlySpan<byte> x1, ReadOnlySpan<byte> image,

@@ -9,15 +9,24 @@ namespace MachineMakerMcp;
 [McpServerToolType]
 public static class SwissTools
 {
-    private sealed record Setup(double InitialDeg, double DesignDeg, double[] CenterInX1Mm, double ThicknessMm);
+    private sealed record Setup(double InitialDeg, double DesignDeg, double[] CenterInX1Mm, double ThicknessMm,
+        JsonElement HolderPositionsMm = default);
+    internal sealed record HolderPositions(double[] Lathe7, double[] Axial11)
+    {
+        internal static HolderPositions Default => new([1, 2, 3], [1, 2, 3]);
+    }
+
     internal sealed record ManualB(double EffectiveDeg, double[] AxisB, double[] Lathe7, double[] Axial11,
-        double[] PredictedCounter11, double[] FixedTransform, double[] RotatingTransform);
+        double[] PredictedCounter11, double[] FixedTransform, double[] RotatingTransform, HolderPositions Holders);
     private sealed record NeutralPoses(string Frame, string Units, Placement[] Placements);
     private sealed record Placement(string NodeId, string Branch, double[] MatrixRowMajor);
     private sealed record AssemblyPose(string Frame, string Units, double[] MatrixRowMajor);
     private sealed record StepBinding(string NodeId, string Branch);
     internal sealed record StepPart(string NodeId, string Model, string Sha256, double[][] Points);
-    internal sealed record StepLocalPlan(double EffectiveDeg, StepLocalPart[] Placements);
+    internal sealed record StepLocalPlan(ManualB Setup, StepLocalPart[] Placements)
+    {
+        internal double EffectiveDeg => Setup.EffectiveDeg;
+    }
     internal sealed record StepLocalPart(string NodeId, string Model, string Sha256, string Branch,
         string ParentId, double[] ParentToX1RowMajor, double[] LocalMatrixRowMajor);
     private static readonly JsonSerializerOptions Input = new()
@@ -36,7 +45,8 @@ public static class SwissTools
     public static string PreviewSwissManualB(
         [Description("Обязательны initialDeg и designDeg от 0 до 90 градусов, centerInX1Mm — три координаты " +
             "центра B в X1, thicknessMm — положительная толщина осевого блока в мм. " +
-            "Исходные точки гнёзд №7 и №11 в их блоках фиксированы по примеру MM-05.")]
+            "Необязательный объект holderPositionsMm содержит lathe7 и axial11, по три координаты в мм " +
+            "в локальной системе соответствующего блока. Если объект опущен, обе позиции равны [1, 2, 3].")]
         JsonElement setup)
     {
         var result = CalculateManualB(setup);
@@ -206,7 +216,7 @@ public static class SwissTools
                 rotating ? rotatingLocal : matrix);
         }).ToArray();
 
-        return new StepLocalPlan(result.EffectiveDeg, placements);
+        return new StepLocalPlan(result, placements);
     }
 
     private static (double[] Matrix, Dictionary<string, string> Branches) ReadStepPlacements(
@@ -272,11 +282,20 @@ public static class SwissTools
     {
         if (setup.ValueKind != JsonValueKind.Object) throw new McpException("SWISS_B_FORMAT");
         Setup p;
-        try { p = setup.Deserialize<Setup>(Input) ?? throw new JsonException(); }
+        HolderPositions holders;
+        try
+        {
+            p = setup.Deserialize<Setup>(Input) ?? throw new JsonException();
+            holders = p.HolderPositionsMm.ValueKind == JsonValueKind.Undefined
+                ? HolderPositions.Default
+                : p.HolderPositionsMm.Deserialize<HolderPositions>(Input) ?? throw new JsonException();
+        }
         catch (JsonException) { throw new McpException("SWISS_B_FORMAT"); }
-        if (p.CenterInX1Mm.Length != 3) throw new McpException("SWISS_B_FORMAT");
+        if (p.CenterInX1Mm.Length != 3 || holders.Lathe7.Length != 3 || holders.Axial11.Length != 3)
+            throw new McpException("SWISS_B_FORMAT");
         if (!(p.InitialDeg is >= 0 and <= 90 && p.DesignDeg is >= 0 and <= 90)
-            || !p.CenterInX1Mm.All(double.IsFinite) || !double.IsFinite(p.ThicknessMm) || p.ThicknessMm <= 0)
+            || !p.CenterInX1Mm.All(double.IsFinite) || !double.IsFinite(p.ThicknessMm) || p.ThicknessMm <= 0
+            || !holders.Lathe7.All(double.IsFinite) || !holders.Axial11.All(double.IsFinite))
             throw new McpException("SWISS_B_RANGE");
 
         double x = p.CenterInX1Mm[0], y = p.CenterInX1Mm[1], z = p.CenterInX1Mm[2];
@@ -297,8 +316,16 @@ public static class SwissTools
 
         // MM-05 local node frames, not transforms to apply again to already placed geometry.
         double[] axisB = [0,0,1,x, s,c,0,y, -c,s,0,z, 0,0,0,1];
-        double[] lathe7 = [0,0,1,3, -1,0,0,-1, 0,-1,0,-2, 0,0,0,1];
-        double[] axial11 = [0,-1,0,x-2, -c,0,s,y-c+3*s, -s,0,-c,z-s-3*c, 0,0,0,1];
+        var lathe = holders.Lathe7;
+        var axial = holders.Axial11;
+        double[] lathe7 = [0,0,1,lathe[2], -1,0,0,-lathe[0], 0,-1,0,-lathe[1], 0,0,0,1];
+        double[] axial11 =
+        [
+             0,-1, 0, x - axial[1],
+            -c, 0, s, y - axial[0] * c + axial[2] * s,
+            -s, 0,-c, z - axial[0] * s - axial[2] * c,
+             0, 0, 0, 1
+        ];
 
         // MM-08 prediction only. The opposite socket is offset along the main socket's +Z.
         double[] predictedCounter11 = new double[16];
@@ -310,9 +337,11 @@ public static class SwissTools
             predictedCounter11[i + 3] = axial11[i + 3] + p.ThicknessMm * axial11[i + 2];
         }
         predictedCounter11[15] = 1;
-        if (!rotatingTransform.All(double.IsFinite) || !predictedCounter11.All(double.IsFinite))
+        if (!rotatingTransform.All(double.IsFinite) || !axial11.All(double.IsFinite)
+            || !predictedCounter11.All(double.IsFinite))
             throw new McpException("SWISS_B_RANGE");
 
-        return new ManualB(effectiveDeg, axisB, lathe7, axial11, predictedCounter11, fixedTransform, rotatingTransform);
+        return new ManualB(effectiveDeg, axisB, lathe7, axial11, predictedCounter11, fixedTransform, rotatingTransform,
+            holders);
     }
 }
