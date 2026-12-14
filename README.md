@@ -796,7 +796,36 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 В ответе `mm.swiss-osd-images/1` поле `snaps` содержит числа записей точек, отрезков и дуг с повторами и SHA-256 исходных записей. Сохраняются все байты вне Matrix, включая привязки и пустые модели (`METADATA_ONLY`). Если в исходном манифесте есть диагностика, проверьте `diagnostics` перед дальнейшей сборкой. Команда не создаёт XML и не вызывает MachineCore. Существующий черновик остаётся без изменений.
 
-### Черновик Swiss Type A из двух OSD
+### Сборка временного комплекта Swiss Type A
+
+`assemble_swiss_osd_package(path, manifestSha256, setup, assemblyToX1, bindings)` создаёт XML и два файла `Images/AxisX1.osd` и `Images/AxisB.osd` в отдельном каталоге. Укажите `MM19_HOME` и `MM_CAM_EXE` от одной установки. CAM не запускается. Пример аргументов для пакета, в котором первой идёт неподвижная часть
+
+```json
+{
+  "path": "C:\\Models\\Swiss\\assembly.mm.json",
+  "manifestSha256": "<SHA-256 из create_osd_package>",
+  "setup": {
+    "initialDeg": 45.25, "designDeg": 12.5,
+    "centerInX1Mm": [12.5, -25.25, 37.75], "thicknessMm": 10
+  },
+  "assemblyToX1": {
+    "frame": "X1", "units": "mm",
+    "matrixRowMajor": [0,-1,0,8.5, 1,0,0,-17.25, 0,0,1,32.75, 0,0,0,1]
+  },
+  "bindings": [
+    {"nodeId": "/Items/0", "branch": "fixed"},
+    {"nodeId": "/Items/1", "branch": "rotating"}
+  ]
+}
+```
+
+Числа относятся к контрольной сборке. Подставьте измеренные параметры и привязки своего пакета. Для проверки размещения с теми же аргументами есть `preview_swiss_osd_package`. Углы, размеры и позиции гнёзд должны точно сохраняться в XML.
+
+MachineCore получает только параметры `setup` и встроенную контрольную пару. Сервер сверяет результаты повторной загрузки, извлекает исходные байты нового XML и удаляет временный каталог каркаса. В отдельный каталог он записывает этот XML без правок и две ваши модели с локальными матрицами. Для намеренно пустой модели при создании исходного пакета задайте `allowEmptyAxis=true` на соответствующем элементе.
+
+В ответе `mm.swiss-osd-assembly/1` используйте `directory`, `xmlPath` и `inventory`. Поле `skeleton.machineCoreVerified=true` относится только к каркасу с контрольной парой. Для итогового комплекта проверены ссылки XML, состав каталога и хеши всех файлов. У него `machineCoreVerified=false`. Повторная загрузка с вашей геометрией, проверка движений и столкновений остаются отдельными этапами.
+
+### Контрольный черновик Swiss Type A из двух OSD
 
 `create_swiss_osd_draft(path, manifestSha256, setup, assemblyToX1, bindings)` использует те же входы, что и предварительный расчёт. Пока запись доступна только для [контрольного пакета](https://github.com/Dizory/MachineMaker19-Research/blob/35d12cd1db50c8c322072dec99150d962e89406d/tools/verify_swiss_osd_package.py) с SHA-256 манифеста `2307f7ff420a7622164a48dac3d5c30d8f9ff786e06e589b083f01e374c27932`. Назначьте `/Items/0` на `fixed`, `/Items/1` на `rotating`. Применяйте исходную Matrix ровно один раз. Входные файлы остаются на месте.
 

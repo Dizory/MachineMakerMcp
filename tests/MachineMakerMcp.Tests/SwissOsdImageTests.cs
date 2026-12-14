@@ -11,6 +11,23 @@ public sealed class SwissOsdImageTests
     private const string Fixed = "/Items/0/Items/0";
     private const string Extra = "/Items/1";
 
+    [Fact]
+    public void SkeletonUsesOnlyThePinnedPairAndKeepsManualBSettings()
+    {
+        var setup = JsonSerializer.SerializeToElement(new
+        {
+            initialDeg = 45.25, designDeg = 12.5, centerInX1Mm = new[] { 12.5, -25.25, 37.75 }, thicknessMm = 10
+        });
+        var job = SwissControlPair.Create(setup, default);
+        Assert.Equal(SwissOsdDraft.ManifestPin, Digest(job.Manifest));
+        var plan = SwissOsdDraft.Prepare(job, default);
+        Assert.Equal(32.75, plan.Setup.EffectiveDeg);
+        Assert.Equal(["AxisX1", "AxisB"], plan.Parts.Select(p => p.ParentId));
+        job.Images[1][^1] ^= 1;
+        var error = Assert.Throws<McpException>(() => SwissOsdDraft.Prepare(job, default));
+        Assert.Equal("SWISS_DRAFT_PROFILE", error.Message);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -9,8 +9,9 @@ namespace MachineMakerMcp;
 // MachineCore uses process-wide services. Keep only a validated result in the private workspace.
 internal static class DraftProcess
 {
-    internal static async Task<string> Run<T>(bool swiss, T request, TimeSpan timeout,
-        CancellationToken cancellationToken, Func<string, string, CancellationToken, Task<string>> validate)
+    internal static async Task<TResult> Run<T, TResult>(bool swiss, T request, TimeSpan timeout,
+        CancellationToken cancellationToken, Func<string, string, CancellationToken, Task<TResult>> validate,
+        bool keepWorkspace = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         string prefix = swiss ? "SWISS" : "MILLING";
@@ -68,8 +69,8 @@ internal static class DraftProcess
                         or "LAYOUT_FORMAT" or "LAYOUT_MANIFEST_MISMATCH"
                         or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH" or "OSD_CONTENT_MISMATCH"
                         ? error : "MILLING_WORKER_FAILED");
-                string result = await validate(text, workspace.FullName, token);
-                complete = true;
+                TResult result = await validate(text, workspace.FullName, token);
+                complete = keepWorkspace;
                 return result;
             }
             finally

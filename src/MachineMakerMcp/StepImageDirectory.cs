@@ -22,6 +22,18 @@ internal sealed class StepImageDirectory
         return new(path, Identify(handle, folder: true));
     }
 
+    internal StepImageDirectory CreateImagesFolder()
+    {
+        using var parent = Open(Path, folder: true);
+        if (Identify(parent, folder: true) != directory) throw new InvalidDataException();
+        string path = System.IO.Path.Combine(Path, "Images");
+        var folder = new DirectoryInfo(path);
+        if (folder.Exists) throw new InvalidDataException();
+        folder.Create();
+        using var handle = Open(path, folder: true);
+        return new(path, Identify(handle, folder: true));
+    }
+
     internal void Write(string name, byte[] bytes, string hash)
     {
         if (System.IO.Path.GetFileName(name) != name) throw new InvalidDataException();

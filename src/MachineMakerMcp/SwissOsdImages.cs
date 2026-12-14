@@ -17,7 +17,24 @@ public static partial class OsdTools
         [Description("Углы и размеры как в preview_swiss_manual_b.")] JsonElement setup,
         [Description("Поза сборки при равных углах, frame=X1, units=mm, matrixRowMajor.")] JsonElement assemblyToX1,
         [Description("Две привязки {nodeId,branch}, одна fixed и одна rotating.")] JsonElement bindings,
-        CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
+        CancellationToken cancellationToken = default) => Run(cancellationToken, () =>
+            PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, false, cancellationToken));
+
+    [McpServerTool(Name = "assemble_swiss_osd_package", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("Собрать новый временный Swiss Type A (X2 - Y) из двух вхождений OSD в мм. " +
+        "MachineCore создаёт и читает каркас с контрольной парой. Ваши модели размещаются отдельно в C#. " +
+        "Финальный комплект XML и OSD не проверен в MachineCore, редакторе и CAM.")]
+    public static Task<string> AssembleSwissOsdPackage(
+        [Description("Локальный путь к *.mm.json из create_osd_package.")] string path,
+        [Description("SHA-256 исходных байтов манифеста.")] string manifestSha256,
+        [Description("Углы и размеры как в create_swiss_osd_draft.")] JsonElement setup,
+        [Description("Поза сборки при равных углах, frame=X1, units=mm, matrixRowMajor.")] JsonElement assemblyToX1,
+        [Description("Две привязки {nodeId,branch}, одна fixed и одна rotating.")] JsonElement bindings,
+        CancellationToken cancellationToken = default) => Run(cancellationToken, () =>
+            PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, true, cancellationToken));
+
+    private static async Task<object> PublishSwissPair(string path, string manifestSha256, JsonElement setup,
+        JsonElement assemblyToX1, JsonElement bindings, bool assemble, CancellationToken cancellationToken)
     {
         const string pairError = "SWISS_OSD_PAIR_REQUIRED";
         var (_, document, models) = await ReadPackage(path, manifestSha256, "assembly-zero",
@@ -37,7 +54,8 @@ public static partial class OsdTools
             var source = models[p.Model];
             return new
             {
-                p.NodeId, p.Branch, p.ParentId, model = p.ParentId + ".osd", sourceModel = p.Model,
+                p.NodeId, p.Branch, p.ParentId, model = (assemble ? "Images/" : "") + p.ParentId + ".osd",
+                sourceModel = p.Model,
                 sourceOsdSha256 = p.Sha256, sha256 = Hash(copies[index]), p.LocalMatrixRowMajor,
                 source.Info.snapCount, source.Status,
                 snaps = new { source.Snaps.Points, source.Snaps.Lines, source.Snaps.Arcs, source.Snaps.RawSha256 }
@@ -45,15 +63,49 @@ public static partial class OsdTools
         }).ToArray();
 
         cancellationToken.ThrowIfCancellationRequested();
+        var frame = assemble ? await SwissWorker.CreateSkeleton(setup, cancellationToken) : null;
+        cancellationToken.ThrowIfCancellationRequested();
         var output = StepImageDirectory.Create();
+        StepImageDirectory? subfolder = null;
         try
         {
+            if (frame != null) subfolder = output.CreateImagesFolder();
             for (int i = 0; i < images.Length; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                output.Write(images[i].model, copies[i], images[i].sha256);
+                (subfolder ?? output).Write(images[i].ParentId + ".osd", copies[i], images[i].sha256);
             }
             cancellationToken.ThrowIfCancellationRequested();
+            if (frame != null)
+            {
+                string xml = frame.Id + ".xml";
+                output.Write(xml, frame.Xml, frame.XmlSha256);
+                var placed = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+                {
+                    [images[0].ParentId] = copies[0], [images[1].ParentId] = copies[1]
+                };
+                var inventory = await SwissOutput.Verify(output.Path, frame.Id, frame.Guid, frame.ReadBack.EditorVersion,
+                    frame.Initial, frame.Design, frame.Center, frame.Thickness, placed, cancellationToken, frame.Holders);
+                // Unlike the native writer, this path must not round even the last bit of Matrix.
+                if (inventory.Files.Single(f => f.Path == xml).Sha256 != frame.XmlSha256 ||
+                    images.Any(image => inventory.Files.Single(f => f.Path == image.model).Sha256 != image.sha256))
+                    throw new McpException("SWISS_ASSEMBLY_MISMATCH");
+                cancellationToken.ThrowIfCancellationRequested();
+                return new
+                {
+                    schema = "mm.swiss-osd-assembly/1", template = "Type A (X2 - Y)", units = "mm",
+                    manifestSha256, directory = output.Path, temporary = true, frame.Id, frame.Guid,
+                    xmlPath = Path.Combine(output.Path, xml), frame.ReadBack.EditorVersion,
+                    images, inventory, document.Diagnostics,
+                    skeleton = new
+                    {
+                        manifestSha256 = SwissOsdDraft.ManifestPin, frame.XmlSha256,
+                        machineCoreVerified = true, frame.ReadBack.KinematicChains, frame.ReadBack.HolderReadback
+                    },
+                    machineCoreVerified = false, editorVerified = false, camVerified = false,
+                    motionChecked = false, chChecked = false
+                };
+            }
             return new
             {
                 schema = "mm.swiss-osd-images/1", template = "Type A (X2 - Y)", units = "mm",
@@ -63,8 +115,9 @@ public static partial class OsdTools
         }
         catch
         {
+            subfolder?.Cleanup();
             output.Cleanup();
             throw;
         }
-    });
+    }
 }

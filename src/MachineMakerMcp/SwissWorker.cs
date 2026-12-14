@@ -122,20 +122,47 @@ internal static class SwissWorker
         Write(job, SwissOsdDraft.Prepare(job, token), SwissOsdDraft.ManifestPin, SwissOsdDraft.ManifestPin,
             "mm.swiss-osd-draft/1", token);
 
+    private static async Task<Receipt> VerifyReceipt(string text, string workspace, Plan plan, CancellationToken token)
+    {
+        var result = JsonSerializer.Deserialize<Receipt>(text, Strict);
+        if (result?.ReadBack?.HolderReadback?.IsValid() != true || !Path.IsPathFullyQualified(result.Directory) ||
+            !string.Equals(Path.GetDirectoryName(Path.GetFullPath(result.Directory)), workspace,
+                StringComparison.OrdinalIgnoreCase) || result.ReadBack.EditorVersion is not ("19.0.0.5" or "20.0.1.7"))
+            throw new McpException("SWISS_READBACK_FAILED");
+        var inventory = await SwissOutput.Verify(result.Directory, result.Id, result.Guid, result.ReadBack.EditorVersion,
+            plan.Initial, plan.Design, plan.Center, plan.Thickness, plan.Images, token, plan.Setup.Holders);
+        if (inventory.Schema != result.Inventory.Schema || !inventory.Files.SequenceEqual(result.Inventory.Files))
+            throw new McpException("SWISS_READBACK_FAILED");
+        return result;
+    }
+
+    internal sealed record Skeleton(string Id, string Guid, byte[] Xml, string XmlSha256, SwissNative.ReadBack ReadBack,
+        double Initial, double Design, double[] Center, double Thickness, SwissTools.HolderPositions Holders);
+
+    // The managed assembly path can supply setup parameters only. No package paths or geometry cross this boundary.
+    internal static Task<Skeleton> CreateSkeleton(JsonElement setup, CancellationToken cancellationToken)
+    {
+        var job = SwissControlPair.Create(setup, cancellationToken);
+        var plan = SwissOsdDraft.Prepare(job, cancellationToken);
+        return DraftProcess.Run(true, job, TimeSpan.FromSeconds(60), cancellationToken, async (text, workspace, token) =>
+        {
+            var result = await VerifyReceipt(text, workspace, plan, token);
+            var entry = result.Inventory.Files.Single(f => f.Path == result.Id + ".xml");
+            var xml = await LocalSnapshot.Read(Path.Combine(result.Directory, entry.Path), "SWISS_OUTPUT", token);
+            if (result.ReadBack.KinematicChains == null || xml.Length != entry.Size || Digest(xml) != entry.Sha256)
+                throw new McpException("SWISS_READBACK_FAILED");
+            return new Skeleton(result.Id, result.Guid, xml, entry.Sha256, result.ReadBack,
+                plan.Initial, plan.Design, plan.Center, plan.Thickness, plan.Setup.Holders);
+        }, keepWorkspace: false);
+    }
+
     private static async Task<string> Write<T>(T job, Plan plan, string sourceSha256, string manifestSha256,
         string schema, CancellationToken cancellationToken)
     {
         return await DraftProcess.Run(true, job, TimeSpan.FromSeconds(60), cancellationToken, async (text, workspace, token) =>
         {
-            var result = JsonSerializer.Deserialize<Receipt>(text, Strict);
-            if (result?.ReadBack?.HolderReadback?.IsValid() != true || !Path.IsPathFullyQualified(result.Directory) ||
-                !string.Equals(Path.GetDirectoryName(Path.GetFullPath(result.Directory)), workspace,
-                    StringComparison.OrdinalIgnoreCase) || result.ReadBack.EditorVersion is not ("19.0.0.5" or "20.0.1.7"))
-                throw new McpException("SWISS_READBACK_FAILED");
-            var inventory = await SwissOutput.Verify(result.Directory, result.Id, result.Guid, result.ReadBack.EditorVersion,
-                plan.Initial, plan.Design, plan.Center, plan.Thickness, plan.Images, token, plan.Setup.Holders);
-            if (inventory.Schema != result.Inventory.Schema || !inventory.Files.SequenceEqual(result.Inventory.Files))
-                throw new McpException("SWISS_READBACK_FAILED");
+            var result = await VerifyReceipt(text, workspace, plan, token);
+            var inventory = result.Inventory;
             var response = JsonSerializer.SerializeToNode(new
             {
                 schema,
