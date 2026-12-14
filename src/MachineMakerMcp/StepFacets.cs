@@ -40,21 +40,21 @@ internal sealed class StepFacets
     private static T Link<T>(Dictionary<int, T> records, int id) =>
         records.TryGetValue(id, out var item) ? item : throw new McpException("STEP_FACET_LINK");
 
-    internal string Serialize(string sourceSha256, StepPlacements model, int rootId,
-        StepPlacements.Result resolved, CancellationToken token)
+    internal sealed record Result(int SourceToMm, IReadOnlyList<Part> Parts)
     {
-        var parts = Resolve(model, rootId, resolved, token);
-        return JsonSerializer.Serialize(new
+        internal int TriangleCount => Parts.Sum(p => p.Triangles.Length);
+
+        internal string Serialize(string sourceSha256) => JsonSerializer.Serialize(new
         {
             schema = "mm.step-facets/1",
             sourceSha256,
             units = "mm",
-            resolved.SourceToMm,
+            SourceToMm,
             frame = "assembly-root",
             converterRun = false,
             topologyChecked = false,
-            triangleCount = parts.Sum(p => p.Triangles.Length),
-            parts
+            TriangleCount,
+            Parts
         }, JsonSerializerOptions.Web);
     }
 

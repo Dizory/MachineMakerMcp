@@ -14,9 +14,10 @@ internal sealed class StepImageDirectory
 
     private StepImageDirectory(string path, Identity identity) => (Path, directory) = (path, identity);
 
-    internal static StepImageDirectory Create()
+    internal static StepImageDirectory Create(bool facets = false)
     {
-        string path = Directory.CreateTempSubdirectory("MachineMakerSwissImages-").FullName;
+        string prefix = facets ? "MachineMakerFacetImages-" : "MachineMakerSwissImages-";
+        string path = Directory.CreateTempSubdirectory(prefix).FullName;
         using var handle = Open(path, folder: true);
         return new(path, Identify(handle, folder: true));
     }

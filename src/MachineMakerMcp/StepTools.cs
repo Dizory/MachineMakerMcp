@@ -68,7 +68,7 @@ public static class StepTools
         [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
         [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
         CancellationToken cancellationToken = default) =>
-        InspectAssembly(path, sourceSha256, StepPart21.Detail.Structure, cancellationToken);
+        ProcessAssembly(path, sourceSha256, Operation.Structure, cancellationToken);
 
     [McpServerTool(Name = "inspect_step_placements", ReadOnly = true, Destructive = false),
      Description("Прочитать размещения STEP без конвертера. Для поддерживаемых связей и единиц СИ выдаёт " +
@@ -78,7 +78,7 @@ public static class StepTools
         [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
         [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
         CancellationToken cancellationToken = default) =>
-        InspectAssembly(path, sourceSha256, StepPart21.Detail.Placements, cancellationToken);
+        ProcessAssembly(path, sourceSha256, Operation.Placements, cancellationToken);
 
     [McpServerTool(Name = "inspect_step_facets", ReadOnly = true, Destructive = false),
      Description("Прочитать треугольники FACETED_BREP в конечных вхождениях поддерживаемой STEP-сборки " +
@@ -88,9 +88,22 @@ public static class StepTools
         [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
         [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
         CancellationToken cancellationToken = default) =>
-        InspectAssembly(path, sourceSha256, StepPart21.Detail.Facets, cancellationToken);
+        ProcessAssembly(path, sourceSha256, Operation.Facets, cancellationToken);
 
-    private static async Task<string> InspectAssembly(string path, string sourceSha256, StepPart21.Detail detail,
+    [McpServerTool(Name = "create_step_facet_images", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("Записать временные OSD из треугольных граней STEP без нативного конвертера. " +
+        "Передайте SHA-256 из inspect_step_source. Один файл на конечное вхождение, до 256 файлов. " +
+        "Вершины уже в мм в системе корня, Matrix единичная. Скопируйте нужные файлы до конца сеанса. " +
+        "Топология и пригодность для симуляции не проверены.")]
+    public static Task<string> CreateStepFacetImages(
+        [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
+        [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
+        CancellationToken cancellationToken = default) =>
+        ProcessAssembly(path, sourceSha256, Operation.FacetImages, cancellationToken);
+
+    private enum Operation { Structure, Placements, Facets, FacetImages }
+
+    private static async Task<string> ProcessAssembly(string path, string sourceSha256, Operation operation,
         CancellationToken cancellationToken)
     {
         ValidateDigest(sourceSha256, cancellationToken);
@@ -99,7 +112,17 @@ public static class StepTools
         {
             var input = await ReadSource(path, InspectionLimit, cancellationToken);
             if (Digest(input) != sourceSha256) throw new McpException("STEP_DIGEST_MISMATCH");
-            return StepPart21.Structure(input, sourceSha256, cancellationToken, detail);
+            if (operation == Operation.Structure)
+                return StepPart21.Parse(input, cancellationToken).Serialize(sourceSha256, cancellationToken);
+            if (operation == Operation.Placements)
+            {
+                var model = new StepPlacements();
+                var tree = StepPart21.Parse(input, cancellationToken, model).Expand(cancellationToken);
+                return model.Resolve(tree, cancellationToken).Serialize(sourceSha256);
+            }
+            var geometry = StepPart21.ReadFacets(input, cancellationToken);
+            return operation == Operation.Facets ? geometry.Serialize(sourceSha256)
+                : await Session.CreateFacetImages(geometry, sourceSha256, cancellationToken);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException)
         { throw new McpException("STEP_READ_FAILED"); }

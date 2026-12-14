@@ -14,6 +14,7 @@ internal sealed class StepSession
     private readonly Dictionary<string, Package> packages = new(StringComparer.Ordinal);
     // Output images have no manifest and can never be used as registered STEP inputs.
     private readonly List<StepImageDirectory> imageDirectories = [];
+    private int facetBatches;
 
     // Registration happens only after a successful import. The caller cannot supply a new source hash.
     internal void Register(string directory, Dictionary<string, string> files, string sourceSha256)
@@ -149,6 +150,61 @@ internal sealed class StepSession
         return await SwissWorker.Create(job, token);
     }
 
+    private sealed record FacetFile(int[] Path, int DefinitionId, int SolidId, string File, string Sha256,
+        int Size, int TriangleCount);
+
+    internal async Task<string> CreateFacetImages(StepFacets.Result geometry, string sourceSha256,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (facetBatches >= 64 || geometry.Parts.Count is < 1 or > 256)
+            throw new McpException("STEP_FACET_LIMIT");
+
+        // Encode the whole batch before writing anything. A late precision error must
+        // not leave a partial directory or register a native import.
+        var files = new List<FacetFile>(geometry.Parts.Count);
+        var contents = new List<byte[]>(geometry.Parts.Count);
+        foreach (var part in geometry.Parts)
+        {
+            var bytes = StepFacetImage.Encode(part, token);
+            string name = FormattableString.Invariant($"part-{files.Count + 1:D4}.osd");
+            files.Add(new(part.Path, part.DefinitionId, part.SolidId, name, Digest(bytes),
+                bytes.Length, part.Triangles.Length));
+            contents.Add(bytes);
+        }
+
+        StepImageDirectory? output = null;
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            output = StepImageDirectory.Create(facets: true);
+            for (int i = 0; i < files.Count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var file = files[i];
+                output.Write(file.File, contents[i], file.Sha256);
+                var saved = await Snapshot(Path.Combine(output.Path, file.File), token);
+                if (!saved.AsSpan().SequenceEqual(contents[i])) throw new McpException(Invalid);
+            }
+            CheckEntries(output.Path, files.ToDictionary(f => f.File, f => f.Sha256, StringComparer.Ordinal));
+            var response = JsonSerializer.Serialize(new
+            {
+                schema = "mm.step-facet-images/1", sourceSha256, units = "mm", geometry.SourceToMm,
+                frame = "assembly-root", converterRun = false, topologyChecked = false,
+                temporary = true, directory = output.Path, geometry.TriangleCount, images = files
+            }, JsonSerializerOptions.Web);
+            if (Encoding.UTF8.GetByteCount(response) > 160 * 1024) throw new McpException("STEP_RESULT_SIZE");
+            token.ThrowIfCancellationRequested();
+            imageDirectories.Add(output);
+            facetBatches++;
+            output = null;
+            return response;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        { throw new McpException(Invalid); }
+        finally { output?.Cleanup(); }
+    }
+
     internal async Task<string> CreateSwissImages(string path, string manifestSha256, JsonElement setup,
         JsonElement assemblyToX1, JsonElement bindings, CancellationToken token)
     {
@@ -242,6 +298,7 @@ internal sealed class StepSession
     {
         foreach (var output in imageDirectories) output.Cleanup();
         imageDirectories.Clear();
+        facetBatches = 0;
         foreach (var (directory, files, _, _) in packages.Values)
         {
             try
