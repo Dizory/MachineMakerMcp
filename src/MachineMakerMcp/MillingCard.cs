@@ -5,8 +5,6 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
 using ModelContextProtocol;
-using ModelContextProtocol.Protocol;
-using ModelContextProtocol.Server;
 
 namespace MachineMakerMcp;
 
@@ -22,10 +20,6 @@ internal sealed record MillingCard(byte[] Bytes, string Sha256, int Width, int H
         or "CARD_READBACK_FAILED";
 
     private const int Limit = 4 * 1024 * 1024;
-
-    // Nullable binding alone loses the distinction between an omitted argument and JSON null.
-    internal static JsonElement Argument(JsonElement? card, RequestContext<CallToolRequestParams>? context) =>
-        context?.Params?.Arguments?.TryGetValue("card", out var raw) == true ? raw : card.GetValueOrDefault();
 
     [StructLayout(LayoutKind.Sequential)]
     private struct FileStandardInfo

@@ -30,11 +30,15 @@ public static class MillingTools
         [Description(MillingCard.Description)] JsonElement? card = null,
         RequestContext<ModelContextProtocol.Protocol.CallToolRequestParams>? context = null)
     {
+        // Never silently write the legacy Z+400 template for a reference-based plan.
+        if (context?.Params?.Arguments is { } args &&
+            (args.ContainsKey("referencePoints") || args.ContainsKey("assemblyPoses")))
+            throw new McpException("REFERENCE_DRAFT_UNSUPPORTED");
         await Gate.WaitAsync(cancellationToken);
         try
         {
             return await Run(path, layout, poses, TimeSpan.FromSeconds(60), cancellationToken, allowEmptyAxes, fixedNodeIds,
-                MillingCard.Argument(card, context));
+                AssemblyTools.Argument(nameof(card), card, context));
         }
         finally { Gate.Release(); }
     }

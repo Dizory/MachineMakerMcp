@@ -110,6 +110,44 @@ public sealed class MillingReferenceTests
     }
 
     [Fact]
+    public async Task PublicToolsAgreeBeforeGeometryInspection()
+    {
+        var folder = Directory.CreateTempSubdirectory("mm-reference-");
+        try
+        {
+            string path = Path.Combine(folder.FullName, "test.mm.json");
+            await File.WriteAllTextAsync(path, """
+                {"schema":"mm.assembly/1","units":"mm","nodes":[
+                 {"id":"","parent":null,"name":"part","model":"part.osd"}],
+                 "models":[{"path":"part.osd","sha256":null,"ch":"not_requested"}],"diagnostics":[]}
+                """);
+            var layout = Json("""
+                {"nodes":[{"id":"Base","parent":null},{"id":"Z","parent":"Base"},
+                          {"id":"Y","parent":"Base"},{"id":"X","parent":"Y"}],
+                 "bindings":[{"nodeId":"","target":"Z"}]}
+                """);
+            var assembly = Poses([new("", [0,-1,0,140, 1,0,0,-49, 0,0,1,545, 0,0,0,1])]);
+            var points = Json(Points[0]);
+            var result = Json(await LocalizeAssemblyPoses(path, layout, points, assembly, default));
+            var poses = result.GetProperty("poses");
+            var matrix = poses.GetProperty("placements")[0].GetProperty("matrixRowMajor").Deserialize<double[]>();
+            Assert.Equal(new double[] { 0,-1,0,15, 1,0,0,-9, 0,0,1,20, 0,0,0,1 }, matrix);
+            var report = Json(await CheckMillingExport(path, layout, poses, default,
+                referencePoints: points, assemblyPoses: assembly));
+            Assert.True(JsonElement.DeepEquals(result.GetProperty("reference"), report.GetProperty("reference")));
+            Assert.False(report.GetProperty("inputsAccepted").GetBoolean());
+            Assert.Equal("MODEL_UNAVAILABLE", Assert.Single(report.GetProperty("blockers").EnumerateArray()).GetString());
+            var other = Json(Points[1]);
+            Assert.Equal("REFERENCE_CONFLICT", (await Assert.ThrowsAsync<McpException>(() =>
+                CheckMillingExport(path, layout, poses, default, referencePoints: other, assemblyPoses: assembly))).Message);
+            Assert.Equal("REFERENCE_PAIR_REQUIRED", (await Assert.ThrowsAsync<McpException>(() =>
+                CheckMillingExport(path, layout, poses, default, referencePoints: points))).Message);
+            Assert.Single(folder.GetFiles());
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [Fact]
     public void RetainsDoublePrecisionAndAllowsCoincidentReferencePoints()
     {
         var points = Json("""

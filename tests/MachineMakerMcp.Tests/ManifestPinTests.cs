@@ -89,6 +89,8 @@ public class ManifestPinTests
                 () => AssemblyTools.InspectMachineLayout(path, layout, default),
                 () => AssemblyTools.PreviewMachinePlacements(path, layout, invalid, default),
                 () => AssemblyTools.LocalizeMillingPoses(path, layout, invalid, default),
+                () => AssemblyTools.LocalizeAssemblyPoses(path, layout, invalid, invalid, default),
+                () => AssemblyTools.CheckMillingExport(path, layout, invalid, default, referencePoints: invalid),
                 () => AssemblyTools.CheckMillingExport(path, layout, invalid, default)
             })
             {

@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 namespace MachineMakerMcp;
@@ -270,6 +271,59 @@ public static class AssemblyTools
         assignments.Where(a => !children.ContainsKey(a.NodeId)).DistinctBy(a => a.Target).Count()
             != assignments.Length - children.Count;
 
+    private static Dictionary<string, string> RequireMillingLayout(LayoutNode[] nodes, Assignment[] assignments,
+        string[]? fixedNodeIds)
+    {
+        if (!IsMillingTree(nodes)) throw new McpException("TEMPLATE_TREE");
+        var children = FixedImages(assignments, fixedNodeIds);
+        if (HasRepeatedTarget(assignments, children)) throw new McpException("TARGET_REUSED");
+        return children;
+    }
+
+    // A nullable tool parameter alone cannot distinguish an omitted field from explicit JSON null.
+    internal static JsonElement Argument(string key, JsonElement? value, RequestContext<CallToolRequestParams>? context) =>
+        context?.Params?.Arguments?.TryGetValue(key, out var raw) == true ? raw : value.GetValueOrDefault();
+
+    internal const string PointsDescription =
+        "Объект {frame: assembly-zero, units: mm, spindleFace: [x,y,z], tableCenter: [x,y,z]}. " +
+        "Торец главного шпинделя на оси и центр рабочей поверхности стола при нулевых осях в общей СК сборки.";
+    internal const string AssemblyDescription =
+        "Объект с frame=assembly-zero, units=mm и placements [{nodeId,matrixRowMajor}]. " +
+        "Из сетки в исходную сборку, 16 чисел по строкам. Направления осей сборки и Base должны совпадать.";
+
+    private static object ReferenceFrames(ReferencePlan plan) => new
+    {
+        units = "mm", axisY = plan.AxisY, toolBase = new double[3], workpieceBase = plan.AxisY
+    };
+
+    [McpServerTool(Name = "localize_assembly_poses", ReadOnly = true),
+     Description("Рассчитать локальные позы для фрезерной схемы Z/YX с началом Base на торце шпинделя. " +
+        "Читает только манифест. Для проверки передайте poses вместе с referencePoints и assemblyPoses в check_milling_export. " +
+        "Эти позы несовместимы со стандартной схемой со сдвигом Z на 400 мм.")]
+    public static async Task<string> LocalizeAssemblyPoses(
+        [Description("Полный локальный путь к *.mm.json с units=mm")] string path,
+        [Description("Дерево Base → Y → X и Base → Z с bindings." + PinDescription)] JsonElement layout,
+        [Description(PointsDescription)] JsonElement referencePoints,
+        [Description(AssemblyDescription)] JsonElement assemblyPoses,
+        CancellationToken cancellationToken,
+        [Description(FixedDescription)] string[]? fixedNodeIds = null,
+        [Description("Необязательные локальные poses для точной сверки по nodeId без повторного сдвига.")] JsonElement? poses = null,
+        RequestContext<CallToolRequestParams>? context = null)
+    {
+        var document = await ReadManifest(path, cancellationToken, layout);
+        var (nodes, assignments) = BindLayout(document, layout);
+        RequireMillingLayout(nodes, assignments, fixedNodeIds);
+        var local = Argument(nameof(poses), poses, context);
+        var given = local.ValueKind == JsonValueKind.Undefined ? null : BindPoses(document, assignments, local);
+        var plan = LocalizeAssembly(document.Units, assignments, referencePoints, assemblyPoses, given);
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.assembly-local-poses/1", template = MillingResources.Template,
+            reference = ReferenceFrames(plan), poses = new PosePlan(document.Units, plan.Placements),
+            document.Diagnostics, geometryChecked = false, kinematicsChecked = false
+        }, Json);
+    }
+
     [McpServerTool(Name = "localize_milling_poses", ReadOnly = true),
      Description("Пересчитать заданные в Base статические позы сеток в локальные poses для MillMachine_3d_Z_Tool_YX_Workpiece. Читает только манифест. Не определяет позы CAD, положение движущихся осей или систему координат детали.")]
     public static async Task<string> LocalizeMillingPoses(
@@ -281,8 +335,7 @@ public static class AssemblyTools
     {
         var document = await ReadManifest(path, cancellationToken, layout);
         var (nodes, assignments) = BindLayout(document, layout);
-        if (!IsMillingTree(nodes)) throw new McpException("TEMPLATE_TREE");
-        if (HasRepeatedTarget(assignments, FixedImages(assignments, fixedNodeIds))) throw new McpException("TARGET_REUSED");
+        RequireMillingLayout(nodes, assignments, fixedNodeIds);
         var matrices = BindFramedPoses(document.Units, assignments, basePoses, "Base");
         var placements = assignments.Select(a =>
         {
@@ -309,27 +362,33 @@ public static class AssemblyTools
         [Description("Оси X, Y, Z, для которых допустим исправный OSD без сетки только в прямом назначении.")] string[]? allowEmptyAxes = null,
         [Description(FixedDescription)] string[]? fixedNodeIds = null,
         [Description(MillingCard.Description)] JsonElement? card = null,
-        RequestContext<ModelContextProtocol.Protocol.CallToolRequestParams>? context = null)
+        RequestContext<CallToolRequestParams>? context = null,
+        [Description("Только вместе с assemblyPoses. " + PointsDescription)] JsonElement? referencePoints = null,
+        [Description("Только вместе с referencePoints. " + AssemblyDescription)] JsonElement? assemblyPoses = null)
     {
-        var (plan, preview) = await PrepareExport(path, layout, poses, cancellationToken, allowEmptyAxes, fixedNodeIds,
-            MillingCard.Argument(card, context));
-        if (preview is null) return plan;
-        var report = System.Text.Json.Nodes.JsonNode.Parse(plan)!.AsObject();
-        report["card"] = JsonSerializer.SerializeToNode(new
-        {
-            image = MillingCard.Output, group = "Milling", preview.Sha256, preview.Width, preview.Height
-        }, Json);
-        return report.ToJsonString();
+        var (plan, _) = await PrepareExport(path, layout, poses, cancellationToken, allowEmptyAxes, fixedNodeIds,
+            Argument(nameof(card), card, context), Argument(nameof(referencePoints), referencePoints, context),
+            Argument(nameof(assemblyPoses), assemblyPoses, context));
+        return plan;
     }
 
     internal static async Task<(string Plan, MillingCard? Preview)> PrepareExport(string path, JsonElement layout,
         JsonElement poses, CancellationToken cancellationToken, string[]? allowEmptyAxes, string[]? fixedNodeIds,
-        JsonElement card)
+        JsonElement card, JsonElement referencePoints = default, JsonElement assemblyPoses = default)
     {
         var document = await ReadManifest(path, cancellationToken, layout);
         var (nodes, assignments) = BindLayout(document, layout);
         var matrices = BindPoses(document, assignments, poses);
-        var children = FixedImages(assignments, fixedNodeIds);
+        Dictionary<string, string> children;
+        ReferencePlan? reference = null;
+        if (referencePoints.ValueKind != JsonValueKind.Undefined || assemblyPoses.ValueKind != JsonValueKind.Undefined)
+        {
+            if (referencePoints.ValueKind == JsonValueKind.Undefined || assemblyPoses.ValueKind == JsonValueKind.Undefined)
+                throw new McpException("REFERENCE_PAIR_REQUIRED");
+            children = RequireMillingLayout(nodes, assignments, fixedNodeIds);
+            reference = LocalizeAssembly(document.Units, assignments, referencePoints, assemblyPoses, matrices);
+        }
+        else children = FixedImages(assignments, fixedNodeIds);
         var allowed = new HashSet<string>(StringComparer.Ordinal);
         foreach (var axis in allowEmptyAxes ?? [])
             if (axis is not ("X" or "Y" or "Z") || !allowed.Add(axis)
@@ -368,13 +427,21 @@ public static class AssemblyTools
                 return new { a.NodeId, a.Model, a.Target, matrixRowMajor, sha256, status, model.Ch, image };
             return new { a.NodeId, a.Model, a.Target, matrixRowMajor, sha256, status, model.Ch, image, fixedId };
         }
-        return (JsonSerializer.Serialize(new
+        var report = new
         {
             schema = "mm.milling-export-check/1", template = MillingResources.Template,
             inputsAccepted = blockers.Count == 0, blockers, document.Units, nodes,
             assignments = assignments.Select(ExportRow),
             document.Diagnostics, chChecked = false, kinematicsChecked = false
-        }, Json), preview);
+        };
+        if (reference == null && preview == null) return (JsonSerializer.Serialize(report, Json), null);
+        var result = JsonSerializer.SerializeToNode(report, Json)!.AsObject();
+        if (reference != null) result["reference"] = JsonSerializer.SerializeToNode(ReferenceFrames(reference), Json);
+        if (preview != null) result["card"] = JsonSerializer.SerializeToNode(new
+        {
+            image = MillingCard.Output, group = "Milling", preview.Sha256, preview.Width, preview.Height
+        }, Json);
+        return (result.ToJsonString(), preview);
     }
 
     private static bool IsRigid(double[] m)
