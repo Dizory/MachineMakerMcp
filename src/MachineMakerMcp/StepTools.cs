@@ -91,6 +91,16 @@ public static class StepTools
         CancellationToken cancellationToken = default) =>
         ProcessAssembly(path, sourceSha256, Operation.Facets, cancellationToken);
 
+    [McpServerTool(Name = "inspect_step_facet_metrics", ReadOnly = true, Destructive = false, Idempotent = true),
+     Description("Измерить каждое вхождение FACETED_BREP в корне сборки STEP без записи OSD. " +
+        "Габариты в мм, площадь в мм², рёбра исходных контуров по ID точек. Ориентированный объём в мм³ " +
+        "доступен только при согласованных парах рёбер. Замкнутость тела не подтверждается.")]
+    public static Task<string> InspectStepFacetMetrics(
+        [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
+        [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
+        CancellationToken cancellationToken = default) =>
+        ProcessAssembly(path, sourceSha256, Operation.FacetMetrics, cancellationToken);
+
     [McpServerTool(Name = "create_step_facet_images", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Записать временные OSD из треугольников и выпуклых плоских четырёхугольников STEP без нативного конвертера. " +
         "Передайте SHA-256 из inspect_step_source. Один файл на конечное вхождение, до 256 файлов. " +
@@ -113,7 +123,7 @@ public static class StepTools
         CancellationToken cancellationToken = default) =>
         ProcessAssembly(path, sourceSha256, Operation.FacetPackage, cancellationToken);
 
-    private enum Operation { Structure, Placements, Facets, FacetImages, FacetPackage }
+    private enum Operation { Structure, Placements, Facets, FacetMetrics, FacetImages, FacetPackage }
 
     private static Task<string> ProcessAssembly(string path, string sourceSha256, Operation operation,
         CancellationToken cancellationToken) =>
@@ -128,9 +138,22 @@ public static class StepTools
                 return model.Resolve(tree, cancellationToken).Serialize(sourceSha256);
             }
             var geometry = StepPart21.ReadFacets(input, cancellationToken);
-            return operation == Operation.Facets ? geometry.Serialize(sourceSha256)
-                : await Session.CreateFacetImages(geometry, sourceSha256, cancellationToken,
-                    includeManifest: operation == Operation.FacetPackage);
+            if (operation == Operation.Facets) return geometry.Serialize(sourceSha256);
+            if (operation == Operation.FacetMetrics)
+                return JsonSerializer.Serialize(new
+                {
+                    schema = "mm.step-facet-metrics/1",
+                    sourceSha256,
+                    units = "mm",
+                    geometry.SourceToMm,
+                    frame = "assembly-root",
+                    converterRun = false,
+                    topologyChecked = false,
+                    geometry.TriangleCount,
+                    parts = geometry.Parts.Select(part => StepFacetMetrics.Measure(part, cancellationToken)).ToArray()
+                }, JsonSerializerOptions.Web);
+            return await Session.CreateFacetImages(geometry, sourceSha256, cancellationToken,
+                includeManifest: operation == Operation.FacetPackage);
         });
 
     private static async Task<string> WithCheckedSource(string path, string sourceSha256,
