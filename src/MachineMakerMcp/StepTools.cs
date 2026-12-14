@@ -209,6 +209,24 @@ public static class StepTools
         finally { Gate.Release(); }
     }
 
+    [McpServerTool(Name = "preview_swiss_step_placements", ReadOnly = true, Destructive = false, Idempotent = true),
+     Description("Статически разместить детали подтверждённой STEP-сборки в X1 для Swiss Type A (X2 - Y). " +
+        "Возвращает матрицы и точки двух ветвей ручной B. Не создаёт станок и не проверяет движения в CAM.")]
+    public static async Task<string> PreviewSwissStepPlacements(
+        [Description("Точный manifestPath из confirm_step_units в этом сеансе.")] string path,
+        [Description("Новый manifestSha256 из того же подтверждения.")] string manifestSha256,
+        [Description("Как в preview_swiss_manual_b. initialDeg и designDeg от 0 до 90°, три координаты " +
+            "centerInX1Mm и положительная толщина thicknessMm.")] JsonElement setup,
+        [Description("Общая поза сборки при равных углах. Объект с frame=X1, units=mm и жёсткой матрицей " +
+            "matrixRowMajor из 16 чисел по строкам. Исходные размещения уже учтены в вершинах OSD.")] JsonElement assemblyToX1,
+        [Description("Массив объектов с nodeId и branch (fixed или rotating). Назначьте каждое вхождение ровно один раз.")]
+        JsonElement bindings, CancellationToken cancellationToken = default)
+    {
+        await Gate.WaitAsync(cancellationToken);
+        try { return await Session.PreviewSwiss(path, manifestSha256, setup, assemblyToX1, bindings, cancellationToken); }
+        finally { Gate.Release(); }
+    }
+
     internal static async Task EndSession()
     {
         await Gate.WaitAsync();

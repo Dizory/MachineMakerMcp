@@ -46,10 +46,10 @@ public static class AssemblyTools
     internal sealed record StepManifest(int Nodes, int Diagnostics, Dictionary<string, string> Images,
         (string NodeId, string Model)[] Occurrences);
 
-    internal static StepManifest CheckStepManifest(byte[] bytes)
+    internal static StepManifest CheckStepManifest(byte[] bytes, bool confirmed = false)
     {
         var doc = ParseManifest(bytes);
-        if (doc.Units != "unknown" || doc.Models.Any(m => m.Sha256 == null || m.Ch != "not_requested"
+        if (doc.Units != (confirmed ? "mm" : "unknown") || doc.Models.Any(m => m.Sha256 == null || m.Ch != "not_requested"
                 || !Regex.IsMatch(m.Path, @"\A[0-9a-f]{32}\.OSD\z")))
             throw new McpException("STEP_OUTPUT_INVALID");
         return new StepManifest(doc.Nodes.Length, doc.Diagnostics.Length,

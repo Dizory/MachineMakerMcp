@@ -10,13 +10,13 @@ internal sealed class StepSession
 {
     internal const string Manifest = "pair.mm.json";
     private const string Invalid = "STEP_OUTPUT_INVALID";
-    private sealed record Package(string Directory, Dictionary<string, string> Files, string? SourceSha256);
+    private sealed record Package(string Directory, Dictionary<string, string> Files, string SourceSha256, bool Confirmed);
     private readonly Dictionary<string, Package> packages = new(StringComparer.Ordinal);
 
     // Registration happens only after a successful import. The caller cannot supply a new source hash.
     internal void Register(string directory, Dictionary<string, string> files, string sourceSha256)
         => packages.Add(Path.Combine(directory, Manifest),
-            new Package(directory, new Dictionary<string, string>(files, StringComparer.Ordinal), sourceSha256));
+            new Package(directory, new Dictionary<string, string>(files, StringComparer.Ordinal), sourceSha256, false));
 
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
@@ -52,13 +52,14 @@ internal sealed class StepSession
     private sealed record VerifiedImport(string SourceSha256, byte[] Raw, AssemblyTools.StepManifest Document,
         Dictionary<string, byte[]> Contents);
 
-    private async Task<VerifiedImport> ReadImport(string path, string manifestSha256, CancellationToken token)
+    private async Task<VerifiedImport> ReadImport(string path, string manifestSha256, CancellationToken token,
+        bool confirmed = false)
     {
         token.ThrowIfCancellationRequested();
         if (manifestSha256 is not { Length: 64 } || !manifestSha256.All(char.IsAsciiHexDigitLower))
             throw new McpException("STEP_DIGEST_FORMAT");
-        if (string.IsNullOrEmpty(path) || !packages.TryGetValue(path, out var input) || input.SourceSha256 == null)
-            throw new McpException("STEP_IMPORT_REQUIRED");
+        if (string.IsNullOrEmpty(path) || !packages.TryGetValue(path, out var input) || input.Confirmed != confirmed)
+            throw new McpException(confirmed ? "STEP_CONFIRMATION_REQUIRED" : "STEP_IMPORT_REQUIRED");
         if (input.Files[Manifest] != manifestSha256) throw new McpException("STEP_MANIFEST_MISMATCH");
 
         try
@@ -66,7 +67,7 @@ internal sealed class StepSession
             CheckEntries(input.Directory, input.Files);
             byte[] raw = await Snapshot(path, token);
             if (Digest(raw) != manifestSha256) throw new McpException("STEP_MANIFEST_MISMATCH");
-            var document = AssemblyTools.CheckStepManifest(raw);
+            var document = AssemblyTools.CheckStepManifest(raw, confirmed);
             var images = document.Images;
             if (document.Diagnostics != 0 || images.Count is not (2 or 4) || input.Files.Count != images.Count + 1)
                 throw new McpException(Invalid);
@@ -85,9 +86,10 @@ internal sealed class StepSession
         { throw new McpException(Invalid); }
     }
 
-    internal async Task<string> InspectGeometry(string path, string manifestSha256, CancellationToken token)
+    private sealed record MeasuredPart(string NodeId, string Model, string Sha256, StepGeometry Geometry);
+
+    private static MeasuredPart[] Measure(VerifiedImport input, CancellationToken token)
     {
-        var input = await ReadImport(path, manifestSha256, token);
         var nodes = input.Document.Occurrences;
         if (nodes.Length != input.Contents.Count ||
             nodes.Select(n => n.Model).Distinct(StringComparer.Ordinal).Count() != nodes.Length)
@@ -95,26 +97,40 @@ internal sealed class StepSession
 
         try
         {
-            var occurrences = nodes.Select(node =>
+            return nodes.Select(node =>
             {
                 token.ThrowIfCancellationRequested();
                 if (!input.Contents.TryGetValue(node.Model, out var raw)) throw new McpException(Invalid);
-                var geometry = StepGeometry.Measure(raw);
-                return new
-                {
-                    nodeId = node.NodeId, model = node.Model, sha256 = input.Document.Images[node.Model],
-                    surfaceVertices = geometry.SurfaceVertices, lineVertices = geometry.LineVertices,
-                    min = geometry.Min, max = geometry.Max, extent = geometry.Extent, points = geometry.Points
-                };
+                return new MeasuredPart(node.NodeId, node.Model, input.Document.Images[node.Model], StepGeometry.Measure(raw));
             }).ToArray();
-            return JsonSerializer.Serialize(new
-            {
-                schema = "mm.step-geometry/1", sourceSha256 = input.SourceSha256, manifestSha256,
-                frame = "osd-local", units = "unknown", occurrences,
-                camVerified = false, motionChecked = false, chChecked = false
-            });
         }
         catch (InvalidDataException) { throw new McpException(Invalid); }
+    }
+
+    internal async Task<string> InspectGeometry(string path, string manifestSha256, CancellationToken token)
+    {
+        var input = await ReadImport(path, manifestSha256, token);
+        var occurrences = Measure(input, token).Select(p => new
+        {
+            nodeId = p.NodeId, model = p.Model, sha256 = p.Sha256,
+            surfaceVertices = p.Geometry.SurfaceVertices, lineVertices = p.Geometry.LineVertices,
+            min = p.Geometry.Min, max = p.Geometry.Max, extent = p.Geometry.Extent, points = p.Geometry.Points
+        });
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.step-geometry/1", sourceSha256 = input.SourceSha256, manifestSha256,
+            frame = "osd-local", units = "unknown", occurrences,
+            camVerified = false, motionChecked = false, chChecked = false
+        });
+    }
+
+    internal async Task<string> PreviewSwiss(string path, string manifestSha256, JsonElement setup,
+        JsonElement assemblyToX1, JsonElement bindings, CancellationToken token)
+    {
+        var input = await ReadImport(path, manifestSha256, token, confirmed: true);
+        var parts = Measure(input, token).Select(p =>
+            new SwissTools.StepPart(p.NodeId, p.Model, p.Sha256, p.Geometry.Points)).ToArray();
+        return SwissTools.PreviewStep(setup, assemblyToX1, bindings, input.SourceSha256, manifestSha256, parts);
     }
 
     internal async Task<string> Confirm(string path, string manifestSha256, string units, CancellationToken token)
@@ -151,7 +167,7 @@ internal sealed class StepSession
             if (Encoding.UTF8.GetByteCount(summary) > 4096) throw new McpException("STEP_RESULT_SIZE");
             token.ThrowIfCancellationRequested();
             // Own the copy for cleanup, but never accept it as an original import.
-            packages.Add(manifestPath, new Package(output.FullName, images, null));
+            packages.Add(manifestPath, new Package(output.FullName, images, input.SourceSha256, true));
             output = null;
             return summary;
         }
@@ -162,7 +178,7 @@ internal sealed class StepSession
 
     internal async Task EndSession()
     {
-        foreach (var (directory, files, _) in packages.Values)
+        foreach (var (directory, files, _, _) in packages.Values)
         {
             try
             {

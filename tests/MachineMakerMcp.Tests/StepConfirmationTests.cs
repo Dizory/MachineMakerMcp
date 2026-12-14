@@ -200,6 +200,41 @@ public sealed class StepConfirmationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SwissPreviewRequiresTheConfirmedSnapshotInTheSameSession()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var (original, oldPin) = RegisterImport();
+        using var confirmation = await Confirm(original, oldPin);
+        var path = confirmation.RootElement.GetProperty("manifestPath").GetString()!;
+        var pin = confirmation.RootElement.GetProperty("manifestSha256").GetString()!;
+
+        static async Task Expect(StepSession owner, string file, string hash, string code)
+        {
+            var failure = await Assert.ThrowsAsync<McpException>(() =>
+                owner.PreviewSwiss(file, hash, default, default, default, CancellationToken.None));
+            Assert.Equal(code, failure.Message);
+        }
+
+        await Expect(session, original, oldPin, "STEP_CONFIRMATION_REQUIRED");
+        await Expect(new StepSession(), path, pin, "STEP_CONFIRMATION_REQUIRED");
+        await Expect(session, path, oldPin, "STEP_MANIFEST_MISMATCH");
+        await Expect(session, path, pin[..63], "STEP_DIGEST_FORMAT");
+        await Expect(session, path, pin, "STEP_OUTPUT_INVALID"); // Registered test data contains no OSD mesh.
+        var bytes = File.ReadAllBytes(path);
+        try
+        {
+            File.WriteAllBytes(path, ManifestBytes("unknown"));
+            await Expect(session, path, pin, "STEP_MANIFEST_MISMATCH");
+        }
+        finally { File.WriteAllBytes(path, bytes); }
+        var error = await Assert.ThrowsAsync<McpException>(() =>
+            session.InspectGeometry(path, pin, CancellationToken.None));
+        Assert.Equal("STEP_IMPORT_REQUIRED", error.Message);
+        await Reject(path, pin, "mm", "STEP_IMPORT_REQUIRED");
+    }
+
+    [Fact]
     public async Task InspectionValidatesAllDigestsBeforeMeasuringTheFirstMesh()
     {
         var (path, pin) = RegisterImport();

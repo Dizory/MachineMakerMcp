@@ -14,6 +14,9 @@ public static class SwissTools
         double[] PredictedCounter11, double[] FixedTransform, double[] RotatingTransform);
     private sealed record NeutralPoses(string Frame, string Units, Placement[] Placements);
     private sealed record Placement(string NodeId, string Branch, double[] MatrixRowMajor);
+    private sealed record AssemblyPose(string Frame, string Units, double[] MatrixRowMajor);
+    private sealed record StepBinding(string NodeId, string Branch);
+    internal sealed record StepPart(string NodeId, string Model, string Sha256, double[][] Points);
     private static readonly JsonSerializerOptions Input = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -91,6 +94,71 @@ public static class SwissTools
             }),
             camVerified = false, motionChecked = false, chChecked = false
         });
+    }
+
+    internal static string PreviewStep(JsonElement setup, JsonElement assemblyToX1, JsonElement bindings,
+        string sourceSha256, string manifestSha256, StepPart[] parts)
+    {
+        var result = CalculateManualB(setup);
+        if (assemblyToX1.ValueKind != JsonValueKind.Object || bindings.ValueKind != JsonValueKind.Array)
+            throw new McpException("POSE_FORMAT");
+
+        AssemblyPose pose;
+        StepBinding[] stepBindings;
+        try
+        {
+            pose = assemblyToX1.Deserialize<AssemblyPose>(Input) ?? throw new JsonException();
+            stepBindings = bindings.Deserialize<StepBinding[]>(Input) ?? throw new JsonException();
+        }
+        catch (JsonException) { throw new McpException("POSE_FORMAT"); }
+        if (stepBindings.Any(binding => binding is null)) throw new McpException("POSE_FORMAT");
+        if (pose.Frame != "X1") throw new McpException("POSE_FRAME");
+        if (pose.Units != "mm") throw new McpException("POSE_UNITS");
+        if (!AssemblyTools.IsRigid(pose.MatrixRowMajor)) throw new McpException("POSE_MATRIX");
+
+        var nodeIds = parts.Select(part => part.NodeId).ToHashSet(StringComparer.Ordinal);
+        var branches = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var binding in stepBindings)
+        {
+            if (!nodeIds.Contains(binding.NodeId)) throw new McpException("POSE_SOURCE");
+            if (!branches.TryAdd(binding.NodeId, binding.Branch)) throw new McpException("POSE_DUPLICATE");
+            if (binding.Branch is not ("fixed" or "rotating")) throw new McpException("SWISS_B_BRANCH");
+        }
+        if (branches.Count == 0 || branches.Count != parts.Length) throw new McpException("POSE_INCOMPLETE");
+
+        double[] rotatingMatrix = branches.ContainsValue("rotating")
+            ? ApplyRotation(result.RotatingTransform, pose.MatrixRowMajor)
+            : pose.MatrixRowMajor;
+        var placements = parts.Select(part =>
+        {
+            string branch = branches[part.NodeId];
+            double[] matrix = branch == "rotating" ? rotatingMatrix : pose.MatrixRowMajor;
+            return new
+            {
+                nodeId = part.NodeId, model = part.Model, sha256 = part.Sha256, branch,
+                matrixRowMajor = matrix, points = part.Points.Select(point => TransformPoint(matrix, point)).ToArray()
+            };
+        }).ToArray();
+
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.swiss-step-placements/1", template = "Type A (X2 - Y)", frame = "X1", units = "mm",
+            sourceSha256, manifestSha256, effectiveDeg = result.EffectiveDeg, placements,
+            camVerified = false, motionChecked = false, chChecked = false
+        });
+    }
+
+    private static double[] TransformPoint(double[] matrix, double[] point)
+    {
+        var transformed = new double[3];
+        for (int i = 0; i < transformed.Length; i++)
+        {
+            int row = i * 4;
+            transformed[i] = matrix[row] * point[0] + matrix[row + 1] * point[1] +
+                matrix[row + 2] * point[2] + matrix[row + 3];
+        }
+        if (!transformed.All(double.IsFinite)) throw new McpException("POSE_MATRIX");
+        return transformed;
     }
 
     private static double[] ApplyRotation(double[] transform, double[] pose)
