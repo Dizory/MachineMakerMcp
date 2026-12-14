@@ -44,6 +44,8 @@ public static class AssemblyTools
     private sealed record LayoutNode(string Id, string? Parent);
     private sealed record Binding(string NodeId, string Target);
     private sealed record Layout(LayoutNode[] Nodes, Binding[] Bindings);
+    private sealed record Assignment(string NodeId, string Model, string Target);
+    private sealed record ModelResult(string Path, string Ch, string Status, JsonElement? Mesh);
 
     [McpServerTool(Name = "preview_machine_layout", ReadOnly = true),
      Description("Проверить дерево Base, X, Y, Z и привязки вхождений mm.assembly/1. Читает только манифест. Не проверяет OSD, движения или готовность станка.")]
@@ -53,6 +55,16 @@ public static class AssemblyTools
         CancellationToken cancellationToken)
     {
         var document = await ReadManifest(path, cancellationToken);
+        var (nodes, assignments) = BindLayout(document, layout);
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.layout-preview/1", document.Units, nodes, assignments,
+            document.Diagnostics, geometryChecked = false
+        }, Json);
+    }
+
+    private static (LayoutNode[] Nodes, Assignment[] Assignments) BindLayout(Manifest document, JsonElement layout)
+    {
         Layout plan;
         try { plan = layout.Deserialize<Layout>(Json) ?? throw new JsonException(); }
         catch (JsonException) { throw new McpException("LAYOUT_FORMAT"); }
@@ -87,11 +99,31 @@ public static class AssemblyTools
         if (occurrences.Length == 0 || targets.Count != occurrences.Length)
             throw new McpException("LAYOUT_INCOMPLETE");
 
+        return (plan.Nodes, occurrences.Select(n => new Assignment(n.Id, n.Model!, targets[n.Id])).ToArray());
+    }
+
+    [McpServerTool(Name = "inspect_machine_layout", ReadOnly = true),
+     Description("Проверить привязки Base, X, Y, Z и прочитать уникальные OSD по SHA-256. Сверить geometryChecked, units, assemblyComplete и diagnostics. Не проверяет CH или кинематику.")]
+    public static async Task<string> InspectMachineLayout(
+        [Description("Полный локальный путь к файлу *.mm.json рядом с OSD")] string path,
+        [Description("Как в preview_machine_layout. Объект с nodes [{id,parent}] и bindings [{nodeId,target}].")] JsonElement layout,
+        CancellationToken cancellationToken)
+    {
+        var document = await ReadManifest(path, cancellationToken);
+        var (nodes, assignments) = BindLayout(document, layout);
+        var (models, complete) = await InspectModels(path, document, cancellationToken);
+        var byPath = models.ToDictionary(m => m.Path, StringComparer.Ordinal);
         return JsonSerializer.Serialize(new
         {
-            schema = "mm.layout-preview/1", document.Units, plan.Nodes,
-            assignments = occurrences.Select(n => new { nodeId = n.Id, n.Model, target = targets[n.Id] }),
-            document.Diagnostics, geometryChecked = false
+            schema = "mm.layout-inspection/1", document.Units, nodes,
+            assignments = assignments.Select(a => new
+            {
+                a.NodeId, a.Model, a.Target, byPath[a.Model].Status
+            }),
+            models, document.Diagnostics, assemblyComplete = complete,
+            geometryChecked = models.All(m => m.Status == "ok" && m.Mesh is { } mesh &&
+                mesh.GetProperty("vertices").GetInt32() > 0),
+            millimetresDeclared = document.Units == "mm", chChecked = false, kinematicsChecked = false
         }, Json);
     }
 
@@ -102,9 +134,19 @@ public static class AssemblyTools
         CancellationToken cancellationToken)
     {
         var document = await ReadManifest(path, cancellationToken);
+        var (models, complete) = await InspectModels(path, document, cancellationToken);
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.inspection/1", complete, document.Units, document.Nodes, models, document.Diagnostics
+        }, Json);
+    }
+
+    private static async Task<(List<ModelResult> Models, bool Complete)> InspectModels(
+        string path, Manifest document, CancellationToken cancellationToken)
+    {
         var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
 
-        var results = new List<object>();
+        var results = new List<ModelResult>(document.Models.Length);
         bool complete = document.Diagnostics.Length == 0 && document.Models.Length > 0;
         foreach (var model in document.Models)
         {
@@ -131,13 +173,10 @@ public static class AssemblyTools
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { status = "READ_FAILED"; }
             catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
             { status = "READER_FAILED"; }
-            results.Add(new { model.Path, model.Ch, status, mesh });
+            results.Add(new ModelResult(model.Path, model.Ch, status, mesh));
             complete &= status == "ok" && model.Ch != "error";
         }
-        return JsonSerializer.Serialize(new
-        {
-            schema = "mm.inspection/1", complete, document.Units, document.Nodes, models = results, document.Diagnostics
-        }, Json);
+        return (results, complete);
     }
 
     private static string LocalFile(string folder, string relative)

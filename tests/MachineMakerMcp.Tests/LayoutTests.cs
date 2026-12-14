@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ModelContextProtocol.Client;
@@ -29,6 +30,7 @@ public class LayoutTests
                  "bindings":[{"nodeId":"/Items/0/Items/1","target":"X"},{"nodeId":"","target":"Base"}]}
                 """;
             const string tool = "preview_machine_layout";
+            const string inspect = "inspect_machine_layout";
             await using var client = await McpClient.CreateAsync(new StdioClientTransport(new()
             {
                 Name = "Layout tests", Command = "dotnet",
@@ -37,10 +39,11 @@ public class LayoutTests
             }), cancellationToken: timeout.Token);
             var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
             Assert.True(tools.Single(t => t.Name == tool).ProtocolTool.Annotations?.ReadOnlyHint);
+            Assert.True(tools.Single(t => t.Name == inspect).ProtocolTool.Annotations?.ReadOnlyHint);
 
-            async Task<string> Call(JsonNode plan, string? error = null)
+            async Task<string> Call(JsonNode plan, string? error = null, string name = tool)
             {
-                var response = await client.CallToolAsync(tool,
+                var response = await client.CallToolAsync(name,
                     new Dictionary<string, object?> { ["path"] = path, ["layout"] = plan },
                     cancellationToken: timeout.Token);
                 var text = response.Content.OfType<TextContentBlock>().Single().Text!;
@@ -54,6 +57,7 @@ public class LayoutTests
                 var plan = JsonNode.Parse(sample)!;
                 edit(plan);
                 await Call(plan, code);
+                await Call(plan, code, inspect);
             }
             await Reject("LAYOUT_TREE", p => p["nodes"]![2]!["parent"] = "X");
             await Reject("LAYOUT_TREE", p => p["nodes"]![0]!["parent"] = "W");
@@ -75,7 +79,55 @@ public class LayoutTests
                 [{"nodeId":"","model":"part.osd","target":"Base"},
                  {"nodeId":"/Items/0/Items/1","model":"part.osd","target":"X"}]
                 """), result["assignments"]));
+            var report = JsonNode.Parse(await Call(input, name: inspect))!;
+            Assert.Equal("mm.layout-inspection/1", report["schema"]!.GetValue<string>());
+            foreach (var field in new[] { "geometryChecked", "assemblyComplete", "millimetresDeclared",
+                                          "chChecked", "kinematicsChecked" })
+                Assert.False(report[field]!.GetValue<bool>());
+            Assert.Single(report["models"]!.AsArray());
+            Assert.True(JsonNode.DeepEquals(result["diagnostics"], report["diagnostics"]));
+            foreach (var assignment in result["assignments"]!.AsArray())
+                assignment!["status"] = "MISSING_AT_EXPORT";
+            Assert.True(JsonNode.DeepEquals(result["assignments"], report["assignments"]));
             Assert.Single(folder.GetFiles());
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [Fact]
+    public async Task MapsDigestFailuresAndMissingModelsToAffectedAssignments()
+    {
+        var folder = Directory.CreateTempSubdirectory("mm-layout-digest-");
+        try
+        {
+            var path = Path.Combine(folder.FullName, "case.mm.json");
+            var bytes = new byte[106];
+            var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            bytes[105] = 1;
+            await File.WriteAllBytesAsync(Path.Combine(folder.FullName, "part.osd"), bytes);
+            await File.WriteAllTextAsync(path, $$"""
+                {"schema":"mm.assembly/1","units":"mm","nodes":[
+                    {"id":"","parent":null,"name":"Part","model":"part.osd"},
+                    {"id":"/Items/0","parent":"","name":null,"model":"other.osd"},
+                    {"id":"/Items/1","parent":"","name":"Part","model":"part.osd"}],
+                 "models":[{"path":"other.osd","sha256":"{{hash}}","ch":"ok"},
+                           {"path":"part.osd","sha256":"{{hash}}","ch":"not_requested"}],
+                 "diagnostics":[]}
+                """);
+            var layout = JsonSerializer.Deserialize<JsonElement>("""
+                {"nodes":[{"id":"Base","parent":null},{"id":"X","parent":"Base"},
+                          {"id":"Y","parent":"X"},{"id":"Z","parent":"Y"}],
+                 "bindings":[{"nodeId":"/Items/1","target":"Z"},{"nodeId":"/Items/0","target":"Y"},
+                             {"nodeId":"","target":"X"}]}
+                """);
+            var report = JsonNode.Parse(await AssemblyTools.InspectMachineLayout(path, layout, default))!;
+            var old = JsonNode.Parse(await AssemblyTools.InspectAssembly(path, default))!;
+            Assert.True(JsonNode.DeepEquals(old["models"], report["models"]));
+            Assert.True(report["millimetresDeclared"]!.GetValue<bool>());
+            Assert.False(report["geometryChecked"]!.GetValue<bool>());
+            Assert.False(report["assemblyComplete"]!.GetValue<bool>());
+            Assert.Equal(new[] { "OSD_DIGEST_MISMATCH", "FILE_NOT_FOUND", "OSD_DIGEST_MISMATCH" },
+                report["assignments"]!.AsArray().Select(a => a!["status"]!.GetValue<string>()));
         }
         finally { folder.Delete(true); }
     }
