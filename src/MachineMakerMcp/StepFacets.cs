@@ -8,7 +8,8 @@ namespace MachineMakerMcp;
 internal sealed class StepFacets
 {
     private const int MaxRecords = 100_000;
-    private const int MaxTriangles = 4096;
+    internal const int MaxTriangles = 4096;
+    internal const int MaxParts = 256;
     private readonly Dictionary<int, int> solids = [];
     private readonly Dictionary<int, int[]> shells = [];
     private readonly Dictionary<int, Surface> faces = [];

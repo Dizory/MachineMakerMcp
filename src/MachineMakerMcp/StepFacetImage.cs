@@ -6,7 +6,12 @@ namespace MachineMakerMcp;
 internal static class StepFacetImage
 {
     private const int HeaderSize = 101;
-    private const int TriangleSize = 4 * (1 + 3 * sizeof(float));
+    private const int TriangleOffset = HeaderSize + sizeof(int) + 1 + 16 * sizeof(double) + 1 + sizeof(int);
+    private const int VectorSize = 1 + 3 * sizeof(float);
+    private const int TriangleSize = 4 * VectorSize;
+    private const byte End = 1;
+    private const byte Normal = 2;
+    private const byte Vertex = 3;
     private const double CoordinateToleranceMm = 0.001;
     private const double RelativeAreaTolerance = 1e-12;
     private const double MinimumNormalDot = 0.999999;
@@ -14,24 +19,9 @@ internal static class StepFacetImage
     internal static byte[] Encode(StepFacets.Part part, CancellationToken token, double[][]? points = null)
     {
         token.ThrowIfCancellationRequested();
-        ReadOnlySpan<byte> title = "OpenGL stream file (version 2.00)"u8;
-        var image = new byte[HeaderSize + sizeof(int) + 1 + 16 * sizeof(double)
-            + 1 + sizeof(int) + part.Triangles.Length * TriangleSize + 1];
-        image[0] = (byte)title.Length;
-        title.CopyTo(image.AsSpan(1));
-        int offset = HeaderSize;
-        BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(offset), 2);
-        offset += sizeof(int);
-        image[offset++] = 7;
-        for (int i = 0; i < 16; i++)
-        {
-            BinaryPrimitives.WriteDoubleLittleEndian(image.AsSpan(offset), i % 5 == 0 ? 1d : 0d);
-            offset += sizeof(double);
-        }
-
-        image[offset++] = 0;
-        BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(offset), 4);
-        offset += sizeof(int);
+        var image = new byte[TriangleOffset + part.Triangles.Length * TriangleSize + 1];
+        WriteHeader(image.AsSpan(0, TriangleOffset));
+        int offset = TriangleOffset;
 
         Span<double> original = stackalloc double[9];
         Span<double> rounded = stackalloc double[9];
@@ -60,16 +50,16 @@ internal static class StepFacetImage
             if (Dot(originalNormal, roundedNormal) < MinimumNormalDot)
                 throw new McpException("STEP_FACET_PRECISION");
 
-            WriteVector(2, roundedNormal);
+            WriteVector(Normal, roundedNormal);
             for (int vertex = 0; vertex < 3; vertex++)
             {
                 var point = points == null ? null : new double[3];
-                WriteVector(3, rounded.Slice(3 * vertex, 3), point);
+                WriteVector(Vertex, rounded.Slice(3 * vertex, 3), point);
                 if (points != null) points[pointIndex++] = point!;
             }
         }
 
-        image[offset] = 1;
+        image[offset] = End;
         return image;
 
         void WriteVector(byte command, ReadOnlySpan<double> vector, double[]? point = null)
@@ -84,6 +74,77 @@ internal static class StepFacetImage
                 offset += sizeof(float);
             }
         }
+    }
+
+    internal static byte[] Combine(IReadOnlyList<byte[]> images, double[] localMatrixRowMajor, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (images is null || images.Count is < 1 or > StepFacets.MaxParts)
+            throw new InvalidDataException("Expected 1 to 256 STEP facet images.");
+
+        Span<byte> header = stackalloc byte[TriangleOffset];
+        WriteHeader(header);
+        int totalTriangles = 0;
+        foreach (byte[] image in images)
+        {
+            token.ThrowIfCancellationRequested();
+            if (image is null || image.Length < TriangleOffset + TriangleSize + 1)
+                throw new InvalidDataException("Incomplete STEP facet image.");
+
+            int payloadLength = image.Length - TriangleOffset - 1;
+            if (payloadLength % TriangleSize != 0 || !image.AsSpan(0, TriangleOffset).SequenceEqual(header) ||
+                image[^1] != End)
+                throw new InvalidDataException("Invalid STEP facet header, triangle stream size, or end command.");
+
+            totalTriangles += payloadLength / TriangleSize;
+            if (totalTriangles > StepFacets.MaxTriangles)
+                throw new InvalidDataException("Combined STEP facet images exceed 4096 triangles.");
+
+            for (int offset = TriangleOffset; offset < image.Length - 1; offset += TriangleSize)
+            {
+                token.ThrowIfCancellationRequested();
+                if (image[offset] != Normal || image[offset + VectorSize] != Vertex ||
+                    image[offset + 2 * VectorSize] != Vertex || image[offset + 3 * VectorSize] != Vertex)
+                    throw new InvalidDataException("Invalid STEP facet triangle commands.");
+            }
+        }
+
+        var combined = new byte[TriangleOffset + totalTriangles * TriangleSize + 1];
+        header.CopyTo(combined);
+        int destination = TriangleOffset;
+        foreach (byte[] image in images)
+        {
+            token.ThrowIfCancellationRequested();
+            ReadOnlySpan<byte> payload = image.AsSpan(TriangleOffset, image.Length - TriangleOffset - 1);
+            payload.CopyTo(combined.AsSpan(destination));
+            destination += payload.Length;
+        }
+        combined[^1] = End;
+
+        byte[] placed = StepImage.Place(combined, localMatrixRowMajor);
+        StepImage.Verify(combined, placed, localMatrixRowMajor);
+        token.ThrowIfCancellationRequested();
+        return placed;
+    }
+
+    private static void WriteHeader(Span<byte> header)
+    {
+        header.Clear();
+        ReadOnlySpan<byte> title = "OpenGL stream file (version 2.00)"u8;
+        header[0] = (byte)title.Length;
+        title.CopyTo(header[1..]);
+        int offset = HeaderSize;
+        BinaryPrimitives.WriteInt32LittleEndian(header[offset..], 2);
+        offset += sizeof(int);
+        header[offset++] = 7;
+        for (int i = 0; i < 16; i++)
+        {
+            BinaryPrimitives.WriteDoubleLittleEndian(header[offset..], i % 5 == 0 ? 1d : 0d);
+            offset += sizeof(double);
+        }
+
+        header[offset++] = 0;
+        BinaryPrimitives.WriteInt32LittleEndian(header[offset..], 4);
     }
 
     private static void UnitNormal(ReadOnlySpan<double> points, Span<double> normal)

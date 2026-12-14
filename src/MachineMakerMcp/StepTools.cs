@@ -368,6 +368,23 @@ public static class StepTools
         });
     }
 
+    [McpServerTool(Name = "create_swiss_facet_images", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("Записать по одному временному OSD для каждой непустой ветви AxisX1 и AxisB из треугольного STEP. " +
+        "Как в preview_swiss_facet_placements. Матрицы уже записаны в локальных координатах родителей. " +
+        "Скопируйте нужные файлы до окончания сеанса. Без конвертера, XML станка и проверки движений в CAM.")]
+    public static Task<string> CreateSwissFacetImages(
+        [Description("Абсолютный локальный путь к исходному .step или .stp до 64 МиБ")] string path,
+        [Description("SHA-256 исходных байтов STEP из create_step_facet_package")] string sourceSha256,
+        [Description("Проверенный manifestSha256 из того же комплекта create_step_facet_package")] string manifestSha256,
+        [Description(SwissSetup)] JsonElement setup, [Description(SwissPose)] JsonElement assemblyToX1,
+        [Description(SwissBindings)] JsonElement bindings, CancellationToken cancellationToken = default)
+    {
+        ValidateDigest(manifestSha256, cancellationToken);
+        return WithCheckedSource(path, sourceSha256, cancellationToken, input =>
+            Session.CreateSwissFacetImages(StepPart21.ReadFacets(input, cancellationToken), sourceSha256,
+                manifestSha256, setup, assemblyToX1, bindings, cancellationToken));
+    }
+
     [McpServerTool(Name = "preview_swiss_step_placements", ReadOnly = true, Destructive = false, Idempotent = true),
      Description("Статически разместить детали подтверждённой STEP-сборки в X1 для Swiss Type A (X2 - Y). " +
         "Возвращает матрицы и точки двух ветвей ручной B. Не создаёт станок и не проверяет движения в CAM.")]
