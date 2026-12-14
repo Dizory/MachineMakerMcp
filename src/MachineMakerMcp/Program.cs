@@ -9,6 +9,23 @@ if (args is ["--step-worker", var version, var digest])
     return;
 }
 
+if (args is ["--swiss-worker"])
+{
+    try { await SwissWorker.Run(); }
+    catch (Exception ex) when (ex is not OutOfMemoryException)
+    {
+        Console.Error.WriteLine(ex switch
+        {
+            InvalidDataException e when e.Message is EditorBuild.Error or "CAM_PATH_REQUIRED" => e.Message,
+            System.Text.Json.JsonException or ModelContextProtocol.McpException => "SWISS_DRAFT_PROFILE",
+            InvalidDataException => "SWISS_READBACK_FAILED",
+            _ => "SWISS_WORKER_FAILED"
+        });
+        Environment.ExitCode = 1;
+    }
+    return;
+}
+
 if (args is ["--milling-worker"])
 {
     try { await MillingWorker.Run(); }

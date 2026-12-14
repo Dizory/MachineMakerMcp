@@ -1,0 +1,117 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using ModelContextProtocol;
+
+namespace MachineMakerMcp;
+
+internal static class SwissWorker
+{
+    // Transport the exact confirmed snapshots. The child never opens an input path from the job.
+    internal sealed record Job(string SourceSha256, string ManifestSha256, byte[] Manifest,
+        Dictionary<string, byte[]> Contents, JsonElement Setup, JsonElement AssemblyToX1, JsonElement Bindings);
+    private sealed record Plan(double Initial, double Design, SwissTools.StepLocalPart[] Parts,
+        Dictionary<string, byte[]> Images);
+    private sealed record Receipt(string Directory, string Id, string Guid, SwissNative.ReadBack ReadBack,
+        MillingInventory Inventory);
+    private static readonly JsonSerializerOptions Strict = new()
+    {
+        AllowDuplicateProperties = false, RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
+
+    internal static bool SupportedAngles(double initial, double design) =>
+        (initial, design) is (0, 0) or (45, 0) or (90, 0) or (45, 45) or (90, 90);
+
+    private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    private static Plan Prepare(Job job, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (job.SourceSha256 != StepWorker.Pair) throw new McpException("SWISS_DRAFT_PROFILE");
+        if (Digest(job.Manifest) != job.ManifestSha256) throw new McpException("STEP_MANIFEST_MISMATCH");
+        var doc = AssemblyTools.CheckStepManifest(job.Manifest, confirmed: true);
+        if (doc.Diagnostics != 0 || doc.Images.Count != 2 || job.Contents.Count != 2)
+            throw new McpException("SWISS_DRAFT_PROFILE");
+        foreach (var (name, hash) in doc.Images)
+            if (!job.Contents.TryGetValue(name, out var raw) || raw is not { Length: 536 or 3587 } || Digest(raw) != hash)
+                throw new McpException("OSD_DIGEST_MISMATCH");
+
+        var input = new StepSession.VerifiedImport(job.SourceSha256, job.Manifest, doc, job.Contents);
+        var parts = SwissTools.BuildStepLocalPlan(job.Setup, job.AssemblyToX1, job.Bindings,
+            StepSession.SwissParts(input, token)).Placements;
+        double initial = job.Setup.GetProperty("initialDeg").GetDouble();
+        double design = job.Setup.GetProperty("designDeg").GetDouble();
+        if (!SupportedAngles(initial, design) || job.Setup.GetProperty("thicknessMm").GetDouble() != 10 ||
+            !job.Setup.GetProperty("centerInX1Mm").EnumerateArray().Select(v => v.GetDouble())
+                .SequenceEqual([12.5, -25.25, 37.75]) ||
+            parts.Length != 2 || parts[0].ParentId == parts[1].ParentId)
+            throw new McpException("SWISS_DRAFT_PROFILE");
+        var images = parts.ToDictionary(p => p.ParentId,
+            p => StepImage.Place(job.Contents[p.Model], p.LocalMatrixRowMajor), StringComparer.Ordinal);
+        return new Plan(initial, design, parts, images);
+    }
+
+    internal static async Task<string> Create(Job job, CancellationToken cancellationToken)
+    {
+        var plan = Prepare(job, cancellationToken);
+        return await DraftProcess.Run(true, job, TimeSpan.FromSeconds(60), cancellationToken, async (text, workspace, token) =>
+        {
+            var result = JsonSerializer.Deserialize<Receipt>(text, Strict);
+            if (result == null || !Path.IsPathFullyQualified(result.Directory) ||
+                !string.Equals(Path.GetDirectoryName(Path.GetFullPath(result.Directory)), workspace,
+                    StringComparison.OrdinalIgnoreCase) || result.ReadBack.EditorVersion is not ("19.0.0.5" or "20.0.1.7"))
+                throw new McpException("SWISS_READBACK_FAILED");
+            var inventory = await SwissOutput.Verify(result.Directory, result.Id, result.Guid, result.ReadBack.EditorVersion,
+                plan.Initial, plan.Design, plan.Images, token);
+            if (inventory.Schema != result.Inventory.Schema || !inventory.Files.SequenceEqual(result.Inventory.Files))
+                throw new McpException("SWISS_READBACK_FAILED");
+            return JsonSerializer.Serialize(new
+            {
+                schema = "mm.swiss-draft/1", template = "Type A (X2 - Y)", units = "mm",
+                job.SourceSha256, job.ManifestSha256, result.Directory, temporary = true, result.Id, result.Guid,
+                xmlPath = Path.Combine(result.Directory, result.Id + ".xml"), result.ReadBack.EditorVersion,
+                restoredBlockEnabled = new
+                {
+                    x1Turn = result.ReadBack.TurnBlockEnabled, bTools1 = result.ReadBack.AxialBlockEnabled
+                },
+                editorVersionStatus = "written", editorVerified = false, camVerified = false,
+                motionChecked = false, chChecked = false, inventory,
+                images = plan.Parts.Select(p =>
+                {
+                    string model = $"Images/{p.ParentId}.osd";
+                    return new
+                    {
+                        p.NodeId, p.Branch, p.ParentId, model, sourceOsdSha256 = p.Sha256,
+                        inventory.Files.Single(f => f.Path == model).Sha256, p.LocalMatrixRowMajor
+                    };
+                })
+            }, JsonSerializerOptions.Web);
+        });
+    }
+
+    internal static async Task Run()
+    {
+        using var input = Console.OpenStandardInput();
+        byte[] buffer = new byte[65537];
+        int length = await input.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false);
+        if (length == buffer.Length) throw new McpException("SWISS_DRAFT_PROFILE");
+        var job = JsonSerializer.Deserialize<Job>(buffer.AsSpan(0, length), Strict) ?? throw new JsonException();
+        var plan = Prepare(job, CancellationToken.None);
+        string id = "MM_" + Guid.NewGuid().ToString("N");
+        string guid = Guid.NewGuid().ToString("B");
+        string folder = Directory.CreateTempSubdirectory("Swiss-").FullName;
+        string images = Directory.CreateDirectory(Path.Combine(folder, "Images")).FullName;
+        foreach (var (name, data) in plan.Images)
+        {
+            using var file = new FileStream(Path.Combine(images, name + ".osd"), FileMode.CreateNew,
+                FileAccess.Write, FileShare.None);
+            file.Write(data);
+        }
+        var readBack = await SwissNative.Save(folder, id, guid, plan.Initial, plan.Design,
+            SwissTools.CalculateManualB(job.Setup));
+        var inventory = await SwissOutput.Verify(folder, id, guid, readBack.EditorVersion, plan.Initial, plan.Design,
+            plan.Images, CancellationToken.None);
+        Console.WriteLine(JsonSerializer.Serialize(new Receipt(folder, id, guid, readBack, inventory)));
+    }
+}

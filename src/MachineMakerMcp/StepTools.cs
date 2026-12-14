@@ -259,6 +259,21 @@ public static class StepTools
         finally { Gate.Release(); }
     }
 
+    [McpServerTool(Name = "create_swiss_step_draft", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("Создать временный черновик Swiss Type A (X2 - Y) из подтверждённого контрольного Pair в мм. " +
+        "Только одна деталь fixed и одна rotating. Центр B [12.5,-25.25,37.75], толщина 10 мм, " +
+        "пары initialDeg/designDeg 0/0, 45/0, 90/0, 45/45, 90/90. Гнёзда №7 и №11 из контрольного примера. " +
+        "Схема проверяется повторным чтением в MachineCore. Без проверки редактора, движений в CAM и CH.")]
+    public static async Task<string> CreateSwissStepDraft(
+        [Description(ConfirmedPath)] string path, [Description(ConfirmedPin)] string manifestSha256,
+        [Description(SwissSetup)] JsonElement setup, [Description(SwissPose)] JsonElement assemblyToX1,
+        [Description(SwissBindings)] JsonElement bindings, CancellationToken cancellationToken = default)
+    {
+        await Gate.WaitAsync(cancellationToken);
+        try { return await Session.CreateSwissDraft(path, manifestSha256, setup, assemblyToX1, bindings, cancellationToken); }
+        finally { Gate.Release(); }
+    }
+
     internal static async Task EndSession()
     {
         await Gate.WaitAsync();

@@ -51,7 +51,7 @@ internal sealed class StepSession
         catch (McpException) { throw new McpException(Invalid); }
     }
 
-    private sealed record VerifiedImport(string SourceSha256, byte[] Raw, AssemblyTools.StepManifest Document,
+    internal sealed record VerifiedImport(string SourceSha256, byte[] Raw, AssemblyTools.StepManifest Document,
         Dictionary<string, byte[]> Contents);
 
     private async Task<VerifiedImport> ReadImport(string path, string manifestSha256, CancellationToken token,
@@ -126,7 +126,7 @@ internal sealed class StepSession
         });
     }
 
-    private static SwissTools.StepPart[] SwissParts(VerifiedImport input, CancellationToken token) =>
+    internal static SwissTools.StepPart[] SwissParts(VerifiedImport input, CancellationToken token) =>
         Measure(input, token).Select(p =>
             new SwissTools.StepPart(p.NodeId, p.Model, p.Sha256, p.Geometry.Points)).ToArray();
 
@@ -138,6 +138,15 @@ internal sealed class StepSession
         return localize
             ? SwissTools.LocalizeStep(setup, assemblyToX1, bindings, input.SourceSha256, manifestSha256, parts)
             : SwissTools.PreviewStep(setup, assemblyToX1, bindings, input.SourceSha256, manifestSha256, parts);
+    }
+
+    internal async Task<string> CreateSwissDraft(string path, string manifestSha256, JsonElement setup,
+        JsonElement assemblyToX1, JsonElement bindings, CancellationToken token)
+    {
+        var input = await ReadImport(path, manifestSha256, token, confirmed: true);
+        var job = new SwissWorker.Job(input.SourceSha256, manifestSha256, input.Raw, input.Contents,
+            setup, assemblyToX1, bindings);
+        return await SwissWorker.Create(job, token);
     }
 
     internal async Task<string> CreateSwissImages(string path, string manifestSha256, JsonElement setup,

@@ -1,0 +1,200 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
+using System.Xml;
+using ModelContextProtocol;
+
+namespace MachineMakerMcp;
+
+internal static class SwissOutput
+{
+    internal const string Version = "mm.swiss-files/1";
+    private const string Error = "SWISS_OUTPUT_INVALID";
+
+    internal static async Task<MillingInventory> Verify(string folder, string id, string guid, string editorVersion,
+        double initial, double design, IReadOnlyDictionary<string, byte[]> images, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (id is null || !Regex.IsMatch(id, @"\AMM_[0-9a-f]{32}\z") ||
+            !Guid.TryParseExact(guid, "B", out var value) || value == Guid.Empty ||
+            (guid.Length != 38 || guid[0] != '{' || guid[^1] != '}') ||
+            string.IsNullOrWhiteSpace(editorVersion) ||
+            !InRange(initial) || !InRange(design) || images is null || images.Count != 2 ||
+            !images.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(["AxisB", "AxisX1"]))
+            throw new InvalidDataException(Error);
+
+        string xml = id + ".xml";
+        string[] paths = ["Images/AxisB.osd", "Images/AxisX1.osd", xml];
+        var entries = new MillingInventory.Entry[paths.Length];
+        try
+        {
+            folder = LocalSnapshot.LocalPath(Path.TrimEndingDirectorySeparator(folder), Error);
+            CheckFileSet(folder, xml, token);
+            for (int i = 0; i < paths.Length; i++)
+            {
+                string path = paths[i];
+                bool isXml = path == xml;
+                string local = LocalSnapshot.LocalPath(Path.Combine(folder, path), Error);
+                byte[] saved = await LocalSnapshot.Read(local, "SWISS_OUTPUT", token,
+                    isXml ? MillingInventory.SmallLimit : MillingInventory.ImageLimit);
+                if (isXml) VerifyXml(saved, id, guid, editorVersion, initial, design);
+                else VerifyImage(images[path[7..^4]], saved, token);
+                entries[i] = new(path, saved.Length, Convert.ToHexStringLower(SHA256.HashData(saved)));
+            }
+            CheckFileSet(folder, xml, token);
+            return new MillingInventory(Version, entries);
+        }
+        catch (Exception ex) when (ex is McpException or XmlException or UnauthorizedAccessException or ArgumentException ||
+            (ex is IOException && ex is not InvalidDataException))
+        {
+            throw new InvalidDataException(Error, ex);
+        }
+    }
+
+    private static bool InRange(double angle) => angle is >= 0 and <= 90;
+
+    private static void CheckFileSet(string folder, string xml, CancellationToken token)
+    {
+        void Check(string directory, string[] files, bool expectImages)
+        {
+            var info = new DirectoryInfo(directory);
+            if (!info.Exists || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new InvalidDataException(Error);
+            var pending = files.ToHashSet(StringComparer.Ordinal);
+            foreach (var item in info.EnumerateFileSystemInfos())
+            {
+                token.ThrowIfCancellationRequested();
+                if (item.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    throw new InvalidDataException(Error);
+                if (expectImages && item is DirectoryInfo images && item.Name == "Images")
+                {
+                    Check(images.FullName, ["AxisB.osd", "AxisX1.osd"], false);
+                    expectImages = false;
+                }
+                else if (item is not FileInfo || !pending.Remove(item.Name))
+                    throw new InvalidDataException(Error);
+            }
+            if (expectImages || pending.Count != 0) throw new InvalidDataException(Error);
+        }
+
+        Check(folder, [xml], true);
+    }
+
+    private static void VerifyXml(byte[] bytes, string id, string guid, string editorVersion,
+        double initial, double design)
+    {
+        using var buffer = new MemoryStream(bytes, writable: false);
+        using var reader = XmlReader.Create(buffer, new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersInDocument = MillingInventory.SmallLimit
+        });
+        var document = new XmlDocument { XmlResolver = null };
+        document.Load(reader);
+
+        if (document.DocumentElement is not { Name: "SCCollection", NamespaceURI: "" } root)
+            throw new InvalidDataException(Error);
+        var machine = Single(root, "SCType[@Type='SwissLathe2ChannelTemplate']");
+        foreach (XmlElement sibling in root.ChildNodes.OfType<XmlElement>())
+        {
+            if (sibling != machine && (sibling.Name != "SCType" || sibling.NamespaceURI != "" ||
+                sibling.GetAttribute("ID") != "SchemeContentHash"))
+                throw new InvalidDataException(Error);
+        }
+        if (root.SelectNodes("SCType[@ID='SchemeContentHash']")!.Count != 1 ||
+            machine.GetAttribute("ID") != id || machine.GetAttribute("Caption") != id ||
+            machine.GetAttribute("Enabled") != "True" ||
+            Default(machine, "GUID") != guid || Default(machine, "Name") != id)
+            throw new InvalidDataException(Error);
+
+        var schema = Single(machine, "Schema");
+        if (Default(schema, "SCType[@ID='MechanismType']") != "SwissType2FBMachine")
+            throw new InvalidDataException(Error);
+        var x1 = Single(Single(schema, "AxisY1"), "AxisX1");
+        var b = Single(x1, "AxisB");
+        if (root.SelectNodes(".//*[local-name()='ImageFile']")!.Count != 2 ||
+            Default(x1, "ImageFile") != @"Images\AxisX1.osd" || Default(b, "ImageFile") != @"Images\AxisB.osd")
+            throw new InvalidDataException(Error);
+
+        var dimensions = Single(machine, "MachineDimensions");
+        var center = Single(dimensions, "BAxis");
+        if (Default(center, "Enabled") != "True") throw new InvalidDataException(Error);
+        Number(center, "CenterX", 12.5);
+        Number(center, "CenterY", -25.25);
+        Number(center, "CenterZ", 37.75);
+        VerifyTool(dimensions, "LatheTools", 7);
+        VerifyTool(dimensions, "AxialTools", 11);
+        Number(Single(dimensions, "AxialTools"), "Thickness", 10);
+
+        var joint = Single(Single(machine, "MachineStateParameters"), "AxisBPos");
+        if (Default(joint, "AxisControl") != "Manual") throw new InvalidDataException(Error);
+        Number(joint, "Min", 0);
+        Number(joint, "Max", 90);
+        Number(joint, "InitialValue", initial);
+        // The serializer omits DesignTimeValue at its default of zero.
+        if (design != 0 || joint.SelectSingleNode("DesignTimeValue") != null)
+            Number(joint, "DesignTimeValue", design);
+        EditorBuild.VerifyXml(machine, editorVersion);
+    }
+
+    private static XmlElement Single(XmlElement parent, string path)
+    {
+        var nodes = parent.SelectNodes(path)!;
+        if (nodes.Count != 1 || nodes[0] is not XmlElement result)
+            throw new InvalidDataException(Error);
+        return result;
+    }
+
+    private static string Default(XmlElement parent, string path) => Single(parent, path).GetAttribute("DefaultValue");
+
+    private static void Number(XmlElement parent, string path, double expected)
+    {
+        if (!double.TryParse(Default(parent, path), NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ||
+            value != expected)
+            throw new InvalidDataException(Error);
+    }
+
+    private static void VerifyTool(XmlElement dimensions, string group, int number)
+    {
+        var tool = Single(Single(dimensions, group), "Tool1");
+        if (Default(tool, "Enabled") != "True") throw new InvalidDataException(Error);
+        Number(tool, "N", number);
+    }
+
+    private static void VerifyImage(byte[] expected, byte[] saved, CancellationToken token)
+    {
+        if (expected is not { Length: > 0 and <= MillingInventory.ImageLimit }) throw new InvalidDataException(Error);
+        int matrix = MatrixOffset(expected, token);
+        // The native writer can change the last bits of the rotation, never the record position or mesh.
+        int end = matrix + 16 * sizeof(double);
+        if (saved.Length != expected.Length || !expected.AsSpan(0, matrix).SequenceEqual(saved.AsSpan(0, matrix)) ||
+            !expected.AsSpan(end).SequenceEqual(saved.AsSpan(end)))
+            throw new InvalidDataException(Error);
+        for (int i = matrix; i < end; i += sizeof(double))
+        {
+            double before = BinaryPrimitives.ReadDoubleLittleEndian(expected.AsSpan(i));
+            double after = BinaryPrimitives.ReadDoubleLittleEndian(saved.AsSpan(i));
+            if (!(Math.Abs(before - after) <= 1e-8)) throw new InvalidDataException(Error);
+        }
+    }
+
+    private static int MatrixOffset(ReadOnlySpan<byte> bytes, CancellationToken token)
+    {
+        const int headerSize = 105;
+        if (bytes.Length < headerSize ||
+            bytes[..100].IndexOf("OpenGL stream file (version 2.00)"u8) < 0 ||
+            BinaryPrimitives.ReadInt32LittleEndian(bytes[101..]) != 2)
+            throw new InvalidDataException(Error);
+        int matrix = -1;
+        for (int offset = headerSize; offset < bytes.Length; offset = MachineTools.NextRecord(bytes, offset))
+        {
+            token.ThrowIfCancellationRequested();
+            if (bytes[offset] != 7) continue;
+            if (matrix >= 0) throw new InvalidDataException(Error);
+            matrix = offset + 1;
+        }
+        return matrix >= 0 ? matrix : throw new InvalidDataException(Error);
+    }
+}

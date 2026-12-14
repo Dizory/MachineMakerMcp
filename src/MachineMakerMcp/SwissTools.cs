@@ -10,7 +10,7 @@ namespace MachineMakerMcp;
 public static class SwissTools
 {
     private sealed record Setup(double InitialDeg, double DesignDeg, double[] CenterInX1Mm, double ThicknessMm);
-    private sealed record ManualB(double EffectiveDeg, double[] AxisB, double[] Lathe7, double[] Axial11,
+    internal sealed record ManualB(double EffectiveDeg, double[] AxisB, double[] Lathe7, double[] Axial11,
         double[] PredictedCounter11, double[] FixedTransform, double[] RotatingTransform);
     private sealed record NeutralPoses(string Frame, string Units, Placement[] Placements);
     private sealed record Placement(string NodeId, string Branch, double[] MatrixRowMajor);
@@ -240,7 +240,7 @@ public static class SwissTools
         return matrix;
     }
 
-    private static ManualB CalculateManualB(JsonElement setup)
+    internal static ManualB CalculateManualB(JsonElement setup)
     {
         if (setup.ValueKind != JsonValueKind.Object) throw new McpException("SWISS_B_FORMAT");
         Setup p;
