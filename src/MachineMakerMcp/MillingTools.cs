@@ -22,7 +22,7 @@ public static class MillingTools
      Description("Создать черновик трёхосевой схемы Base → Y → X и Base → Z в новой временной папке. Каждое обращение создаёт отдельную копию. Для проверки входов используйте check_milling_export, для проверки шаблона — check_milling_resources. Проверяется чтение в MachineCore, без запуска СПРУТКАМ, проверки движений и CH.")]
     public static async Task<string> CreateMillingDraft(
         [Description("Полный локальный путь к *.mm.json с units=mm и SHA-256 моделей")] string path,
-        [Description("Объект с nodes и bindings как в check_milling_export.")] JsonElement layout,
+        [Description("Объект с nodes и bindings как в check_milling_export." + AssemblyTools.PinDescription)] JsonElement layout,
         [Description("Объект с units=mm и placements как в preview_machine_placements.")] JsonElement poses,
         CancellationToken cancellationToken,
         [Description("Оси с намеренно пустыми OSD, как в check_milling_export. Например, [\"Y\"].")] string[]? allowEmptyAxes = null,
@@ -84,6 +84,7 @@ public static class MillingTools
                 string error = (await errors).Trim();
                 if (worker.ExitCode != 0)
                     throw new McpException(error is "MILLING_INPUT_REJECTED" or "OSD_DIGEST_MISMATCH"
+                        or "LAYOUT_FORMAT" or "LAYOUT_MANIFEST_MISMATCH"
                         or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH" or "OSD_CONTENT_MISMATCH"
                         ? error : "MILLING_WORKER_FAILED");
                 var draft = JsonSerializer.Deserialize<Draft>(text, JsonSerializerOptions.Web);

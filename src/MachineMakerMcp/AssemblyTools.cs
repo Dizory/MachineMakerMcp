@@ -25,27 +25,49 @@ public static class AssemblyTools
         AllowDuplicateProperties = false
     };
 
-    private static async Task<Manifest> ReadManifest(string path, CancellationToken cancellationToken)
+    private static async Task<Manifest> ReadManifest(string path, CancellationToken cancellationToken,
+        JsonElement layout = default)
     {
         if (!Path.IsPathFullyQualified(path) || !path.EndsWith(".mm.json", StringComparison.OrdinalIgnoreCase)
             || Path.GetFullPath(path).StartsWith(@"\\", StringComparison.Ordinal))
             throw new McpException("ASSEMBLY_PATH");
         await using var file = File.OpenRead(path);
-        if (file.Length is < 2 or > 4 * 1024 * 1024) throw new McpException("ASSEMBLY_SIZE");
+        long length = file.Length;
+        if (length is < 2 or > 4 * 1024 * 1024) throw new McpException("ASSEMBLY_SIZE");
+        var bytes = new byte[(int)length];
+        await file.ReadExactlyAsync(bytes, cancellationToken);
         Manifest document;
         try
         {
-            document = await JsonSerializer.DeserializeAsync<Manifest>(file, Json, cancellationToken)
+            // Skip a UTF-8 BOM only for parsing. The digest covers this exact snapshot, including the BOM.
+            int offset = bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0;
+            document = JsonSerializer.Deserialize<Manifest>(bytes.AsSpan(offset), Json)
                 ?? throw new JsonException();
         }
         catch (JsonException) { throw new McpException("ASSEMBLY_FORMAT"); }
         Validate(document);
+        cancellationToken.ThrowIfCancellationRequested();
+        CheckManifestPin(layout, bytes);
         return document;
+    }
+
+    internal const string PinDescription = " Необязательный layout.manifestSha256 — SHA-256 исходных байтов манифеста, 64 строчные шестнадцатеричные цифры.";
+
+    private static void CheckManifestPin(JsonElement layout, byte[] bytes)
+    {
+        if (layout.ValueKind != JsonValueKind.Object || !layout.TryGetProperty("manifestSha256", out var pin))
+            return;
+        if (layout.EnumerateObject().Count(p => p.NameEquals("manifestSha256")) != 1 ||
+            pin.ValueKind != JsonValueKind.String || pin.GetString() is not { Length: 64 } expected ||
+            !expected.All(char.IsAsciiHexDigitLower))
+            throw new McpException("LAYOUT_FORMAT");
+        if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != expected)
+            throw new McpException("LAYOUT_MANIFEST_MISMATCH");
     }
 
     private sealed record LayoutNode(string Id, string? Parent);
     private sealed record Binding(string NodeId, string Target);
-    private sealed record Layout(LayoutNode[] Nodes, Binding[] Bindings);
+    private sealed record Layout(LayoutNode[] Nodes, Binding[] Bindings, JsonElement ManifestSha256 = default);
     private sealed record Assignment(string NodeId, string Model, string Target);
     private sealed record ModelResult(string Path, string Ch, string Status, JsonElement? Mesh);
 
@@ -53,10 +75,10 @@ public static class AssemblyTools
      Description("Проверить дерево Base, X, Y, Z и привязки вхождений mm.assembly/1. Читает только манифест. Не проверяет OSD, движения или готовность станка.")]
     public static async Task<string> PreviewMachineLayout(
         [Description("Полный локальный путь к файлу *.mm.json")] string path,
-        [Description("Объект с nodes [{id,parent}] и bindings [{nodeId,target}]. Корень Base с parent=null. Для каждого узла сборки с моделью нужна одна привязка.")] JsonElement layout,
+        [Description("Объект с nodes [{id,parent}] и bindings [{nodeId,target}]. Корень Base с parent=null. Для каждого узла сборки с моделью нужна одна привязка." + PinDescription)] JsonElement layout,
         CancellationToken cancellationToken)
     {
-        var document = await ReadManifest(path, cancellationToken);
+        var document = await ReadManifest(path, cancellationToken, layout);
         var (nodes, assignments) = BindLayout(document, layout);
         return JsonSerializer.Serialize(new
         {
@@ -112,11 +134,11 @@ public static class AssemblyTools
      Description("Проверить привязки и заданные локальные позы вхождений в миллиметрах. Читает только манифест. Не проверяет OSD и кинематику.")]
     public static async Task<string> PreviewMachinePlacements(
         [Description("Полный локальный путь к *.mm.json с units=mm")] string path,
-        [Description("Объект с nodes и bindings как в preview_machine_layout.")] JsonElement layout,
+        [Description("Объект с nodes и bindings как в preview_machine_layout." + PinDescription)] JsonElement layout,
         [Description("Объект с units=mm и placements [{nodeId,matrixRowMajor}]. На каждое вхождение одна итоговая матрица из сетки в систему узла. 16 чисел по строкам, перенос в последнем столбце.")] JsonElement poses,
         CancellationToken cancellationToken)
     {
-        var document = await ReadManifest(path, cancellationToken);
+        var document = await ReadManifest(path, cancellationToken, layout);
         var (nodes, assignments) = BindLayout(document, layout);
         var matrices = BindPoses(document, assignments, poses);
         return JsonSerializer.Serialize(new
@@ -189,12 +211,12 @@ public static class AssemblyTools
      Description("Пересчитать заданные в Base статические позы сеток в локальные poses для MillMachine_3d_Z_Tool_YX_Workpiece. Читает только манифест. Не определяет позы CAD, положение движущихся осей или систему координат детали.")]
     public static async Task<string> LocalizeMillingPoses(
         [Description("Полный локальный путь к *.mm.json с units=mm")] string path,
-        [Description("Дерево Base → Y → X и Base → Z с bindings.")] JsonElement layout,
+        [Description("Дерево Base → Y → X и Base → Z с bindings." + PinDescription)] JsonElement layout,
         [Description("Объект с frame=Base, units=mm, placements [{nodeId,matrixRowMajor}]. Матрица из сетки в Base, 16 чисел по строкам. Используйте только для исходных поз в Base.")] JsonElement basePoses,
         CancellationToken cancellationToken,
         [Description(FixedDescription)] string[]? fixedNodeIds = null)
     {
-        var document = await ReadManifest(path, cancellationToken);
+        var document = await ReadManifest(path, cancellationToken, layout);
         var (nodes, assignments) = BindLayout(document, layout);
         if (!IsMillingTree(nodes)) throw new McpException("TEMPLATE_TREE");
         if (HasRepeatedTarget(assignments, FixedImages(assignments, fixedNodeIds))) throw new McpException("TARGET_REUSED");
@@ -222,13 +244,13 @@ public static class AssemblyTools
      Description("Проверить входы для трёхосевой схемы Base → Y → X и Base → Z. Читает манифест и OSD. Возвращает inputsAccepted, blockers и план копирования. Файлы не создаёт.")]
     public static async Task<string> CheckMillingExport(
         [Description("Полный локальный путь к *.mm.json с units=mm и SHA-256 моделей")] string path,
-        [Description("Объект с nodes и bindings как в preview_machine_layout.")] JsonElement layout,
+        [Description("Объект с nodes и bindings как в preview_machine_layout." + PinDescription)] JsonElement layout,
         [Description("Объект с units=mm и placements как в preview_machine_placements.")] JsonElement poses,
         CancellationToken cancellationToken,
         [Description("Оси X, Y, Z, для которых допустим исправный OSD без сетки только в прямом назначении.")] string[]? allowEmptyAxes = null,
         [Description(FixedDescription)] string[]? fixedNodeIds = null)
     {
-        var document = await ReadManifest(path, cancellationToken);
+        var document = await ReadManifest(path, cancellationToken, layout);
         var (nodes, assignments) = BindLayout(document, layout);
         var matrices = BindPoses(document, assignments, poses);
         var children = FixedImages(assignments, fixedNodeIds);
@@ -298,10 +320,10 @@ public static class AssemblyTools
      Description("Проверить привязки Base, X, Y, Z и прочитать уникальные OSD по SHA-256. Сверить geometryChecked, units, assemblyComplete и diagnostics. Не проверяет CH или кинематику.")]
     public static async Task<string> InspectMachineLayout(
         [Description("Полный локальный путь к файлу *.mm.json рядом с OSD")] string path,
-        [Description("Как в preview_machine_layout. Объект с nodes [{id,parent}] и bindings [{nodeId,target}].")] JsonElement layout,
+        [Description("Как в preview_machine_layout. Объект с nodes [{id,parent}] и bindings [{nodeId,target}]." + PinDescription)] JsonElement layout,
         CancellationToken cancellationToken)
     {
-        var document = await ReadManifest(path, cancellationToken);
+        var document = await ReadManifest(path, cancellationToken, layout);
         var (nodes, assignments) = BindLayout(document, layout);
         var (models, complete) = await InspectModels(path, document, cancellationToken);
         var byPath = models.ToDictionary(m => m.Path, StringComparer.Ordinal);

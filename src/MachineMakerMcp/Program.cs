@@ -11,8 +11,10 @@ if (args is ["--milling-worker"])
         string code = ex switch
         {
             InvalidDataException e when e.Message is "MILLING_INPUT_REJECTED" or "OSD_DIGEST_MISMATCH"
+                or "LAYOUT_FORMAT"
                 or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH"
                 or "OSD_CONTENT_MISMATCH" => e.Message,
+            ModelContextProtocol.McpException { Message: "LAYOUT_MANIFEST_MISMATCH" } => "LAYOUT_MANIFEST_MISMATCH",
             System.Text.Json.JsonException or ModelContextProtocol.McpException => "MILLING_INPUT_REJECTED",
             _ => "MILLING_WORKER_FAILED"
         };

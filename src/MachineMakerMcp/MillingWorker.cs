@@ -13,8 +13,18 @@ internal static class MillingWorker
     private const string Scheme = "Assets.Scripts.Serialization.MachineScheme.";
     private sealed record Image(string Target, byte[] Bytes, double[] Matrix, bool EmptyAxis);
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-    private sealed record Job(string Path, JsonElement Layout, JsonElement Poses,
+    private sealed record Job(string Path, [property: JsonConverter(typeof(LayoutReader))] JsonElement Layout, JsonElement Poses,
         string[]? AllowEmptyAxes = null, string[]? FixedNodeIds = null);
+
+    // Let the same strict layout parser as the stdio tools classify duplicate keys.
+    private sealed class LayoutReader : JsonConverter<JsonElement>
+    {
+        public override JsonElement Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
+            JsonElement.ParseValue(ref reader);
+
+        public override void Write(Utf8JsonWriter writer, JsonElement value, JsonSerializerOptions options) =>
+            value.WriteTo(writer);
+    }
 
     internal static async Task Run()
     {
@@ -26,8 +36,19 @@ internal static class MillingWorker
         var job = await JsonSerializer.DeserializeAsync<Job>(Console.OpenStandardInput(), options)
             ?? throw new JsonException();
         var path = job.Path;
-        var json = await AssemblyTools.CheckMillingExport(path, job.Layout, job.Poses, CancellationToken.None,
-            job.AllowEmptyAxes, job.FixedNodeIds);
+        string json;
+        try
+        {
+            json = await AssemblyTools.CheckMillingExport(path, job.Layout, job.Poses, CancellationToken.None,
+                job.AllowEmptyAxes, job.FixedNodeIds);
+        }
+        catch (ModelContextProtocol.McpException ex) when (ex.Message == "LAYOUT_FORMAT" &&
+            job.Layout.ValueKind == JsonValueKind.Object &&
+            job.Layout.EnumerateObject().Any(p => p.Name.Equals("manifestSha256", StringComparison.OrdinalIgnoreCase)))
+        {
+            // Legacy jobs without the pin retain their existing MILLING_INPUT_REJECTED mapping.
+            throw new InvalidDataException("LAYOUT_FORMAT", ex);
+        }
         using var checkedPlan = JsonDocument.Parse(json);
         var plan = checkedPlan.RootElement;
         if (!plan.GetProperty("inputsAccepted").GetBoolean())

@@ -42,6 +42,12 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 ## Предварительная проверка привязок MM-09
 
+Для сохранённого плана укажите в объекте `layout` необязательное поле `manifestSha256`. После проверки назначений сохраните SHA-256 исходных байтов соответствующего `*.mm.json` вместе с планом и позами. В PowerShell значение можно получить командой `(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()`. При повторном использовании передавайте именно сохранённое значение. В [общем примере](https://github.com/Dizory/MachineMaker19-Research/tree/4b7c7b8128c696f0744819f85bbfd61334a0778b/contracts/layout/manifest-pin) план подходит к A и отклоняется для B, хотя имена и пути совпадают.
+
+Поле поддерживают `preview_machine_layout`, `inspect_machine_layout`, `preview_machine_placements`, `localize_milling_poses`, `check_milling_export` и `create_milling_draft`. Передавайте один и тот же план при проверке и записи. Сервер вычисляет SHA-256 по тем же байтам, из которых разбирает манифест, включая BOM и переводы строк. Нужны ровно 64 символа `[0-9a-f]`. При ошибке формата, повторе ключа или явном null возвращается `LAYOUT_FORMAT`.
+
+При `LAYOUT_MANIFEST_MISMATCH` сервер останавливается до проверки назначений, поз и чтения OSD. Сверьте заново вхождения, оси, позы и список `fixedNodeIds` до сохранения нового хеша. Без поля действует прежнее поведение. При замене всего экспорта на том же пути старый план без хеша может назначить детали неверным осям. Проверка самих OSD по хешам в манифесте выполняется отдельно.
+
 В ветке `integration/mm-tools-v1` инструмент `preview_machine_layout` принимает полный локальный путь `path` к манифесту `*.mm.json` и объект `layout`. Для проверки возьмите [общий пример и ожидаемый ответ](https://github.com/Dizory/MachineMaker19-Research/tree/integration/mm-tools-v1/contracts/layout). В аргумент `layout` передайте содержимое `layout.json` как объект JSON.
 
 Для проверки положения каждой детали вызовите `preview_machine_placements` с теми же аргументами и объектом `poses` из [poses.json](https://github.com/Dizory/MachineMaker19-Research/blob/integration/mm-tools-v1/contracts/layout/poses.json). В обоих входах нужны миллиметры. Для каждого `nodeId` задайте итоговую матрицу из системы сетки в систему целевого узла, 16 чисел по строкам, перенос в последнем столбце. Отражение, масштаб и сдвиг углов между осями недопустимы. Проверка читает только манифест и не создаёт схему.
