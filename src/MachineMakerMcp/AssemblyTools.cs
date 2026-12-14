@@ -115,6 +115,20 @@ public static class AssemblyTools
     {
         var document = await ReadManifest(path, cancellationToken);
         var (nodes, assignments) = BindLayout(document, layout);
+        var matrices = BindPoses(document, assignments, poses);
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.placement-preview/1", document.Units, nodes,
+            assignments = assignments.Select(a => new
+            {
+                a.NodeId, a.Model, a.Target, matrixRowMajor = matrices[a.NodeId]
+            }),
+            document.Diagnostics, geometryChecked = false, kinematicsChecked = false
+        }, Json);
+    }
+
+    private static Dictionary<string, double[]> BindPoses(Manifest document, Assignment[] assignments, JsonElement poses)
+    {
         PosePlan plan;
         try { plan = poses.Deserialize<PosePlan>(Json) ?? throw new JsonException(); }
         catch (JsonException) { throw new McpException("POSE_FORMAT"); }
@@ -129,14 +143,44 @@ public static class AssemblyTools
             if (!IsRigid(item.MatrixRowMajor)) throw new McpException("POSE_MATRIX");
         }
         if (matrices.Count != ids.Count) throw new McpException("POSE_INCOMPLETE");
+        return matrices;
+    }
+
+    [McpServerTool(Name = "check_milling_export", ReadOnly = true),
+     Description("Проверить входы для трёхосевой схемы Base → Y → X и Base → Z. Читает манифест и OSD. Возвращает inputsAccepted, blockers и план копирования. Файлы не создаёт.")]
+    public static async Task<string> CheckMillingExport(
+        [Description("Полный локальный путь к *.mm.json с units=mm и SHA-256 моделей")] string path,
+        [Description("Объект с nodes и bindings как в preview_machine_layout.")] JsonElement layout,
+        [Description("Объект с units=mm и placements как в preview_machine_placements.")] JsonElement poses,
+        CancellationToken cancellationToken)
+    {
+        var document = await ReadManifest(path, cancellationToken);
+        var (nodes, assignments) = BindLayout(document, layout);
+        var matrices = BindPoses(document, assignments, poses);
+        var (models, _) = await InspectModels(path, document, cancellationToken);
+        var byPath = models.ToDictionary(m => m.Path, StringComparer.Ordinal);
+        var hashes = document.Models.ToDictionary(m => m.Path, m => m.Sha256, StringComparer.Ordinal);
+        var blockers = new List<string>();
+        if (nodes.Any(n => n.Parent != (n.Id switch { "Base" => null, "X" => "Y", _ => "Base" })))
+            blockers.Add("TEMPLATE_TREE");
+        if (assignments.DistinctBy(a => a.Target).Count() != assignments.Length) blockers.Add("TARGET_REUSED");
+        if (document.Diagnostics.Length > 0) blockers.Add("SOURCE_DIAGNOSTICS");
+        if (models.Any(m => m.Ch == "error")) blockers.Add("CH_ERROR");
+        if (models.Any(m => m.Status is not ("ok" or "OSD_NO_PRIMITIVES"))) blockers.Add("MODEL_UNAVAILABLE");
+        if (models.Any(m => m.Status == "OSD_NO_PRIMITIVES" ||
+            m.Status == "ok" && (m.Mesh is not { } mesh || mesh.GetProperty("vertices").GetInt32() == 0)))
+            blockers.Add("EMPTY_MESH");
         return JsonSerializer.Serialize(new
         {
-            schema = "mm.placement-preview/1", document.Units, nodes,
+            schema = "mm.milling-export-check/1", template = "MillMachine_3d_Z_Tool_YX_Workpiece",
+            inputsAccepted = blockers.Count == 0, blockers, document.Units, nodes,
             assignments = assignments.Select(a => new
             {
-                a.NodeId, a.Model, a.Target, matrixRowMajor = matrices[a.NodeId]
+                a.NodeId, a.Model, a.Target, matrixRowMajor = matrices[a.NodeId],
+                sha256 = hashes[a.Model], byPath[a.Model].Status, byPath[a.Model].Ch,
+                image = $"Images/{a.Target}.osd"
             }),
-            document.Diagnostics, geometryChecked = false, kinematicsChecked = false
+            document.Diagnostics, chChecked = false, kinematicsChecked = false
         }, Json);
     }
 
