@@ -10,6 +10,10 @@ public sealed class SwissOsdImageTests
     private const string Rotating = "/Items/0";
     private const string Fixed = "/Items/0/Items/0";
     private const string Extra = "/Items/1";
+    private const int MeshMatrixOffset = 171;
+    private const int MeshPayloadOffset = 299;
+    private const int PointSnapSize = 49;
+    private static readonly double[] SourcePose = [1,0,0,3, 0,1,0,-7, 0,0,1,11, 0,0,0,1];
 
     [Fact]
     public void SkeletonUsesOnlyThePinnedPairAndKeepsManualBSettings()
@@ -105,8 +109,189 @@ public sealed class SwissOsdImageTests
         Assert.Equal("OSD_DIGEST_MISMATCH", exception.Message);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GroupsMeshPayloadsInManifestOrderAndPreservesSingleton(bool emptySingleton)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var package = GroupingPackage(emptySingleton: emptySingleton);
+        using var output = await Create(package, Bindings("fixed", 3), 90, 0, groupByBranch: true);
+
+        JsonElement[] images = output.Root.GetProperty("images").EnumerateArray().ToArray();
+        Assert.Equal("mm.swiss-osd-images/2", output.Root.GetProperty("schema").GetString());
+        Assert.Equal(2, images.Length);
+        JsonElement rotating = Assert.Single(images, image => image.GetProperty("branch").GetString() == "rotating");
+        JsonElement fixedImage = Assert.Single(images, image => image.GetProperty("branch").GetString() == "fixed");
+        double[] rotatingPose = [0,0,-1,-36, 1,0,0,25, 0,-1,0,9, 0,0,0,1];
+        double[] fixedPose = [0,-1,0,17, 1,0,0,23, 0,0,1,41, 0,0,0,1];
+        byte[] singleton = File.ReadAllBytes(package.ModelPath);
+        string singletonStatus = emptySingleton ? "METADATA_ONLY" : "ok";
+        int singletonSnapCount = emptySingleton ? 0 : 1;
+        Assert.Collection(rotating.GetProperty("sources").EnumerateArray(),
+            source => AssertSource(source, Rotating, "shared.osd", singleton, singletonStatus, singletonSnapCount));
+        AssertGroupedImage(output, rotating, "AxisB", singletonStatus, rotatingPose, singletonSnapCount,
+            emptySingleton ? null : Digest(singleton[^PointSnapSize..]));
+        byte[] singletonImage = File.ReadAllBytes(Path.Combine(output.Directory, "AxisB.osd"));
+        Assert.Equal(singleton[..106], singletonImage[..106]);
+        Assert.Equal(singleton[234..], singletonImage[234..]);
+        for (int row = 0; row < 4; row++)
+            for (int column = 0; column < 4; column++)
+                Assert.Equal(rotatingPose[4 * row + column], BinaryPrimitives.ReadDoubleLittleEndian(
+                    singletonImage.AsSpan(106 + (4 * column + row) * sizeof(double))));
+
+        byte[] first = package.ReadModel("first.osd");
+        byte[] second = package.ReadModel("second.osd");
+        Assert.Collection(fixedImage.GetProperty("sources").EnumerateArray(),
+            source => AssertSource(source, Fixed, "first.osd", first, "ok", 1),
+            source => AssertSource(source, Extra, "second.osd", second, "ok", 1));
+        byte[] snapRecords = [.. first[^PointSnapSize..], .. second[^PointSnapSize..]];
+        AssertGroupedImage(output, fixedImage, "AxisX1", "ok", fixedPose, 2, Digest(snapRecords));
+
+        byte[] expectedFixed = [.. first, .. second[MeshPayloadOffset..]];
+        double[] union = [-4, -1, -3, 6, 8, 5];
+        for (int i = 0; i < union.Length; i++)
+            BinaryPrimitives.WriteDoubleLittleEndian(expectedFixed.AsSpan(106 + i * sizeof(double)), union[i]);
+        WriteMatrix(expectedFixed, MeshMatrixOffset, fixedPose);
+        Assert.Equal(expectedFixed, File.ReadAllBytes(Path.Combine(output.Directory, "AxisX1.osd")));
+    }
+
+    [Fact]
+    public void RepeatedUnboxedMembersKeepDuplicatesAndRespectTheOutputLimit()
+    {
+        byte[] mesh = MeshWithSnap([[0,0,0], [1,0,0], [0,1,0]], SourcePose, [1,0,0], 1);
+        byte[] unboxed = [.. mesh[..105], .. mesh[170..]];
+        byte[] expected = [.. unboxed, .. unboxed[234..]];
+        Assert.Equal(expected, SwissOsdGroup.Combine([unboxed, unboxed], default));
+
+        byte[] large = [.. unboxed[..234], .. Enumerable.Repeat(unboxed[234..], 1024).SelectMany(b => b)];
+        var error = Assert.Throws<McpException>(() =>
+            SwissOsdGroup.Combine(Enumerable.Repeat(large, 256).ToArray(), default));
+        Assert.Equal("SWISS_OSD_GROUP_SIZE", error.Message);
+    }
+
+    [Theory]
+    [InlineData("color")]
+    [InlineData("normal")]
+    [InlineData("shade")]
+    [InlineData("odd-line")]
+    [InlineData("box-tail")]
+    [InlineData("bounds")]
+    [InlineData("header")]
+    public void RejectsUnsupportedGroupedStreams(string change)
+    {
+        byte[] mesh = MeshWithSnap([[0,0,0], [1,0,0], [0,1,0]], SourcePose, [1,0,0], 1);
+        byte[] second = (byte[])mesh.Clone();
+        int color = MeshPayloadOffset + 5;
+        int normal = color + 13;
+        int lineVertex = normal + 4 * 13 + 1 + 5;
+        switch (change)
+        {
+            case "color": second = [.. mesh[..color], .. mesh[normal..]]; break;
+            case "normal": second = [.. mesh[..normal], .. mesh[(normal + 13)..]]; break;
+            case "shade": second = [.. mesh, 5, 0]; break;
+            case "odd-line": second = [.. mesh[..lineVertex], .. mesh[(lineVertex + 13)..]]; break;
+            case "box-tail": second[169] = 1; break;
+            case "bounds": BinaryPrimitives.WriteDoubleLittleEndian(second.AsSpan(106), 0.1); break;
+            case "header": second[90] = 1; break;
+        }
+        var error = Assert.Throws<McpException>(() => SwissOsdGroup.Combine([mesh, second], default));
+        Assert.Equal("SWISS_OSD_GROUP_PROFILE", error.Message);
+    }
+
+    [Fact]
+    public async Task RejectsGroupWithDifferentMatrices()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var package = GroupingPackage(differentMatrix: true);
+        await AssertGroupingError(package, Bindings("fixed", 3), "SWISS_OSD_GROUP_MATRIX", groupByBranch: true);
+    }
+
+    [Fact]
+    public async Task RejectsMetadataOnlyMemberOfMultiSourceGroup()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var package = GroupingPackage(emptySecond: true);
+        await AssertGroupingError(package, Bindings("fixed", 3), "SWISS_OSD_GROUP_PROFILE", groupByBranch: true);
+    }
+
+    [Fact]
+    public async Task RejectsGroupingWithoutBothBranches()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var package = GroupingPackage();
+        var bindings = JsonSerializer.SerializeToElement(new[] { Extra, Fixed, Rotating }
+            .Select(nodeId => new { nodeId, branch = "fixed" }));
+        await AssertGroupingError(package, bindings, "SWISS_OSD_PAIR_REQUIRED", groupByBranch: true);
+    }
+
+    [Fact]
+    public async Task RejectsMoreThanTwoOccurrencesWithoutGroupingOptIn()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var package = GroupingPackage();
+        await AssertGroupingError(package, Bindings("fixed", 3), "SWISS_OSD_PAIR_REQUIRED");
+    }
+
+    private static async Task AssertGroupingError(Package package, JsonElement bindings, string expected,
+        bool groupByBranch = false)
+    {
+        var error = await Assert.ThrowsAsync<McpException>(async () =>
+        {
+            using var output = await Create(package, bindings, groupByBranch: groupByBranch);
+        });
+        Assert.Equal(expected, error.Message);
+    }
+
+    private static Package GroupingPackage(bool emptySingleton = false, bool emptySecond = false,
+        bool differentMatrix = false)
+    {
+        double[] secondPose = [.. SourcePose];
+        if (differentMatrix) secondPose[3] += 1;
+        return new Package(emptySingleton ? SyntheticOsd([5, 0]) : SyntheticOsd(TriangleWithSnap()),
+            MeshWithSnap([[-4, 2, 1], [1, 2, 1], [0, 3, 5]], SourcePose, [0.25, 0.5, 0.75], 2),
+            emptySecond ? SyntheticOsd([5, 0]) :
+                MeshWithSnap([[2, -1, -3], [6, 0, 2], [2, 8, 2]], secondPose, [0.75, 0.5, 0.25], 7));
+    }
+
+    private static byte[] MeshWithSnap(double[][] vertices, double[] matrix, double[] color, double snapX)
+    {
+        byte[] mesh = OsdMeshWriter.Encode(new OsdMesh(vertices, [[0, 1, 2]]), matrix, "The CAM", color, default);
+        byte[] point = TriangleWithSnap()[^PointSnapSize..];
+        BinaryPrimitives.WriteDoubleLittleEndian(point.AsSpan(1), snapX);
+        return [.. mesh, .. point];
+    }
+
+    private static void AssertSource(JsonElement source, string node, string model, byte[] bytes,
+        string status, int snaps)
+    {
+        Assert.Equal(node, source.GetProperty("nodeId").GetString());
+        Assert.Equal(model, source.GetProperty("sourceModel").GetString());
+        Assert.Equal(Digest(bytes), source.GetProperty("sourceOsdSha256").GetString());
+        Assert.Equal(status, source.GetProperty("status").GetString());
+        Assert.Equal(snaps, source.GetProperty("snapCount").GetInt32());
+    }
+
+    private static void AssertGroupedImage(Output output, JsonElement image, string parent, string status,
+        double[] expectedMatrix, int snapCount, string? snapHash)
+    {
+        Assert.Equal(parent, image.GetProperty("parentId").GetString());
+        Assert.Equal(parent + ".osd", image.GetProperty("model").GetString());
+        Assert.Equal(status, image.GetProperty("status").GetString());
+        Assert.Equal(snapCount, image.GetProperty("snapCount").GetInt32());
+        Assert.Equal(expectedMatrix, image.GetProperty("localMatrixRowMajor").EnumerateArray()
+            .Select(value => value.GetDouble()));
+        byte[] file = File.ReadAllBytes(Path.Combine(output.Directory, parent + ".osd"));
+        Assert.Equal(Digest(file), image.GetProperty("sha256").GetString());
+        JsonElement snaps = image.GetProperty("snaps");
+        Assert.Equal(snapCount, snaps.GetProperty("points").GetInt32());
+        Assert.Equal(0, snaps.GetProperty("lines").GetInt32());
+        Assert.Equal(0, snaps.GetProperty("arcs").GetInt32());
+        Assert.Equal(snapHash, snaps.GetProperty("rawSha256").GetString());
+    }
+
     private static async Task<Output> Create(Package package, JsonElement bindings,
-        int initial = 0, int design = 0)
+        int initial = 0, int design = 0, bool groupByBranch = false)
     {
         var setup = JsonSerializer.SerializeToElement(new
         {
@@ -122,7 +307,7 @@ public sealed class SwissOsdImageTests
             matrixRowMajor = new[] { 0,-1,0,10, 1,0,0,20, 0,0,1,30, 0,0,0,1 }
         });
         return new Output(await OsdTools.CreateSwissOsdImages(package.ManifestPath, package.Pin,
-            setup, assemblyToX1, bindings));
+            setup, assemblyToX1, bindings, groupByBranch: groupByBranch));
     }
 
     private static JsonElement Bindings(string secondBranch, int count = 2)
@@ -193,6 +378,7 @@ public sealed class SwissOsdImageTests
         public string ManifestPath => Path.Combine(directory.FullName, "assembly.mm.json");
         public string ModelPath => Path.Combine(directory.FullName, "shared.osd");
         public string Pin { get; }
+        public byte[] ReadModel(string model) => File.ReadAllBytes(Path.Combine(directory.FullName, model));
         public byte[] Triangle { get; } = SyntheticOsd(TriangleWithSnap());
         public byte[] Metadata { get; } = SyntheticOsd([5, 0]);
 
@@ -206,20 +392,37 @@ public sealed class SwissOsdImageTests
                 new(Fixed, Rotating, "Неподвижная деталь", metadataOnly ? "metadata.osd" : "shared.osd"),
                 new(Extra, "", "Дополнительная деталь", "shared.osd")
             ];
-            Node[] nodes = [new("", null, "Сборка", null), .. occurrences.Take(count)];
+            Pin = WriteManifest(occurrences.Take(count));
+        }
+
+        public Package(byte[] singleton, byte[] first, byte[] second)
+        {
+            File.WriteAllBytes(ModelPath, singleton);
+            File.WriteAllBytes(Path.Combine(directory.FullName, "first.osd"), first);
+            File.WriteAllBytes(Path.Combine(directory.FullName, "second.osd"), second);
+            Pin = WriteManifest([
+                new(Rotating, "", "Поворотная деталь", "shared.osd"),
+                new(Fixed, Rotating, "Неподвижная деталь", "first.osd"),
+                new(Extra, "", "Дополнительная деталь", "second.osd")
+            ]);
+        }
+
+        private string WriteManifest(IEnumerable<Node> occurrences)
+        {
+            Node[] nodes = [new("", null, "Сборка", null), .. occurrences];
             var models = nodes
                 .Where(node => node.Model is not null)
-                .Select(node => node.Model)
+                .Select(node => node.Model!)
                 .Distinct()
                 .Select(path => new
                 {
-                    path, sha256 = Digest(path == "metadata.osd" ? Metadata : Triangle), ch = "not_requested"
+                    path, sha256 = Digest(ReadModel(path)), ch = "not_requested"
                 });
             byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(
                 new { schema = "mm.assembly/1", units = "mm", nodes, models, diagnostics = Array.Empty<object>() },
                 JsonSerializerOptions.Web);
             File.WriteAllBytes(ManifestPath, manifest);
-            Pin = Digest(manifest);
+            return Digest(manifest);
         }
 
         public void Dispose() => directory.Delete(recursive: true);
@@ -229,23 +432,27 @@ public sealed class SwissOsdImageTests
 
     private static byte[] SyntheticOsd(byte[] payload)
     {
-        double[] pose = [1,0,0,3, 0,1,0,-7, 0,0,1,11, 0,0,0,1];
         byte[] bytes = new byte[234 + payload.Length];
         "+ The CAM: OpenGL stream file (version 2.00)"u8.CopyTo(bytes);
         BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(101), 2);
         bytes[105] = 7;
+        WriteMatrix(bytes, 106, SourcePose);
+        payload.CopyTo(bytes, 234);
+        return bytes;
+    }
+
+    private static void WriteMatrix(byte[] bytes, int offset, double[] matrix)
+    {
         for (int row = 0; row < 4; row++)
             for (int column = 0; column < 4; column++)
                 BinaryPrimitives.WriteDoubleLittleEndian(
-                    bytes.AsSpan(106 + (4 * column + row) * sizeof(double)), pose[4 * row + column]);
-        payload.CopyTo(bytes, 234);
-        return bytes;
+                    bytes.AsSpan(offset + (4 * column + row) * sizeof(double)), matrix[4 * row + column]);
     }
 
     private static byte[] TriangleWithSnap()
     {
         const int primitiveLength = 5 + 13 * 3 + 1;
-        byte[] bytes = new byte[primitiveLength + 49];
+        byte[] bytes = new byte[primitiveLength + PointSnapSize];
         BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(1), 4);
         for (int vertex = 0; vertex < 3; vertex++)
         {

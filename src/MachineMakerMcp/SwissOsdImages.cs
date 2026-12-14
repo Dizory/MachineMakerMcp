@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
@@ -7,18 +8,33 @@ namespace MachineMakerMcp;
 
 public static partial class OsdTools
 {
+    private const string GroupDescription = "При true от 2 до 256 вхождений, обе ветви обязательны. " +
+        "Внутри каждой группы нужны одинаковые Matrix и заголовки, цветные треугольники с нормалями. " +
+        "Объединяет потоки в порядке манифеста. В ответе версии 2 см. images[].sources.";
+
+    private sealed record SwissImageSource(string NodeId, string SourceModel, string SourceOsdSha256,
+        string Status, int SnapCount);
+    private sealed record SwissBranchImage(string Branch, string ParentId, string Model, string Sha256,
+        double[] LocalMatrixRowMajor, int SnapCount, string Status, object Snaps,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NodeId,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SourceModel,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SourceOsdSha256,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SwissImageSource[]? Sources);
+
     [McpServerTool(Name = "create_swiss_osd_images", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Подготовить AxisX1.osd и AxisB.osd для Swiss Type A (X2 - Y) в новом временном каталоге. " +
-        "Ровно два вхождения с OSD в mm.assembly/1, исходные позы в assembly-zero, мм. " +
+        "По умолчанию два вхождения с OSD в mm.assembly/1, исходные позы в assembly-zero, мм. " +
         "Сохраняет Snap и пустые модели. Локальная Matrix уже записана. Без XML, MachineCore и CAM.")]
     public static Task<string> CreateSwissOsdImages(
         [Description("Локальный путь к *.mm.json. Для всех моделей нужен SHA-256.")] string path,
         [Description("SHA-256 исходных байтов манифеста.")] string manifestSha256,
         [Description("Углы и размеры как в preview_swiss_manual_b.")] JsonElement setup,
         [Description("Поза сборки при равных углах, frame=X1, units=mm, matrixRowMajor.")] JsonElement assemblyToX1,
-        [Description("Две привязки {nodeId,branch}, одна fixed и одна rotating.")] JsonElement bindings,
-        CancellationToken cancellationToken = default) => Run(cancellationToken, () =>
-            PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, false, null, null, null, cancellationToken));
+        [Description("Привязка {nodeId,branch} к fixed или rotating для каждого вхождения.")] JsonElement bindings,
+        CancellationToken cancellationToken = default,
+        [Description(GroupDescription)] bool groupByBranch = false) => Run(cancellationToken, () =>
+            PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, false, null, null, null,
+                cancellationToken, groupByBranch));
 
     [McpServerTool(Name = "assemble_swiss_osd_package", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Собрать временный Swiss Type A (X2 - Y) из двух частей головки, с возможностью добавить " +
@@ -31,7 +47,7 @@ public static partial class OsdTools
         [Description("SHA-256 исходных байтов манифеста.")] string manifestSha256,
         [Description("Углы и размеры как в create_swiss_osd_draft.")] JsonElement setup,
         [Description("Поза сборки при равных углах, frame=X1, units=mm, matrixRowMajor.")] JsonElement assemblyToX1,
-        [Description("Две привязки {nodeId,branch}, одна fixed и одна rotating.")] JsonElement bindings,
+        [Description("Привязка {nodeId,branch} к fixed или rotating для каждого вхождения.")] JsonElement bindings,
         [Description("Необязательная таблица осей для сравнения с каркасом. Массив объектов с полями role, " +
             "parentRole, axis, connection, directionInBaseAtHome (единичный вектор из трёх чисел), units, " +
             "min, max, limitsEnabled, control. Дополнительно можно проверить home и design в единицах оси, " +
@@ -43,13 +59,14 @@ public static partial class OsdTools
         [Description("Дополнительные модели для Base, X2, Y1, Y2, Z1, Z2. От 1 до 6 объектов " +
             "{role,path,sourceSha256,frame,units,allowEmptyAxis?} с разными ролями. " +
             "Matrix в локальной системе узла, frame=node-local, units=mm.")] JsonElement? nodeImages = null,
-        CancellationToken cancellationToken = default) => Run(cancellationToken, () =>
+        CancellationToken cancellationToken = default,
+        [Description(GroupDescription)] bool groupByBranch = false) => Run(cancellationToken, () =>
             PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, true, expectedAxes, spindleImages,
-                nodeImages, cancellationToken));
+                nodeImages, cancellationToken, groupByBranch));
 
     private static async Task<object> PublishSwissPair(string path, string manifestSha256, JsonElement setup,
         JsonElement assemblyToX1, JsonElement bindings, bool assemble, JsonElement? expectedAxes,
-        JsonElement? spindleImages, JsonElement? nodeImages, CancellationToken cancellationToken)
+        JsonElement? spindleImages, JsonElement? nodeImages, CancellationToken cancellationToken, bool groupByBranch)
     {
         const string pairError = "SWISS_OSD_PAIR_REQUIRED";
         var spec = expectedAxes is { } rows ? SwissAxisComparison.Parse(rows) : null;
@@ -57,25 +74,36 @@ public static partial class OsdTools
             cancellationToken, keepSnapshots: true);
         var parts = document.Nodes.Where(n => n.Model != null).Select(n =>
             new SwissTools.StepPart(n.Id, n.Model!, models[n.Model!].Info.sha256, [])).ToArray();
-        if (parts.Length != 2) throw new McpException(pairError);
+        if (parts.Length < 2 || !groupByBranch && parts.Length != 2) throw new McpException(pairError);
+        if (parts.Length > 256) throw new McpException("OSD_PACKAGE_ITEM_COUNT");
         var matrices = parts.Select(p => models[p.Model].Info.matrixRowMajor).ToArray();
         var plan = SwissTools.BuildOsdLocalPlan(setup, assemblyToX1, bindings, parts, matrices);
-        if (plan.Placements[0].ParentId == plan.Placements[1].ParentId) throw new McpException(pairError);
-
-        // Key by occurrence, not by source path. Two occurrences can share one source snapshot.
-        var copies = plan.Placements.Select(p =>
-            OsdRigid.SetPose(models[p.Model].Snapshot!, p.LocalMatrixRowMajor, cancellationToken)).ToArray();
-        var images = plan.Placements.Select((p, index) =>
+        // GroupBy preserves first occurrence and member order, including repeated source paths.
+        var groups = plan.Placements.GroupBy(p => p.ParentId).ToArray();
+        if (groups.Length != 2) throw new McpException(pairError);
+        var copies = new byte[groups.Length][];
+        var images = groups.Select((group, index) =>
         {
+            var p = group.First();
             var source = models[p.Model];
-            return new
+            var members = group.Select(part => models[part.Model].Snapshot!).ToArray();
+            var raw = members[0];
+            var snaps = source.Snaps;
+            int count = source.Info.snapCount;
+            if (members.Length > 1)
             {
-                p.NodeId, p.Branch, p.ParentId, model = (assemble ? "Images/" : "") + p.ParentId + ".osd",
-                sourceModel = p.Model,
-                sourceOsdSha256 = p.Sha256, sha256 = Hash(copies[index]), p.LocalMatrixRowMajor,
-                source.Info.snapCount, source.Status,
-                snaps = new { source.Snaps.Points, source.Snaps.Lines, source.Snaps.Arcs, source.Snaps.RawSha256 }
-            };
+                raw = SwissOsdGroup.Combine(members, cancellationToken);
+                var summary = OsdExchange.Read(raw, cancellationToken, out int offset);
+                snaps = OsdSnaps.Scan(raw, offset, summary, cancellationToken);
+                count = summary.snapCount;
+            }
+            copies[index] = OsdRigid.SetPose(raw, p.LocalMatrixRowMajor, cancellationToken);
+            return new SwissBranchImage(p.Branch, p.ParentId, (assemble ? "Images/" : "") + p.ParentId + ".osd",
+                Hash(copies[index]), p.LocalMatrixRowMajor, count, source.Status,
+                new { snaps.Points, snaps.Lines, snaps.Arcs, snaps.RawSha256 },
+                groupByBranch ? null : p.NodeId, groupByBranch ? null : p.Model, groupByBranch ? null : p.Sha256,
+                groupByBranch ? group.Select(part => new SwissImageSource(part.NodeId, part.Model, part.Sha256,
+                    models[part.Model].Status, models[part.Model].Info.snapCount)).ToArray() : null);
         }).ToArray();
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -96,7 +124,7 @@ public static partial class OsdTools
             for (int i = 0; i < images.Length; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                (subfolder ?? output).Write(images[i].ParentId + ".osd", copies[i], images[i].sha256);
+                (subfolder ?? output).Write(images[i].ParentId + ".osd", copies[i], images[i].Sha256);
             }
             cancellationToken.ThrowIfCancellationRequested();
             if (frame != null)
@@ -119,18 +147,19 @@ public static partial class OsdTools
                     includeSpindles, roles);
                 // Unlike the native writer, this path must not round even the last bit of Matrix.
                 if (inventory.Files.Single(f => f.Path == xml).Sha256 != frame.XmlSha256 ||
-                    images.Any(image => inventory.Files.Single(f => f.Path == image.model).Sha256 != image.sha256) ||
+                    images.Any(image => inventory.Files.Single(f => f.Path == image.Model).Sha256 != image.Sha256) ||
                     spindles.Concat(nodes).Any(s => inventory.Files.Single(f =>
                         f.Path == $"Images/{SwissImageNodes.Stem(s.Axis)}.osd").Sha256 != s.Sha256))
                     throw new McpException("SWISS_ASSEMBLY_MISMATCH");
                 cancellationToken.ThrowIfCancellationRequested();
                 string xmlPath = Path.Combine(output.Path, xml);
                 var auditArguments = SwissAuditArguments.Create(xmlPath, frame.XmlSha256,
-                    frame.ReadBack.KinematicChains!, images.Select(i => (i.ParentId, i.sha256, i.Status))
+                    frame.ReadBack.KinematicChains!, images.Select(i => (i.ParentId, i.Sha256, i.Status))
                         .Concat(spindles.Concat(nodes).Select(i => (i.ParentId, i.Sha256, i.Status))));
                 var result = new
                 {
-                    schema = "mm.swiss-osd-assembly/1", template = "Type A (X2 - Y)", units = "mm",
+                    schema = groupByBranch ? "mm.swiss-osd-assembly/2" : "mm.swiss-osd-assembly/1",
+                    template = "Type A (X2 - Y)", units = "mm",
                     manifestSha256, directory = output.Path, temporary = true, frame.Id, frame.Guid,
                     xmlPath, frame.ReadBack.EditorVersion, auditArguments,
                     images, inventory, document.Diagnostics,
@@ -165,7 +194,8 @@ public static partial class OsdTools
             }
             return new
             {
-                schema = "mm.swiss-osd-images/1", template = "Type A (X2 - Y)", units = "mm",
+                schema = groupByBranch ? "mm.swiss-osd-images/2" : "mm.swiss-osd-images/1",
+                template = "Type A (X2 - Y)", units = "mm",
                 manifestSha256, directory = output.Path, temporary = true, images, document.Diagnostics,
                 machineCoreVerified = false, camVerified = false, motionChecked = false, chChecked = false
             };
