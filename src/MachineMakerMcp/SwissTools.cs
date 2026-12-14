@@ -192,18 +192,8 @@ public static partial class SwissTools
         double[] rotatingLocal = matrix;
         if (branches.ContainsValue("rotating"))
         {
-            var axisB = result.AxisB;
-            // The inverse of the zero-angle AxisB maps X1 coordinates to (-Z, Y, X)
-            // after subtracting the B center. The center is the same at every angle.
-            rotatingLocal =
-            [
-                -matrix[8], -matrix[9], -matrix[10], axisB[11] - matrix[11],
-                 matrix[4],  matrix[5],  matrix[6],  matrix[7] - axisB[7],
-                 matrix[0],  matrix[1],  matrix[2],  matrix[3] - axisB[3],
-                 0,          0,          0,          1
-            ];
-            if (!rotatingLocal.All(double.IsFinite)) throw new McpException("POSE_MATRIX");
-            _ = ApplyRotation(axisB, rotatingLocal);
+            rotatingLocal = ToZeroAngleAxisB(result.AxisB, matrix);
+            _ = ApplyRotation(result.AxisB, rotatingLocal);
         }
 
         var placements = parts.Select(part =>
@@ -217,6 +207,47 @@ public static partial class SwissTools
         }).ToArray();
 
         return new StepLocalPlan(result, placements);
+    }
+
+    internal static StepLocalPlan BuildOsdLocalPlan(JsonElement setup, JsonElement assemblyToX1,
+        JsonElement bindings, StepPart[] parts, double[][] matrices)
+    {
+        if (parts.Length != matrices.Length) throw new McpException("POSE_INCOMPLETE");
+        var result = CalculateManualB(setup);
+        var bindPose = BindOsdPoses(result, assemblyToX1, bindings, parts.Select(part => part.NodeId).ToArray());
+        var placements = parts.Select((part, index) =>
+        {
+            var (branch, neutral, placed) = bindPose(part.NodeId, matrices[index]);
+            bool rotating = branch == "rotating";
+            var parent = rotating ? result.AxisB : result.FixedTransform;
+            var local = rotating ? ToZeroAngleAxisB(parent, neutral) : neutral;
+            var reconstructed = ApplyRotation(parent, local);
+            if (!AssemblyTools.IsRigid(parent) || !AssemblyTools.IsRigid(local) ||
+                !AssemblyTools.IsRigid(reconstructed) ||
+                !reconstructed.Zip(placed).All(pair => Math.Abs(pair.First - pair.Second) <=
+                    1e-8 + 1e-12 * Math.Max(Math.Abs(pair.First), Math.Abs(pair.Second))))
+                throw new McpException("POSE_MATRIX");
+
+            return new StepLocalPart(part.NodeId, part.Model, part.Sha256, branch,
+                rotating ? "AxisB" : "AxisX1", parent, local);
+        }).ToArray();
+
+        return new StepLocalPlan(result, placements);
+    }
+
+    private static double[] ToZeroAngleAxisB(double[] axisB, double[] matrix)
+    {
+        // The inverse of the zero-angle AxisB maps X1 coordinates to (-Z, Y, X)
+        // after subtracting the B center. The center is the same at every angle.
+        double[] local =
+        [
+            -matrix[8], -matrix[9], -matrix[10], axisB[11] - matrix[11],
+             matrix[4],  matrix[5],  matrix[6],  matrix[7] - axisB[7],
+             matrix[0],  matrix[1],  matrix[2],  matrix[3] - axisB[3],
+             0,          0,          0,          1
+        ];
+        if (!local.All(double.IsFinite)) throw new McpException("POSE_MATRIX");
+        return local;
     }
 
     private static (double[] Matrix, Dictionary<string, string> Branches) ReadStepPlacements(

@@ -118,6 +118,10 @@ internal static class SwissWorker
         Write(job, SwissFacetDraft.Prepare(job, token), job.SourceSha256, job.ManifestSha256,
             "mm.swiss-facet-draft/1", token);
 
+    internal static Task<string> CreateOsd(SwissOsdDraft.Job job, CancellationToken token) =>
+        Write(job, SwissOsdDraft.Prepare(job, token), SwissOsdDraft.ManifestPin, SwissOsdDraft.ManifestPin,
+            "mm.swiss-osd-draft/1", token);
+
     private static async Task<string> Write<T>(T job, Plan plan, string sourceSha256, string manifestSha256,
         string schema, CancellationToken cancellationToken)
     {
@@ -176,14 +180,20 @@ internal static class SwissWorker
         });
     }
 
-    internal static async Task Run(bool facets)
+    internal static async Task Run(string mode)
     {
         using var input = Console.OpenStandardInput();
         byte[] buffer = new byte[65537];
         int length = await input.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false);
         if (length == buffer.Length) throw new McpException("SWISS_DRAFT_PROFILE");
         Plan plan;
-        if (facets)
+        if (mode == "--swiss-osd-worker")
+        {
+            var job = JsonSerializer.Deserialize<SwissOsdDraft.Job>(buffer.AsSpan(0, length), Strict)
+                ?? throw new JsonException();
+            plan = SwissOsdDraft.Prepare(job, CancellationToken.None);
+        }
+        else if (mode == "--swiss-facet-worker")
         {
             var job = JsonSerializer.Deserialize<SwissFacetDraft.Job>(buffer.AsSpan(0, length), Strict)
                 ?? throw new JsonException();

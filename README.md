@@ -788,6 +788,12 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 Ветка `fixed` остаётся на AxisX1, ветка `rotating` следует за AxisB. `neutralMatrixRowMajor` равна произведению assemblyToX1 и Matrix файла, `matrixRowMajor` даёт итоговую позу в X1 при разнице углов initialDeg − designDeg. В `snapPreview` показаны первые восемь привязок в X1. Для следующего угла используйте исходный пакет. Расчёт не создаёт XML и не проверяет движение в CAM.
 
+### Черновик Swiss Type A из двух OSD
+
+`create_swiss_osd_draft(path, manifestSha256, setup, assemblyToX1, bindings)` использует те же входы, что и предварительный расчёт. Пока запись доступна только для [контрольного пакета](https://github.com/Dizory/MachineMaker19-Research/blob/35d12cd1db50c8c322072dec99150d962e89406d/tools/verify_swiss_osd_package.py) с SHA-256 манифеста `2307f7ff420a7622164a48dac3d5c30d8f9ff786e06e589b083f01e374c27932`. Назначьте `/Items/0` на `fixed`, `/Items/1` на `rotating`. Применяйте исходную Matrix ровно один раз. Входные файлы остаются на месте.
+
+Задайте `MM19_HOME` и `MM_CAM_EXE` от одной установки. Процесс `--swiss-osd-worker` получает проверенные байты, ещё раз сверяет SHA-256 всех трёх файлов, записывает схему и загружает её через MachineCore. В `mm.swiss-osd-draft/1` поля `sourceSha256` и `manifestSha256` идентифицируют исходный манифест. В `images` указаны локальные матрицы на AxisX1 и AxisB, исходные и выходные хеши. Временный каталог `directory` содержит XML и две модели со всеми исходными Snap. Гнёзда №7 и №11 проверены в дереве MachineCore. Доступность инструментов, движение и столкновения в SprutCAM остаются непроверенными.
+
 ### Поворот и перенос с сохранением привязок
 
 Для изменения только позы изображения достаточно `transform_osd(path, sourceSha256, deltaRowMajor)`. Сначала применяется текущая Matrix файла, затем заданное преобразование в системе `osd-placed`. Новая Matrix равна `Delta × Matrix`. Входные 16 чисел передаются по строкам для столбца. Элементы 3, 7 и 11 задают перенос в единицах OSD. Например, поворот на +90° вокруг X и последующий перенос (7, −11, 13) задаются массивом

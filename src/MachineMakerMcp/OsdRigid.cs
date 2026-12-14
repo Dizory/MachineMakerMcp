@@ -17,11 +17,19 @@ internal static class OsdRigid
         Apply(source, deltaRowMajor, token, out _);
 
     internal static byte[] Apply(byte[] source, double[] deltaRowMajor, CancellationToken token,
+        out OsdExchange.Summary after) =>
+        WritePose(source, deltaRowMajor, false, token, out after);
+
+    // A localized assembly pose already includes the input file's Matrix.
+    internal static byte[] SetPose(byte[] source, double[] pose, CancellationToken token) =>
+        WritePose(source, pose, true, token, out _);
+
+    private static byte[] WritePose(byte[] source, double[] transform, bool absolute, CancellationToken token,
         out OsdExchange.Summary after)
     {
         token.ThrowIfCancellationRequested();
-        if (deltaRowMajor is null || !AssemblyTools.IsRigid(deltaRowMajor))
-            throw new McpException("OSD_DELTA_MATRIX");
+        if (transform is null || !AssemblyTools.IsRigid(transform))
+            throw new McpException(absolute ? "OSD_RESULT_MATRIX" : "OSD_DELTA_MATRIX");
 
         var before = OsdExchange.Read(source, token, out int sourceOffset);
         if (!AssemblyTools.IsRigid(before.matrixRowMajor))
@@ -31,9 +39,10 @@ internal static class OsdRigid
             throw new McpException("OSD_SNAP_OVERFLOW");
 
         var result = (byte[])source.Clone();
-        double[] expected = before.matrixRowMajor;
-        if (!deltaRowMajor.AsSpan().SequenceEqual(Identity))
+        double[] expected = absolute ? transform : before.matrixRowMajor;
+        if (!absolute && !transform.AsSpan().SequenceEqual(Identity))
         {
+            double[] deltaRowMajor = transform;
             double[] matrix = before.matrixRowMajor;
             expected = new double[16];
             for (int row = 0; row < 4; row++)
@@ -47,7 +56,9 @@ internal static class OsdRigid
             }
             if (!AssemblyTools.IsRigid(expected))
                 throw new McpException("OSD_RESULT_MATRIX");
-
+        }
+        if (expected != before.matrixRowMajor)
+        {
             for (int row = 0; row < 4; row++)
             for (int col = 0; col < 4; col++)
             {
