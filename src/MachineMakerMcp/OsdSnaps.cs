@@ -79,7 +79,8 @@ internal static class OsdSnaps
 
     // Hash only Snap records, not offsets or interspersed drawing commands. Keep order and duplicates.
     internal static Summary Scan(byte[] data, int matrixOffset, OsdExchange.Summary info, CancellationToken token,
-        List<object>? page = null, int first = 0, int end = 0, bool placed = false, List<Sample>? samples = null)
+        List<object>? page = null, int first = 0, int end = 0, bool placed = false, List<Sample>? samples = null,
+        Dictionary<int, Sample?>? extraPoints = null)
     {
         token.ThrowIfCancellationRequested();
         bool rigid = AssemblyTools.IsRigid(info.matrixRowMajor);
@@ -103,6 +104,8 @@ internal static class OsdSnaps
                 var record = data.AsSpan(offset, next - offset);
                 rawHash.AppendData(record);
                 Capture(samples, index, offset, opcode, record[1..]);
+                if (opcode == 8 && extraPoints?.ContainsKey(index) == true)
+                    extraPoints[index] = new(index, offset, opcode, record[1..].ToArray());
                 int length = (record.Length - 1) / sizeof(double);
                 var fields = values[..length];
                 if (project)

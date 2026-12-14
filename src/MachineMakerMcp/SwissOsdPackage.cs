@@ -7,8 +7,7 @@ namespace MachineMakerMcp;
 
 public static partial class OsdTools
 {
-    private sealed record HolderSnap(string NodeId, int Index);
-    private sealed record HolderSnaps(HolderSnap Lathe7, HolderSnap Axial11);
+    private sealed record HolderSnaps(PackageSnap Lathe7, PackageSnap Axial11);
 
     private static HolderSnaps ReadHolderSnaps(JsonElement value)
     {
@@ -32,7 +31,7 @@ public static partial class OsdTools
         [Description("Массив {nodeId,branch} по всем вхождениям с OSD. branch равна fixed или rotating.")]
         JsonElement bindings, CancellationToken cancellationToken = default,
         [Description("Необязательно, две точки {lathe7:{nodeId,index},axial11:{nodeId,index}}. " +
-            "№7 на fixed, №11 на rotating. Индекс 0…7 в исходном OSD, только SnapPoint. " +
+            "№7 на fixed, №11 на rotating. Индекс с нуля среди всех записей Snap исходного OSD, только SnapPoint. " +
             "Укажите без setup.holderPositionsMm. В holderSelection вернутся точки X1 и локальные координаты.")]
         JsonElement? holderSnaps = null) => Run(cancellationToken, async () =>
     {
@@ -41,7 +40,8 @@ public static partial class OsdTools
             throw new McpException("SWISS_HOLDER_SNAP_CONFLICT");
         var manual = SwissTools.CalculateManualB(setup);
         var (_, document, models) = await ReadPackage(path, manifestSha256, "assembly-zero",
-            cancellationToken, sampleSnaps: true);
+            cancellationToken, sampleSnaps: true,
+            selectedSnaps: selection is null ? null : [selection.Lathe7, selection.Axial11]);
         var occurrences = document.Nodes.Where(n => n.Model != null).ToArray();
         if (occurrences.Length > 256) throw new McpException("OSD_PACKAGE_ITEM_COUNT");
         var place = SwissTools.BindOsdPoses(manual, assemblyToX1, bindings, occurrences.Select(n => n.Id).ToArray());
@@ -68,12 +68,16 @@ public static partial class OsdTools
         };
         if (selection is null) return result;
 
-        // Use the occurrence's already placed point. Two branches may reference the same OSD.
-        double[] Point(HolderSnap pick, string branch)
+        // Preview points are already in X1. Place an extra local point once for the requested occurrence.
+        double[] Point(PackageSnap pick, string branch)
         {
             var part = placements.SingleOrDefault(p => p.nodeId == pick.NodeId);
-            if (part is null || part.branch != branch || pick.Index < 0 || pick.Index >= part.SnapPreview.Length ||
-                part.SnapPreview[pick.Index] is not { opcode: 8, geometry: OsdSnapRecord.PointGeometry point })
+            if (part is null || part.branch != branch || pick.Index < 0 || pick.Index >= part.SnapCount)
+                throw new McpException("SWISS_HOLDER_SNAP_SOURCE");
+            var snap = pick.Index < part.SnapPreview.Length
+                ? part.SnapPreview[pick.Index]
+                : models[part.Model!].ExtraPoints?.GetValueOrDefault(pick.Index)?.Place(part.matrixRowMajor);
+            if (snap is not { opcode: 8, geometry: OsdSnapRecord.PointGeometry point })
                 throw new McpException("SWISS_HOLDER_SNAP_SOURCE");
             return point.position;
         }
