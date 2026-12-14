@@ -5,7 +5,7 @@ using ModelContextProtocol;
 
 namespace MachineMakerMcp;
 
-// One stdio server per process. StepTools serializes imports, confirmations and cleanup with its gate.
+// One stdio server per process. StepTools serializes all access to registered packages.
 internal sealed class StepSession
 {
     internal const string Manifest = "pair.mm.json";
@@ -49,27 +49,27 @@ internal sealed class StepSession
         catch (McpException) { throw new McpException(Invalid); }
     }
 
-    internal async Task<string> Confirm(string path, string manifestSha256, string units, CancellationToken token)
+    private sealed record VerifiedImport(string SourceSha256, byte[] Raw, AssemblyTools.StepManifest Document,
+        Dictionary<string, byte[]> Contents);
+
+    private async Task<VerifiedImport> ReadImport(string path, string manifestSha256, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (units != "mm") throw new McpException("STEP_UNITS_REQUIRED");
         if (manifestSha256 is not { Length: 64 } || !manifestSha256.All(char.IsAsciiHexDigitLower))
             throw new McpException("STEP_DIGEST_FORMAT");
         if (string.IsNullOrEmpty(path) || !packages.TryGetValue(path, out var input) || input.SourceSha256 == null)
             throw new McpException("STEP_IMPORT_REQUIRED");
         if (input.Files[Manifest] != manifestSha256) throw new McpException("STEP_MANIFEST_MISMATCH");
 
-        DirectoryInfo? output = null;
         try
         {
             CheckEntries(input.Directory, input.Files);
             byte[] raw = await Snapshot(path, token);
             if (Digest(raw) != manifestSha256) throw new McpException("STEP_MANIFEST_MISMATCH");
-            var (_, diagnostics, images) = AssemblyTools.CheckStepManifest(raw);
-            if (diagnostics != 0 || images.Count is not (2 or 4) || input.Files.Count != images.Count + 1)
+            var document = AssemblyTools.CheckStepManifest(raw);
+            var images = document.Images;
+            if (document.Diagnostics != 0 || images.Count is not (2 or 4) || input.Files.Count != images.Count + 1)
                 throw new McpException(Invalid);
-            byte[] updated = DeclareMillimetres(raw);
-            string pin = Digest(updated);
             var contents = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             foreach (var (name, hash) in images)
             {
@@ -78,6 +78,57 @@ internal sealed class StepSession
                 if (Digest(osd) != hash) throw new McpException("OSD_DIGEST_MISMATCH");
                 contents.Add(name, osd);
             }
+            CheckEntries(input.Directory, input.Files);
+            return new VerifiedImport(input.SourceSha256, raw, document, contents);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        { throw new McpException(Invalid); }
+    }
+
+    internal async Task<string> InspectGeometry(string path, string manifestSha256, CancellationToken token)
+    {
+        var input = await ReadImport(path, manifestSha256, token);
+        var nodes = input.Document.Occurrences;
+        if (nodes.Length != input.Contents.Count ||
+            nodes.Select(n => n.Model).Distinct(StringComparer.Ordinal).Count() != nodes.Length)
+            throw new McpException(Invalid);
+
+        try
+        {
+            var occurrences = nodes.Select(node =>
+            {
+                token.ThrowIfCancellationRequested();
+                if (!input.Contents.TryGetValue(node.Model, out var raw)) throw new McpException(Invalid);
+                var geometry = StepGeometry.Measure(raw);
+                return new
+                {
+                    nodeId = node.NodeId, model = node.Model, sha256 = input.Document.Images[node.Model],
+                    surfaceVertices = geometry.SurfaceVertices, lineVertices = geometry.LineVertices,
+                    min = geometry.Min, max = geometry.Max, extent = geometry.Extent, points = geometry.Points
+                };
+            }).ToArray();
+            return JsonSerializer.Serialize(new
+            {
+                schema = "mm.step-geometry/1", sourceSha256 = input.SourceSha256, manifestSha256,
+                frame = "osd-local", units = "unknown", occurrences,
+                camVerified = false, motionChecked = false, chChecked = false
+            });
+        }
+        catch (InvalidDataException) { throw new McpException(Invalid); }
+    }
+
+    internal async Task<string> Confirm(string path, string manifestSha256, string units, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (units != "mm") throw new McpException("STEP_UNITS_REQUIRED");
+        var input = await ReadImport(path, manifestSha256, token);
+        DirectoryInfo? output = null;
+        try
+        {
+            var images = input.Document.Images;
+            var contents = input.Contents;
+            byte[] updated = DeclareMillimetres(input.Raw);
+            string pin = Digest(updated);
             contents.Add(Manifest, updated);
             images.Add(Manifest, pin);
 

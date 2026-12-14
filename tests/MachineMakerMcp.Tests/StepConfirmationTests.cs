@@ -199,6 +199,24 @@ public sealed class StepConfirmationTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task InspectionValidatesAllDigestsBeforeMeasuringTheFirstMesh()
+    {
+        var (path, pin) = RegisterImport();
+        // The helper registers two correctly hashed text files, not actual geometry.
+        var second = Path.Combine(Path.GetDirectoryName(path)!, SecondModel);
+        File.WriteAllText(second, "altered");
+        var mismatch = await Assert.ThrowsAsync<McpException>(() =>
+            session.InspectGeometry(path, pin, CancellationToken.None));
+        Assert.Equal("OSD_DIGEST_MISMATCH", mismatch.Message);
+        File.WriteAllBytes(second, "second"u8.ToArray());
+        var invalid = await Assert.ThrowsAsync<McpException>(() =>
+            session.InspectGeometry(path, pin, CancellationToken.None));
+        Assert.Equal("STEP_OUTPUT_INVALID", invalid.Message);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            session.InspectGeometry(path, pin, new CancellationToken(canceled: true)));
+    }
+
     private (string Path, string Pin) RegisterImport(bool withDiagnostics = false)
     {
         var directory = folder.CreateSubdirectory("import");

@@ -132,7 +132,7 @@ public static class StepTools
             byte[] bytes = await LocalSnapshot.Read(candidate, "STEP_OUTPUT", token);
             var rebuilt = StepWorker.BuildManifest(job, version, digest);
             if (!bytes.AsSpan().SequenceEqual(rebuilt)) throw new McpException("STEP_OUTPUT_INVALID");
-            var (nodes, diagnostics, images) = AssemblyTools.CheckStepManifest(bytes);
+            var (nodes, diagnostics, images, _) = AssemblyTools.CheckStepManifest(bytes);
             token.ThrowIfCancellationRequested();
 
             // Only verified images and the exact manifest leave staging. Never return logs, STEP or the raw tree.
@@ -178,6 +178,20 @@ public static class StepTools
             catch (DirectoryNotFoundException) { return; }
             catch (IOException) when (attempt < 8) { await Task.Delay(100); }
         }
+    }
+
+    [McpServerTool(Name = "inspect_step_geometry", ReadOnly = true, Destructive = false, Idempotent = true),
+     Description("Измерить вершины OSD до подтверждения единиц STEP. Возвращает границы, размеры и уникальные " +
+        "точки по вхождениям в порядке манифеста. Единицы остаются неизвестными. Сопоставьте координаты " +
+        "с контрольными размерами исходной сборки до вызова confirm_step_units.")]
+    public static async Task<string> InspectStepGeometry(
+        [Description("Точный manifestPath из import_step_assembly в этом сеансе.")] string path,
+        [Description("Исходный manifestSha256 из того же ответа импорта.")] string manifestSha256,
+        CancellationToken cancellationToken = default)
+    {
+        await Gate.WaitAsync(cancellationToken);
+        try { return await Session.InspectGeometry(path, manifestSha256, cancellationToken); }
+        finally { Gate.Release(); }
     }
 
     [McpServerTool(Name = "confirm_step_units", ReadOnly = false, Destructive = false, Idempotent = false),

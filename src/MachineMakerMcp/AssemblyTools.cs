@@ -43,13 +43,18 @@ public static class AssemblyTools
         return document;
     }
 
-    internal static (int Nodes, int Diagnostics, Dictionary<string, string> Images) CheckStepManifest(byte[] bytes)
+    internal sealed record StepManifest(int Nodes, int Diagnostics, Dictionary<string, string> Images,
+        (string NodeId, string Model)[] Occurrences);
+
+    internal static StepManifest CheckStepManifest(byte[] bytes)
     {
         var doc = ParseManifest(bytes);
         if (doc.Units != "unknown" || doc.Models.Any(m => m.Sha256 == null || m.Ch != "not_requested"
                 || !Regex.IsMatch(m.Path, @"\A[0-9a-f]{32}\.OSD\z")))
             throw new McpException("STEP_OUTPUT_INVALID");
-        return (doc.Nodes.Length, doc.Diagnostics.Length, doc.Models.ToDictionary(m => m.Path, m => m.Sha256!));
+        return new StepManifest(doc.Nodes.Length, doc.Diagnostics.Length,
+            doc.Models.ToDictionary(m => m.Path, m => m.Sha256!, StringComparer.Ordinal),
+            doc.Nodes.Where(n => n.Model != null).Select(n => (n.Id, n.Model!)).ToArray());
     }
 
     private static Manifest ParseManifest(byte[] bytes)
