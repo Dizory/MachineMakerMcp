@@ -45,14 +45,14 @@ public static partial class OsdTools
     });
 
     private sealed record PackageModel(OsdExchange.Summary Info, OsdSnaps.Summary Snaps,
-        List<OsdSnaps.Sample>? Samples)
+        List<OsdSnaps.Sample>? Samples, byte[]? Snapshot)
     {
         internal string Status => Info.metadataOnly ? "METADATA_ONLY" : Info.surfaceVertices == 0 ? "NO_SURFACE" : "ok";
     }
 
     private static async Task<(string Path, AssemblyTools.Manifest Document, Dictionary<string, PackageModel> Models)>
         ReadPackage(string path, string manifestSha256, string? placementFrame, CancellationToken cancellationToken,
-            bool sampleSnaps = false)
+            bool sampleSnaps = false, bool keepSnapshots = false)
     {
         if (string.IsNullOrEmpty(path) || !path.EndsWith(".mm.json", StringComparison.OrdinalIgnoreCase))
             throw new McpException("ASSEMBLY_PATH");
@@ -63,7 +63,7 @@ public static partial class OsdTools
         if (document.Models.Any(model => model.Sha256 == null))
             throw new McpException("OSD_PACKAGE_HASH_REQUIRED");
 
-        // A shared file is verified once. Only its summaries are retained between reads.
+        // A shared file is verified once. Retain the checked bytes only when creating new images.
         var directory = Path.GetDirectoryName(manifestPath)!;
         var models = new Dictionary<string, PackageModel>(StringComparer.Ordinal);
         int total = 0;
@@ -76,7 +76,7 @@ public static partial class OsdTools
             var info = OsdExchange.Read(bytes, cancellationToken, out int offset);
             List<OsdSnaps.Sample>? samples = sampleSnaps ? [] : null;
             var snaps = OsdSnaps.Scan(bytes, offset, info, cancellationToken, samples: samples);
-            models.Add(model.Path, new(info, snaps, samples));
+            models.Add(model.Path, new(info, snaps, samples, keepSnapshots ? bytes : null));
         }
 
         return (manifestPath, document, models);
