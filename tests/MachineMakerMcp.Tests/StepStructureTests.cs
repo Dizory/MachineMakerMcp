@@ -2,6 +2,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using ModelContextProtocol;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 
 namespace MachineMakerMcp.Tests;
 
@@ -21,6 +23,83 @@ public sealed class StepStructureTests : IDisposable
         """;
     private const string Footer = "ENDSEC; END-ISO-10303-21;";
     private readonly DirectoryInfo folder = Directory.CreateTempSubdirectory("mm-step-structure-");
+
+    [Fact]
+    public void ResolvesForwardReferencesAcrossDataSectionsInFileOrder()
+    {
+        var records = Definition(10) + Usage(90, 10, 11) + "ENDSEC; DATA;" + Definition(11) + Usage(20, 10, 11);
+        var bytes = Encoding.UTF8.GetBytes(Header + records + Footer);
+        var digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        using var document = JsonDocument.Parse(StepPart21.Parse(bytes, default).Serialize(digest, default));
+        Assert.Collection(document.RootElement.GetProperty("occurrences").EnumerateArray(),
+            item => AssertOccurrence(item, 10, false),
+            item => AssertOccurrence(item, 11, true, 90),
+            item => AssertOccurrence(item, 11, true, 20));
+    }
+
+    [Fact]
+    public async Task RechecksTheSamePathAndRecoversOverStdio()
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var entry = Environment.GetEnvironmentVariable("MM_TEST_SERVER") ?? typeof(StepTools).Assembly.Location;
+        await using var client = await McpClient.CreateAsync(new StdioClientTransport(new()
+        {
+            Name = "STEP structure tests", Command = "dotnet", Arguments = [entry]
+        }), cancellationToken: limit.Token);
+        var tools = await client.ListToolsAsync(cancellationToken: limit.Token);
+        var tool = tools.Single(t => t.Name == "inspect_step_structure").ProtocolTool;
+        Assert.True(tool.Annotations?.ReadOnlyHint);
+        Assert.Equal(["path", "sourceSha256"],
+            tool.InputSchema.GetProperty("required").EnumerateArray().Select(p => p.GetString()!).Order().ToArray());
+
+        var definitions = Definition(10) + "ENDSEC; DATA;" + Definition(11);
+        var valid = definitions + Usage(20, 10, 11);
+        var (path, original) = await WriteSource(valid);
+        async Task<string> Inspect(string digest, string? error = null)
+        {
+            var result = await client.CallToolAsync(tool.Name,
+                new Dictionary<string, object?> { ["path"] = path, ["sourceSha256"] = digest },
+                cancellationToken: limit.Token);
+            var text = Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text!;
+            Assert.DoesNotContain("private-", text, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(error != null, result.IsError == true);
+            if (error != null)
+            {
+                Assert.Contains(error, text);
+                Assert.DoesNotContain("occurrences", text);
+            }
+            return text;
+        }
+
+        await Inspect("bad", "STEP_DIGEST_FORMAT");
+        if (!OperatingSystem.IsWindows())
+        {
+            // LocalSnapshot accepts Windows paths only. Check the session without bypassing it.
+            await Inspect(original, "STEP_PATH");
+            Assert.Contains(await client.ListToolsAsync(cancellationToken: limit.Token), t => t.Name == tool.Name);
+            return;
+        }
+
+        var source = await client.CallToolAsync("inspect_step_source",
+            new Dictionary<string, object?> { ["path"] = path }, cancellationToken: limit.Token);
+        Assert.False(source.IsError == true);
+        using var snapshot = JsonDocument.Parse(Assert.IsType<TextContentBlock>(Assert.Single(source.Content)).Text!);
+        Assert.Equal(original, snapshot.RootElement.GetProperty("sourceSha256").GetString());
+
+        // Same path and byte count, but the child now points to a missing definition.
+        var (_, changed) = await WriteSource(definitions + Usage(20, 10, 12));
+        await Inspect(original, "STEP_DIGEST_MISMATCH");
+        await Inspect(changed, "STEP_STRUCTURE_REFERENCE");
+        await WriteSource(valid);
+        using var document = JsonDocument.Parse(await Inspect(original));
+        var root = document.RootElement;
+        Assert.Equal("mm.step-structure/1", root.GetProperty("schema").GetString());
+        Assert.Equal(original, root.GetProperty("sourceSha256").GetString());
+        Assert.False(root.GetProperty("converterRun").GetBoolean());
+        Assert.False(root.GetProperty("geometryChecked").GetBoolean());
+        Assert.Collection(root.GetProperty("occurrences").EnumerateArray(),
+            item => AssertOccurrence(item, 10, false), item => AssertOccurrence(item, 11, true, 20));
+    }
 
     [Fact]
     public async Task ExpandsSharedDefinitionsInDepthFirstInputOrder()
@@ -114,8 +193,15 @@ public sealed class StepStructureTests : IDisposable
     [InlineData("#10=PRODUCT_DEFINITION('','',#2,#3); #20=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#99,#10,$);", "STEP_STRUCTURE_REFERENCE")]
     [InlineData("", "STEP_STRUCTURE_ROOT")]
     [InlineData("#10=PRODUCT_DEFINITION('','',#2,#3); #11=PRODUCT_DEFINITION('','',#2,#3);", "STEP_STRUCTURE_ROOT")]
+    [InlineData("#10=PRODUCT_DEFINITION('','',#2,#3); ENDSEC; DATA; #010=PRODUCT('','','',());", "STEP_STRUCTURE_DUPLICATE")]
+    [InlineData("#10=PRODUCT_DEFINITION('','',#2,#3); ENDSEC; DATA; #20=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#10,#99,$);", "STEP_STRUCTURE_REFERENCE")]
+    [InlineData("#10=PRODUCT_DEFINITION('','',#2,#3); ENDSEC; DATA; #20=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#10,#10,$);", "STEP_STRUCTURE_CYCLE")]
     public async Task RejectsInvalidStructure(string records, string code)
     {
+        // Check the parser even where the Windows file reader is unavailable.
+        var bytes = Encoding.UTF8.GetBytes(Header + records + Footer);
+        var error = Assert.Throws<McpException>(() => StepPart21.Parse(bytes, default).Expand(default));
+        Assert.Equal(code, error.Message);
         if (!OperatingSystem.IsWindows()) return;
 
         var (path, digest) = await WriteSource(records);
