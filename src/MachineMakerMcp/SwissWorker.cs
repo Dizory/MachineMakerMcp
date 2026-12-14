@@ -11,7 +11,8 @@ internal static class SwissWorker
     // Transport the exact confirmed snapshots. The child never opens an input path from the job.
     internal sealed record Job(string SourceSha256, string ManifestSha256, byte[] Manifest,
         Dictionary<string, byte[]> Contents, JsonElement Setup, JsonElement AssemblyToX1, JsonElement Bindings);
-    private sealed record Plan(double Initial, double Design, SwissTools.StepLocalPart[] Parts,
+    private sealed record Plan(double Initial, double Design, double[] Center, double Thickness,
+        SwissTools.StepLocalPart[] Parts,
         Dictionary<string, byte[]> Images);
     private sealed record Receipt(string Directory, string Id, string Guid, SwissNative.ReadBack ReadBack,
         MillingInventory Inventory);
@@ -22,6 +23,7 @@ internal static class SwissWorker
     };
 
     internal const string PrecisionError = "SWISS_ANGLE_PRECISION";
+    internal const string DimensionPrecisionError = "SWISS_DIMENSION_PRECISION";
 
     internal static bool SupportedAngles(double initial, double design) =>
         ExactAngle(initial) && ExactAngle(design);
@@ -36,6 +38,20 @@ internal static class SwissWorker
             return false;
         string xml = stored.ToString(CultureInfo.InvariantCulture);
         return double.Parse(xml, CultureInfo.InvariantCulture) == degrees;
+    }
+
+    internal static bool SupportedDimensions(double[] centerInX1Mm, double thicknessMm) =>
+        centerInX1Mm.Length == 3 && centerInX1Mm.All(ExactDimension) &&
+        thicknessMm > 0 && ExactDimension(thicknessMm);
+
+    private static bool ExactDimension(double value)
+    {
+        // The vector and thickness are Double. Only the XML writer passes through Single.
+        // For example, 0.1 mm reloads exactly even though 0.1 degrees does not.
+        float xmlValue = (float)value;
+        if (!float.IsFinite(xmlValue) || Math.Abs(xmlValue) < 0.001f) return value == 0;
+        string xml = xmlValue.ToString(CultureInfo.InvariantCulture);
+        return double.Parse(xml, CultureInfo.InvariantCulture) == value;
     }
 
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
@@ -58,14 +74,14 @@ internal static class SwissWorker
         double initial = job.Setup.GetProperty("initialDeg").GetDouble();
         double design = job.Setup.GetProperty("designDeg").GetDouble();
         if (!SupportedAngles(initial, design)) throw new McpException(PrecisionError);
-        if (job.Setup.GetProperty("thicknessMm").GetDouble() != 10 ||
-            !job.Setup.GetProperty("centerInX1Mm").EnumerateArray().Select(v => v.GetDouble())
-                .SequenceEqual([12.5, -25.25, 37.75]) ||
-            parts.Length != 2 || parts[0].ParentId == parts[1].ParentId)
+        double thickness = job.Setup.GetProperty("thicknessMm").GetDouble();
+        double[] center = job.Setup.GetProperty("centerInX1Mm").EnumerateArray().Select(v => v.GetDouble()).ToArray();
+        if (!SupportedDimensions(center, thickness)) throw new McpException(DimensionPrecisionError);
+        if (parts.Length != 2 || parts[0].ParentId == parts[1].ParentId)
             throw new McpException("SWISS_DRAFT_PROFILE");
         var images = parts.ToDictionary(p => p.ParentId,
             p => StepImage.Place(job.Contents[p.Model], p.LocalMatrixRowMajor), StringComparer.Ordinal);
-        return new Plan(initial, design, parts, images);
+        return new Plan(initial, design, center, thickness, parts, images);
     }
 
     internal static async Task<string> Create(Job job, CancellationToken cancellationToken)
@@ -79,7 +95,7 @@ internal static class SwissWorker
                     StringComparison.OrdinalIgnoreCase) || result.ReadBack.EditorVersion is not ("19.0.0.5" or "20.0.1.7"))
                 throw new McpException("SWISS_READBACK_FAILED");
             var inventory = await SwissOutput.Verify(result.Directory, result.Id, result.Guid, result.ReadBack.EditorVersion,
-                plan.Initial, plan.Design, plan.Images, token);
+                plan.Initial, plan.Design, plan.Center, plan.Thickness, plan.Images, token);
             if (inventory.Schema != result.Inventory.Schema || !inventory.Files.SequenceEqual(result.Inventory.Files))
                 throw new McpException("SWISS_READBACK_FAILED");
             return JsonSerializer.Serialize(new
@@ -125,9 +141,9 @@ internal static class SwissWorker
             file.Write(data);
         }
         var readBack = await SwissNative.Save(folder, id, guid, plan.Initial, plan.Design,
-            SwissTools.CalculateManualB(job.Setup));
+            plan.Center, plan.Thickness, SwissTools.CalculateManualB(job.Setup));
         var inventory = await SwissOutput.Verify(folder, id, guid, readBack.EditorVersion, plan.Initial, plan.Design,
-            plan.Images, CancellationToken.None);
+            plan.Center, plan.Thickness, plan.Images, CancellationToken.None);
         Console.WriteLine(JsonSerializer.Serialize(new Receipt(folder, id, guid, readBack, inventory)));
     }
 }

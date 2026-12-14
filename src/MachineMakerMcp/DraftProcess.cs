@@ -56,7 +56,8 @@ internal static class DraftProcess
                 string text = await output;
                 string error = (await errors).Trim();
                 if (worker.ExitCode != 0 && swiss)
-                    throw new McpException(error is "SWISS_DRAFT_PROFILE" or SwissWorker.PrecisionError or EditorBuild.Error or "CAM_PATH_REQUIRED"
+                    throw new McpException(error is "SWISS_DRAFT_PROFILE" or SwissWorker.PrecisionError or
+                        SwissWorker.DimensionPrecisionError or EditorBuild.Error or "CAM_PATH_REQUIRED"
                         or "SWISS_READBACK_FAILED" ? error : "SWISS_WORKER_FAILED");
                 if (worker.ExitCode != 0)
                     throw new McpException(MillingCard.IsError(error) || MillingWorker.IsReferenceError(error) ||

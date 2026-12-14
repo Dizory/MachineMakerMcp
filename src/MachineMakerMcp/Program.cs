@@ -18,6 +18,8 @@ if (args is ["--swiss-worker"])
         {
             InvalidDataException { Message: SwissWorker.PrecisionError } or
                 ModelContextProtocol.McpException { Message: SwissWorker.PrecisionError } => SwissWorker.PrecisionError,
+            InvalidDataException { Message: SwissWorker.DimensionPrecisionError } or
+                ModelContextProtocol.McpException { Message: SwissWorker.DimensionPrecisionError } => SwissWorker.DimensionPrecisionError,
             InvalidDataException e when e.Message is EditorBuild.Error or "CAM_PATH_REQUIRED" => e.Message,
             System.Text.Json.JsonException or ModelContextProtocol.McpException => "SWISS_DRAFT_PROFILE",
             InvalidDataException => "SWISS_READBACK_FAILED",

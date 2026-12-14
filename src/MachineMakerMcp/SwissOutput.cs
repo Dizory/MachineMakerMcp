@@ -13,14 +13,17 @@ internal static class SwissOutput
     private const string Error = "SWISS_OUTPUT_INVALID";
 
     internal static async Task<MillingInventory> Verify(string folder, string id, string guid, string editorVersion,
-        double initial, double design, IReadOnlyDictionary<string, byte[]> images, CancellationToken token)
+        double initial, double design, double[] centerInX1Mm, double thicknessMm,
+        IReadOnlyDictionary<string, byte[]> images, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (id is null || !Regex.IsMatch(id, @"\AMM_[0-9a-f]{32}\z") ||
             !Guid.TryParseExact(guid, "B", out var value) || value == Guid.Empty ||
             (guid.Length != 38 || guid[0] != '{' || guid[^1] != '}') ||
             string.IsNullOrWhiteSpace(editorVersion) ||
-            !InRange(initial) || !InRange(design) || images is null || images.Count != 2 ||
+            !InRange(initial) || !InRange(design) || centerInX1Mm is not { Length: 3 } ||
+            !centerInX1Mm.All(double.IsFinite) || !double.IsFinite(thicknessMm) || thicknessMm <= 0 ||
+            images is null || images.Count != 2 ||
             !images.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(["AxisB", "AxisX1"]))
             throw new InvalidDataException(Error);
 
@@ -38,7 +41,7 @@ internal static class SwissOutput
                 string local = LocalSnapshot.LocalPath(Path.Combine(folder, path), Error);
                 byte[] saved = await LocalSnapshot.Read(local, "SWISS_OUTPUT", token,
                     isXml ? MillingInventory.SmallLimit : MillingInventory.ImageLimit);
-                if (isXml) VerifyXml(saved, id, guid, editorVersion, initial, design);
+                if (isXml) VerifyXml(saved, id, guid, editorVersion, initial, design, centerInX1Mm, thicknessMm);
                 else VerifyImage(images[path[7..^4]], saved, token);
                 entries[i] = new(path, saved.Length, Convert.ToHexStringLower(SHA256.HashData(saved)));
             }
@@ -82,7 +85,7 @@ internal static class SwissOutput
     }
 
     private static void VerifyXml(byte[] bytes, string id, string guid, string editorVersion,
-        double initial, double design)
+        double initial, double design, double[] centerInX1Mm, double thicknessMm)
     {
         using var buffer = new MemoryStream(bytes, writable: false);
         using var reader = XmlReader.Create(buffer, new XmlReaderSettings
@@ -121,12 +124,12 @@ internal static class SwissOutput
         var dimensions = Single(machine, "MachineDimensions");
         var center = Single(dimensions, "BAxis");
         if (Default(center, "Enabled") != "True") throw new InvalidDataException(Error);
-        Number(center, "CenterX", 12.5);
-        Number(center, "CenterY", -25.25);
-        Number(center, "CenterZ", 37.75);
+        Number(center, "CenterX", centerInX1Mm[0]);
+        Number(center, "CenterY", centerInX1Mm[1]);
+        Number(center, "CenterZ", centerInX1Mm[2]);
         VerifyTool(dimensions, "LatheTools", 7);
         VerifyTool(dimensions, "AxialTools", 11);
-        Number(Single(dimensions, "AxialTools"), "Thickness", 10);
+        Number(Single(dimensions, "AxialTools"), "Thickness", thicknessMm);
 
         var joint = Single(Single(machine, "MachineStateParameters"), "AxisBPos");
         if (Default(joint, "AxisControl") != "Manual") throw new InvalidDataException(Error);

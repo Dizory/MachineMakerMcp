@@ -7,18 +7,16 @@ namespace MachineMakerMcp;
 internal static class SwissNative
 {
     private const string TemplateName = "Type A (X2 - Y)";
-    private const double CenterX = 12.5;
-    private const double CenterY = -25.25;
-    private const double CenterZ = 37.75;
-    private const double Thickness = 10;
 
     internal sealed record ReadBack(string EditorVersion, bool TurnBlockEnabled, bool AxialBlockEnabled);
 
     internal static async Task<ReadBack> Save(string folder, string id, string guid, double initial,
-        double design, SwissTools.ManualB expected)
+        double design, double[] centerInX1Mm, double thicknessMm, SwissTools.ManualB expected)
     {
         if (!SwissWorker.SupportedAngles(initial, design))
             throw new InvalidDataException(SwissWorker.PrecisionError);
+        if (!SwissWorker.SupportedDimensions(centerInX1Mm, thicknessMm))
+            throw new InvalidDataException(SwissWorker.DimensionPrecisionError);
 
         var host = new MachineCoreHost(CamPath());
         string editorVersion = host.EditorVersion ?? throw new InvalidDataException(EditorBuild.Error);
@@ -45,7 +43,7 @@ internal static class SwissNative
         var swissData = host.Core(Scheme + "MachineSchemeData.SwissTypeMachineData");
         var ext = host.Core(Model + "MachineScheme.SCTypeExtensions");
 
-        machine.AxialToolsThickness = Thickness;
+        machine.AxialToolsThickness = thicknessMm;
         save.Start();
         save.SetSchemeMainFolder(folder);
         dynamic collection = Call(reader, "LoadInheritedFromSwissType2FBMachine", id);
@@ -65,7 +63,7 @@ internal static class SwissNative
         var controlType = ((object)parameters).GetType().GetProperty("Control")!.PropertyType;
         parameters.Control = (dynamic)Enum.Parse(controlType, "Manual");
         var vector = host.Math.GetType("MachineCore.Mathematics.Vector3D", true)!;
-        SetPosition((object)axis.Location, vector, CenterX, CenterY, CenterZ);
+        SetPosition((object)axis.Location, vector, centerInX1Mm[0], centerInX1Mm[1], centerInX1Mm[2]);
         dynamic joint = axis.GetIncomingMovableConnection();
         joint.Min = 0f;
         joint.Max = 90f;
@@ -138,10 +136,10 @@ internal static class SwissNative
             b.AxisParameters.Control.ToString() != "Manual" ||
             restoredJoint.Min != 0 || restoredJoint.Max != 90 ||
             restoredJoint.Home != initial || restoredJoint.DesignTimeValue != design ||
-            !AtPosition((object)b, CenterX, CenterY, CenterZ))
+            !AtPosition((object)b, centerInX1Mm[0], centerInX1Mm[1], centerInX1Mm[2]))
             throw new InvalidDataException("SWISS_AXIS_READBACK_FAILED");
 
-        if (restored.AxialToolsThickness != Thickness ||
+        if (restored.AxialToolsThickness != thicknessMm ||
             ((IEnumerable)restored.BTools2BlockNode.GetChilds()).Cast<object>().Any())
             throw new InvalidDataException("SWISS_HOLDER_READBACK_FAILED");
         var turn = CheckHolder((object)restored.X1TurnBlockNode, 7);

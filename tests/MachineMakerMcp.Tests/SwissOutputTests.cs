@@ -76,6 +76,56 @@ public sealed class SwissOutputTests : IDisposable
     }
 
     [Theory]
+    [InlineData(-4.5, 6.25, -8.75, "-4.5", "6.25", "-8.75")]
+    [InlineData(0, 0, 0, "0", "0", "0")]
+    public async Task VerifiesTheSavedCenterAndThickness(
+        double x, double y, double z, string savedX, string savedY, string savedZ)
+    {
+        var images = WriteFiles(Xml("", centerX: savedX, centerY: savedY, centerZ: savedZ, thickness: "23.75"));
+        await Verify(images, center: (x, y, z), thickness: 23.75);
+    }
+
+    [Theory]
+    [InlineData("CenterX", "-4.5", null)]
+    [InlineData("CenterY", "6.25", null)]
+    [InlineData("CenterZ", "-8.75", null)]
+    [InlineData("Thickness", "23.75", null)]
+    [InlineData("CenterX", "-4.5", "12.5")]
+    [InlineData("CenterY", "6.25", "-25.25")]
+    [InlineData("CenterZ", "-8.75", "37.75")]
+    [InlineData("Thickness", "23.75", "10")]
+    [InlineData("CenterX", "-4.5", "6.25")]
+    [InlineData("CenterY", "6.25", "-4.5")]
+    [InlineData("CenterZ", "-8.75", "0")]
+    [InlineData("Thickness", "23.75", "0")]
+    [InlineData("CenterX", "-4.5", "NaN")]
+    [InlineData("Thickness", "23.75", "Infinity")]
+    public async Task RejectsMissingOrChangedDimensions(string field, string savedValue, string? replacementValue)
+    {
+        string xml = Xml("", centerX: "-4.5", centerY: "6.25", centerZ: "-8.75", thickness: "23.75");
+        string element = DimensionNode(field, savedValue);
+        Assert.Contains(element, xml);
+        var images = WriteFiles(xml.Replace(element,
+            replacementValue is null ? "" : DimensionNode(field, replacementValue), StringComparison.Ordinal));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            Verify(images, center: (-4.5, 6.25, -8.75), thickness: 23.75));
+    }
+
+    [Theory]
+    [InlineData("CenterX")]
+    [InlineData("CenterY")]
+    [InlineData("CenterZ")]
+    public async Task RequiresEachZeroCenterCoordinateToBeSaved(string field)
+    {
+        string xml = Xml("", centerX: "0", centerY: "0", centerZ: "0", thickness: "23.75");
+        string element = DimensionNode(field, "0");
+        Assert.Contains(element, xml);
+        var images = WriteFiles(xml.Replace(element, "", StringComparison.Ordinal));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            Verify(images, center: (0, 0, 0), thickness: 23.75));
+    }
+
+    [Theory]
     [InlineData(45)]
     [InlineData(0.25)]
     public async Task RequiresTheDesignNodeForANonzeroExpectedAngle(double design)
@@ -209,8 +259,13 @@ public sealed class SwissOutputTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images));
     }
 
-    private Task<MillingInventory> Verify(IReadOnlyDictionary<string, byte[]> images, double design = 0, double initial = 45) =>
-        SwissOutput.Verify(folder.FullName, Id, Guid, Editor, initial, design, images, CancellationToken.None);
+    private Task<MillingInventory> Verify(IReadOnlyDictionary<string, byte[]> images, double design = 0,
+        double initial = 45, (double X, double Y, double Z)? center = null, double thickness = 10)
+    {
+        var (x, y, z) = center ?? (12.5, -25.25, 37.75);
+        return SwissOutput.Verify(folder.FullName, Id, Guid, Editor, initial, design, [x, y, z],
+            thickness, images, CancellationToken.None);
+    }
 
     private Dictionary<string, byte[]> WriteFiles(string xml)
     {
@@ -237,7 +292,10 @@ public sealed class SwissOutputTests : IDisposable
 
     private static string DesignNode(string value) => $"""<DesignTimeValue DefaultValue="{value}"/>""";
 
-    private static string Xml(string designNode, string initial = "45") => $$"""
+    private static string DimensionNode(string field, string value) => $"""<{field} DefaultValue="{value}"/>""";
+
+    private static string Xml(string designNode, string initial = "45", string centerX = "12.5",
+        string centerY = "-25.25", string centerZ = "37.75", string thickness = "10") => $$"""
         <SCCollection>
           <SCType ID="{{Id}}" Caption="{{Id}}" Type="SwissLathe2ChannelTemplate" Enabled="True">
             <GUID DefaultValue="{{Guid}}"/>
@@ -246,12 +304,12 @@ public sealed class SwissOutputTests : IDisposable
             <MachineDimensions>
               <BAxis>
                 <Enabled DefaultValue="True"/>
-                <CenterX DefaultValue="12.5"/>
-                <CenterY DefaultValue="-25.25"/>
-                <CenterZ DefaultValue="37.75"/>
+                <CenterX DefaultValue="{{centerX}}"/>
+                <CenterY DefaultValue="{{centerY}}"/>
+                <CenterZ DefaultValue="{{centerZ}}"/>
               </BAxis>
               <LatheTools><Tool1><N DefaultValue="7"/><Enabled DefaultValue="True"/></Tool1></LatheTools>
-              <AxialTools><Thickness DefaultValue="10"/><Tool1><N DefaultValue="11"/><Enabled DefaultValue="True"/></Tool1></AxialTools>
+              <AxialTools><Thickness DefaultValue="{{thickness}}"/><Tool1><N DefaultValue="11"/><Enabled DefaultValue="True"/></Tool1></AxialTools>
             </MachineDimensions>
             <MachineStateParameters>
               <AxisBPos>
