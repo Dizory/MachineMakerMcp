@@ -45,8 +45,26 @@ public static class MachineTools
         CancellationToken cancellationToken)
         => await ReadOsd(path, null, cancellationToken);
 
-    internal static async Task<string> ReadOsd(string path, string? expectedHash, CancellationToken cancellationToken,
-        Action<ReadOnlySpan<byte>>? verify = null, bool verifyMetadata = false)
+    [McpServerTool(Name = "inspect_osd_lines", ReadOnly = true),
+     Description("Проверить линейные блоки OSD v2 без MachineCore. Считает отрезки, пустые блоки, непарные вершины и записи SnapLine. Границы по всем вершинам линий до применения Matrix. Единицы и видимость не определяются.")]
+    public static async Task<string> InspectOsdLines(
+        [Description("Полный локальный путь к существующему файлу .osd")] string path,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await WithOsd(path, cancellationToken, bytes =>
+            {
+                var lines = new OsdLines();
+                bool metadataOnly = IsMetadataOnly(bytes, lines, cancellationToken);
+                return Task.FromResult(lines.Report(metadataOnly));
+            });
+        }
+        catch (InvalidDataException) { throw new McpException("OSD_INVALID"); }
+    }
+
+    private static async Task<string> WithOsd(string path, CancellationToken cancellationToken,
+        Func<byte[], Task<string>> inspect)
     {
         if (!Path.IsPathFullyQualified(path) || !Path.GetExtension(path).Equals(".osd", StringComparison.OrdinalIgnoreCase)
             || Path.GetFullPath(path).StartsWith(@"\\", StringComparison.Ordinal))
@@ -59,6 +77,15 @@ public static class MachineTools
                 throw new InvalidDataException("Допустимый размер OSD от 105 байт до 32 МиБ.");
             var bytes = new byte[(int)file.Length];
             await file.ReadExactlyAsync(bytes, cancellationToken);
+            return await inspect(bytes);
+        }
+        finally { Gate.Release(); }
+    }
+
+    internal static Task<string> ReadOsd(string path, string? expectedHash, CancellationToken cancellationToken,
+        Action<ReadOnlySpan<byte>>? verify = null, bool verifyMetadata = false)
+        => WithOsd(path, cancellationToken, async bytes =>
+        {
             if (expectedHash != null && Convert.ToHexStringLower(SHA256.HashData(bytes)) != expectedHash)
                 throw new McpException("OSD_DIGEST_MISMATCH");
             if (IsMetadataOnly(bytes))
@@ -79,9 +106,7 @@ public static class MachineTools
                 lines = (int)mesh.Lines.Count, snaps = (int)mesh.SnapObjects.Count,
                 matrixRowMajor = matrix
             });
-        }
-        finally { Gate.Release(); }
-    }
+        });
 
     internal static int NextRecord(ReadOnlySpan<byte> data, int offset)
     {
@@ -93,14 +118,16 @@ public static class MachineTools
     }
 
     // Validate record boundaries before handing the stream to the native-format reader.
-    static bool IsMetadataOnly(ReadOnlySpan<byte> data)
+    static bool IsMetadataOnly(ReadOnlySpan<byte> data, OsdLines? lines = null, CancellationToken token = default)
     {
-        if (data[..100].IndexOf("OpenGL stream file (version 2.00)"u8) < 0)
+        if (data[..100].IndexOf("OpenGL stream file (version 2.00)"u8) < 0 ||
+            (lines != null && BinaryPrimitives.ReadInt32LittleEndian(data[101..]) != 2))
             throw new InvalidDataException("Поддерживается OSD версии 2.");
         int mode = 0, vertices = 0, primitives = 0;
         bool metadataOnly = data.Length > 105;
         for (int i = 105; i < data.Length;)
         {
+            token.ThrowIfCancellationRequested();
             int end = NextRecord(data, i);
             int op = data[i++];
             // Box, Matrix and ShadeWireMode can occur without a mesh (Mira2).
@@ -113,11 +140,17 @@ public static class MachineTools
                 mode = next;
                 vertices = 0;
             }
-            if (op == 3 && mode != 0) vertices++;
+            if (op == 3)
+            {
+                lines?.AddVertex(mode, vertices, data[i..end]);
+                if (mode != 0) vertices++;
+            }
+            if (op == 9) lines?.AddSnapLine();
             if (op == 1)
             {
                 if (mode == 0 || (mode >= 4 && vertices < 3) || (mode == 4 && vertices % 3 != 0))
                     throw new InvalidDataException("Недопустимое окончание примитива.");
+                lines?.EndBlock(mode, vertices);
                 mode = 0;
             }
             i = end;
