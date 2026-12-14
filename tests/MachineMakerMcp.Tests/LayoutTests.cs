@@ -8,6 +8,53 @@ namespace MachineMakerMcp.Tests;
 
 public class LayoutTests
 {
+    [Theory]
+    [InlineData(401.75, 1.75)]
+    [InlineData(0, -400)]
+    [InlineData(-400, -800)]
+    public async Task ConvertsBaseFrameOnlyForZByTarget(double inputZ, double localZ)
+    {
+        var folder = Directory.CreateTempSubdirectory("mm-base-");
+        try
+        {
+            var path = Path.Combine(folder.FullName, "sample.mm.json");
+            await File.WriteAllTextAsync(path, """
+                {"schema":"mm.assembly/1","units":"mm","nodes":[
+                    {"id":"","parent":null,"name":null,"model":"part.osd"},
+                    {"id":"/Items/0","parent":"","name":null,"model":"part.osd"}],
+                 "models":[{"path":"part.osd","sha256":null,"ch":"not_requested"}],
+                 "diagnostics":[{"code":"missing_osd","line":null}]}
+                """);
+            var layout = JsonSerializer.Deserialize<JsonElement>("""
+                {"nodes":[{"id":"Z","parent":"Base"},{"id":"X","parent":"Y"},
+                          {"id":"Y","parent":"Base"},{"id":"Base","parent":null}],
+                 "bindings":[{"nodeId":"/Items/0","target":"Y"},{"nodeId":"","target":"Z"}]}
+                """);
+            double[] matrix = [0,0,1,10.125, 1,0,0,-4.25, 0,1,0,inputZ, 0,0,0,1];
+            var input = JsonSerializer.SerializeToElement(new
+            {
+                frame = "Base", units = "mm",
+                placements = new[] { "/Items/0", "" }.Select(nodeId => new { nodeId, matrixRowMajor = matrix })
+            });
+            var report = JsonSerializer.Deserialize<JsonElement>(
+                await AssemblyTools.LocalizeMillingPoses(path, layout, input, default));
+            Assert.Equal("missing_osd", report.GetProperty("diagnostics")[0].GetProperty("code").GetString());
+            var poses = report.GetProperty("poses");
+            var preview = JsonSerializer.Deserialize<JsonElement>(
+                await AssemblyTools.PreviewMachinePlacements(path, layout, poses, default));
+            var rows = preview.GetProperty("assignments");
+            Assert.Equal("Z", rows[0].GetProperty("target").GetString());
+            Assert.Equal(matrix, rows[1].GetProperty("matrixRowMajor").Deserialize<double[]>());
+            matrix[11] = localZ;
+            Assert.Equal(matrix, rows[0].GetProperty("matrixRowMajor").Deserialize<double[]>());
+            var error = await Assert.ThrowsAsync<ModelContextProtocol.McpException>(
+                () => AssemblyTools.LocalizeMillingPoses(path, layout, poses, default));
+            Assert.Equal("POSE_FORMAT", error.Message);
+            Assert.Single(folder.GetFiles());
+        }
+        finally { folder.Delete(true); }
+    }
+
     [Fact]
     public async Task PlacesRepeatedMeshByOccurrenceIncludingRoot()
     {

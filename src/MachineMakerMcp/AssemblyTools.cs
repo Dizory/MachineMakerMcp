@@ -104,6 +104,7 @@ public static class AssemblyTools
 
     private sealed record Placement(string NodeId, double[] MatrixRowMajor);
     private sealed record PosePlan(string Units, Placement[] Placements);
+    private sealed record BasePosePlan(string Frame, string Units, Placement[] Placements);
 
     [McpServerTool(Name = "preview_machine_placements", ReadOnly = true),
      Description("Проверить привязки и заданные локальные позы вхождений в миллиметрах. Читает только манифест. Не проверяет OSD и кинематику.")]
@@ -132,6 +133,11 @@ public static class AssemblyTools
         PosePlan plan;
         try { plan = poses.Deserialize<PosePlan>(Json) ?? throw new JsonException(); }
         catch (JsonException) { throw new McpException("POSE_FORMAT"); }
+        return ValidatePoses(document, assignments, plan);
+    }
+
+    private static Dictionary<string, double[]> ValidatePoses(Manifest document, Assignment[] assignments, PosePlan plan)
+    {
         if (document.Units != "mm" || plan.Units != "mm") throw new McpException("POSE_UNITS");
         var ids = assignments.Select(a => a.NodeId).ToHashSet(StringComparer.Ordinal);
         var matrices = new Dictionary<string, double[]>(StringComparer.Ordinal);
@@ -144,6 +150,44 @@ public static class AssemblyTools
         }
         if (matrices.Count != ids.Count) throw new McpException("POSE_INCOMPLETE");
         return matrices;
+    }
+
+    private static bool IsMillingTree(LayoutNode[] nodes) =>
+        nodes.All(n => n.Parent == (n.Id switch { "Base" => null, "X" => "Y", _ => "Base" }));
+
+    private static bool HasRepeatedTarget(Assignment[] assignments) =>
+        assignments.DistinctBy(a => a.Target).Count() != assignments.Length;
+
+    [McpServerTool(Name = "localize_milling_poses", ReadOnly = true),
+     Description("Пересчитать заданные в Base статические позы сеток в локальные poses для MillMachine_3d_Z_Tool_YX_Workpiece. Читает только манифест. Не определяет позы CAD, положение движущихся осей или систему координат детали.")]
+    public static async Task<string> LocalizeMillingPoses(
+        [Description("Полный локальный путь к *.mm.json с units=mm")] string path,
+        [Description("Дерево Base → Y → X и Base → Z с bindings, по одному вхождению на занятую цель.")] JsonElement layout,
+        [Description("Объект с frame=Base, units=mm, placements [{nodeId,matrixRowMajor}]. Матрица из сетки в Base, 16 чисел по строкам. Используйте только для исходных поз в Base.")] JsonElement basePoses,
+        CancellationToken cancellationToken)
+    {
+        var document = await ReadManifest(path, cancellationToken);
+        var (nodes, assignments) = BindLayout(document, layout);
+        if (!IsMillingTree(nodes)) throw new McpException("TEMPLATE_TREE");
+        if (HasRepeatedTarget(assignments)) throw new McpException("TARGET_REUSED");
+        BasePosePlan plan;
+        try { plan = basePoses.Deserialize<BasePosePlan>(Json) ?? throw new JsonException(); }
+        catch (JsonException) { throw new McpException("POSE_FORMAT"); }
+        if (plan.Frame != "Base") throw new McpException("POSE_FRAME");
+        var matrices = ValidatePoses(document, assignments, new PosePlan(plan.Units, plan.Placements));
+        var placements = assignments.Select(a =>
+        {
+            double[] local = [.. matrices[a.NodeId]];
+            // Left multiplication by inverse(Tz) affects only row 3, column 4.
+            if (a.Target == "Z") local[11] -= MillingResources.AxisZOffsetMm;
+            return new Placement(a.NodeId, local);
+        }).ToArray();
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.milling-local-poses/1", template = MillingResources.Template,
+            poses = new PosePlan(plan.Units, placements), document.Diagnostics,
+            geometryChecked = false, kinematicsChecked = false
+        }, Json);
     }
 
     [McpServerTool(Name = "check_milling_export", ReadOnly = true),
@@ -168,9 +212,8 @@ public static class AssemblyTools
             model.Status == "ok" && model.Mesh is { } mesh && mesh.GetProperty("vertices").GetInt32() == 0;
         var hashes = document.Models.ToDictionary(m => m.Path, m => m.Sha256, StringComparer.Ordinal);
         var blockers = new List<string>();
-        if (nodes.Any(n => n.Parent != (n.Id switch { "Base" => null, "X" => "Y", _ => "Base" })))
-            blockers.Add("TEMPLATE_TREE");
-        if (assignments.DistinctBy(a => a.Target).Count() != assignments.Length) blockers.Add("TARGET_REUSED");
+        if (!IsMillingTree(nodes)) blockers.Add("TEMPLATE_TREE");
+        if (HasRepeatedTarget(assignments)) blockers.Add("TARGET_REUSED");
         if (document.Diagnostics.Length > 0) blockers.Add("SOURCE_DIAGNOSTICS");
         if (models.Any(m => m.Ch == "error")) blockers.Add("CH_ERROR");
         if (models.Any(m => m.Status is not ("ok" or "OSD_NO_PRIMITIVES"))) blockers.Add("MODEL_UNAVAILABLE");

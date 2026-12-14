@@ -9,6 +9,8 @@ namespace MachineMakerMcp;
 internal sealed record MillingResources(string Geometry, string Extensions)
 {
     internal const string Template = "MillMachine_3d_Z_Tool_YX_Workpiece";
+    // The pinned template has one fixed translation, AxisZ/Matrix/TTranslateZ.
+    internal const double AxisZOffsetMm = 400;
     private const int MaxBytes = 32 * 1024 * 1024;
     private const string GeometryHash = "946c9a2ee57312ee226b64e0552321fdcd25d3590bcee10485456d71c7d92f7e";
     private const string ExtensionsHash = "19cb711238dc8ebc66b3a07ba461ed0577beb959246e48889c15c32540ab2690";
