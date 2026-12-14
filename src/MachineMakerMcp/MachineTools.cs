@@ -12,7 +12,7 @@ namespace MachineMakerMcp;
 public static class MachineTools
 {
     public static string Version => typeof(MachineTools).Assembly.GetName().Version!.ToString(3);
-    static readonly string Root = Environment.GetEnvironmentVariable("MM19_HOME") ??
+    internal static readonly string Root = Environment.GetEnvironmentVariable("MM19_HOME") ??
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "Sprut Technology", "SprutCAM", "Version 19", "MachineMaker");
     static readonly string Managed = Path.Combine(Root, "MachineMaker_Data", "Managed");

@@ -278,7 +278,7 @@ public static class AssemblyTools
         return (results, complete);
     }
 
-    private static string LocalFile(string folder, string relative)
+    internal static string LocalFile(string folder, string relative)
     {
         var current = folder;
         foreach (var part in relative.Split('/'))
