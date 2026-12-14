@@ -153,6 +153,43 @@ public sealed class SwissContactTests : IDisposable
     }
 
     [Fact]
+    public async Task PreviewsFloatRoundedOsdWithoutChangingTheStoredTransform()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml);
+        double q = 0.99999988f, e = 1 - q;
+        double[] local = [0,-e,-q,1, q,0,-e,2, e,-q,0,3, 0,0,0,1];
+        Assert.False(AssemblyTools.IsRigid(local));
+        WriteOsd("x", local);
+        WriteOsd("b", local);
+        using (var writer = new BinaryWriter(File.Open(Path.Combine(root.FullName, "b.osd"), FileMode.Append)))
+        {
+            writer.Write((byte)8);
+            foreach (double value in new[] { 1.0, 0, 0, 1, 0, 0 }) writer.Write(value);
+        }
+        var result = await OsdTools.AuditMachineFiles(path, digest, ["AxisX1", "AxisB"], swissHeadDeg: 90);
+        var head = JsonSerializer.Deserialize<JsonElement>(result).GetProperty("swissHead");
+        Assert.Equal(local, head.GetProperty("fixedToX1").Deserialize<double[]>());
+        var snap = head.GetProperty("rotatingSnaps").GetProperty("snapPreview")[0].GetProperty("geometry");
+        EqualValues([15.5 + e, -24.25, 39.75 + q], snap.GetProperty("position").Deserialize<double[]>()!);
+        EqualValues([e, 0, q], snap.GetProperty("normal").Deserialize<double[]>()!);
+    }
+
+    [Theory]
+    [InlineData(-1, 0)]
+    [InlineData(1.00001, 0)]
+    [InlineData(1, 0.00001)]
+    [InlineData(1.00000001, 0)]
+    public async Task RejectsReflectionsScaleShearAndNonFloatDrift(double diagonal, double shear)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml);
+        WriteOsd("b", [diagonal,shear,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+        await Reject("OSD_SOURCE_MATRIX",
+            () => OsdTools.AuditMachineFiles(path, digest, ["AxisX1", "AxisB"], swissHeadDeg: 37));
+    }
+
+    [Fact]
     public async Task EmptyFixedAxisRetainsItsLinkWithoutInventingAnImagePose()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -188,6 +225,42 @@ public sealed class SwissContactTests : IDisposable
         var (customPath, customDigest) = WriteOsdOnlyAudit(Xml.Replace("<AxisB>", "<AxisB><Matrix/>"));
         await Reject("SWISS_CONTACT_LAYOUT",
             () => OsdTools.AuditMachineFiles(customPath, customDigest, ["AxisX1", "AxisB"], swissHeadDeg: 0));
+    }
+
+    [Theory]
+    [InlineData("<Scale DefaultValue='-1'/>")]
+    [InlineData("<SCType ID='Scale' DefaultValue='2'/>")]
+    [InlineData("<Scale/>")]
+    [InlineData("<Scale DefaultValue='[Gain]'/>")]
+    [InlineData("<Scale DefaultValue='1'/><SCType ID='Scale' DefaultValue='1'/>")]
+    [InlineData("<AxisType DefaultValue='Linear'/>")]
+    [InlineData("<SCType ID='ParameterName' DefaultValue='AxisC2Pos'/>")]
+    [InlineData("<Point><X DefaultValue='1'/></Point>")]
+    [InlineData("<SCType ID='DesignTimeAxisValue' DefaultValue='45'/>")]
+    [InlineData("<SCType ID='Direction'/>")]
+    public async Task RejectsUnsupportedBTransformsOnlyWhenComputingPoses(string setting)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var xml = Xml.Replace("<AxisB>", $"<AxisB>{setting}");
+        var (path, digest) = WriteOsdOnlyAudit(xml);
+        string[] required = ["AxisX1", "AxisB"];
+        var audit = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest, required));
+        Assert.Equal(2, audit.GetProperty("links").GetArrayLength());
+        await Reject("SWISS_CONTACT_LAYOUT",
+            () => OsdTools.AuditMachineFiles(path, digest, required, swissHeadDeg: 90));
+        var x = Write("x", X);
+        var b = Write("b", B);
+        await Reject("SWISS_CONTACT_LAYOUT", () => Check(x, b, xml: xml));
+    }
+
+    [Fact]
+    public async Task AcceptsExplicitSwissAxisDefaults()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var xml = Xml.Replace("<AxisB>", "<AxisB><SCType ID='Scale' DefaultValue='1.0'/>" +
+            "<AxisType DefaultValue='Rotary'/><ParameterName DefaultValue='AxisBPos'/>");
+        var result = await Check(Write("x", X), Write("b", B), xml: xml);
+        Assert.True(JsonSerializer.Deserialize<JsonElement>(result).GetProperty("matches").GetBoolean());
     }
 
     [Fact]
