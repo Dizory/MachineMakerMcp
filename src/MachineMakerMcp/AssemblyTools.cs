@@ -191,29 +191,49 @@ public static class AssemblyTools
     private sealed record ReferencePoints(string Frame, string Units, double[] SpindleFace, double[] TableCenter);
     internal sealed record ReferencePlan(double[] AxisY, Placement[] Placements);
 
+    private const string AssemblyFrame = "assembly-zero";
+
+    private static double Difference(double value, double origin)
+    {
+        double result = value - origin;
+        return double.IsFinite(result) ? result : throw new McpException("REFERENCE_FORMAT");
+    }
+
+    private static (ReferencePoints Points, double[] AxisY) ParseReference(JsonElement referencePoints)
+    {
+        if (referencePoints.ValueKind != JsonValueKind.Object) throw new McpException("REFERENCE_FORMAT");
+        ReferencePoints points;
+        try { points = referencePoints.Deserialize<ReferencePoints>(Json) ?? throw new JsonException(); }
+        catch (JsonException) { throw new McpException("REFERENCE_FORMAT"); }
+        if (points.Frame != AssemblyFrame || points.Units != "mm" ||
+            points.SpindleFace.Length != 3 || points.TableCenter.Length != 3 ||
+            !points.SpindleFace.All(double.IsFinite) || !points.TableCenter.All(double.IsFinite))
+            throw new McpException("REFERENCE_FORMAT");
+
+        return (points, points.TableCenter.Zip(points.SpindleFace, Difference).ToArray());
+    }
+
+    [McpServerTool(Name = "check_milling_reference", ReadOnly = true),
+     Description("Сверить локальный перенос AxisY после сохранения фрезерной схемы Z/YX с исходными точками. " +
+        "Читает только XML. Проверка не охватывает геометрию, целостность схемы и движения.")]
+    public static async Task<string> CheckMillingReference(
+        [Description("Полный локальный путь к XML схемы, до 4 МиБ.")] string path,
+        [Description(PointsDescription)] JsonElement referencePoints,
+        CancellationToken cancellationToken)
+    {
+        var expected = ParseReference(referencePoints).AxisY;
+        var bytes = await ReferenceCheck.Read(path, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return JsonSerializer.Serialize(ReferenceCheck.Compare(bytes, expected), Json);
+    }
+
     // Z/YX at zero, with aligned assembly and Base directions. Only AxisY has a static offset.
     // Assignments must already be bound to the template, including any Fixed occurrences.
     internal static ReferencePlan LocalizeAssembly(string units, Assignment[] assignments, JsonElement referencePoints,
         JsonElement assemblyPoses, IReadOnlyDictionary<string, double[]>? explicitLocal = null)
     {
-        const string frame = "assembly-zero";
-        if (referencePoints.ValueKind != JsonValueKind.Object) throw new McpException("REFERENCE_FORMAT");
-        ReferencePoints points;
-        try { points = referencePoints.Deserialize<ReferencePoints>(Json) ?? throw new JsonException(); }
-        catch (JsonException) { throw new McpException("REFERENCE_FORMAT"); }
-        if (points.Frame != frame || points.Units != "mm" ||
-            points.SpindleFace.Length != 3 || points.TableCenter.Length != 3 ||
-            !points.SpindleFace.All(double.IsFinite) || !points.TableCenter.All(double.IsFinite))
-            throw new McpException("REFERENCE_FORMAT");
-
-        static double Difference(double value, double origin)
-        {
-            double result = value - origin;
-            return double.IsFinite(result) ? result : throw new McpException("REFERENCE_FORMAT");
-        }
-
-        var axisY = points.TableCenter.Zip(points.SpindleFace, Difference).ToArray();
-        var source = BindFramedPoses(units, assignments, assemblyPoses, frame);
+        var (points, axisY) = ParseReference(referencePoints);
+        var source = BindFramedPoses(units, assignments, assemblyPoses, AssemblyFrame);
         if (explicitLocal != null && explicitLocal.Count != assignments.Length)
             throw new McpException("REFERENCE_CONFLICT");
         var placements = new Placement[assignments.Length];

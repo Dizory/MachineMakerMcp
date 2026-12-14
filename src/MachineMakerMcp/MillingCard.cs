@@ -1,9 +1,7 @@
 using System.Buffers.Binary;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Microsoft.Win32.SafeHandles;
 using ModelContextProtocol;
 
 namespace MachineMakerMcp;
@@ -18,20 +16,6 @@ internal sealed record MillingCard(byte[] Bytes, string Sha256, int Width, int H
     internal static bool IsError(string code) => code is "CARD_FORMAT" or "CARD_PATH" or "CARD_NOT_FOUND"
         or "CARD_READ_FAILED" or "CARD_TOO_LARGE" or "CARD_DIGEST_MISMATCH" or "CARD_BMP_INVALID"
         or "CARD_READBACK_FAILED";
-
-    private const int Limit = 4 * 1024 * 1024;
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct FileStandardInfo
-    {
-        public long AllocationSize, EndOfFile;
-        public uint NumberOfLinks;
-        public byte DeletePending, Directory;
-    }
-
-    [DllImport("kernel32.dll")]
-    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass,
-        out FileStandardInfo info, int size);
 
     private static (string Name, string Digest) Parse(JsonElement card)
     {
@@ -57,33 +41,7 @@ internal sealed record MillingCard(byte[] Bytes, string Sha256, int Width, int H
         var (name, digest) = Parse(card);
         var folder = Path.GetDirectoryName(Path.GetFullPath(manifest))!;
         string path = Path.Combine(folder, name);
-        byte[] bytes;
-        try
-        {
-            if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-                throw new McpException("CARD_PATH");
-            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
-                4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
-            // FileStandardInfo = 1. Check the opened file, including NTFS hard links.
-            if (!OperatingSystem.IsWindows() ||
-                !GetFileInformationByHandleEx(stream.SafeFileHandle, 1, out var info, Marshal.SizeOf<FileStandardInfo>()))
-                throw new McpException("CARD_READ_FAILED");
-            if (info.NumberOfLinks != 1 || info.Directory != 0 || File.GetAttributes(stream.SafeFileHandle)
-                .HasFlag(FileAttributes.ReparsePoint)) throw new McpException("CARD_PATH");
-            long length = stream.Length;
-            if (length > Limit) throw new McpException("CARD_TOO_LARGE");
-            bytes = new byte[(int)length];
-            await stream.ReadExactlyAsync(bytes, token);
-            if (stream.ReadByte() != -1) throw new McpException("CARD_READ_FAILED");
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            throw new McpException("CARD_NOT_FOUND");
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw new McpException("CARD_READ_FAILED");
-        }
+        var bytes = await LocalSnapshot.Read(path, "CARD", token);
         if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != digest)
             throw new McpException("CARD_DIGEST_MISMATCH");
         var (width, height) = Dimensions(bytes);
