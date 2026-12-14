@@ -11,7 +11,7 @@ internal static class StepFacetImage
     private const double RelativeAreaTolerance = 1e-12;
     private const double MinimumNormalDot = 0.999999;
 
-    internal static byte[] Encode(StepFacets.Part part, CancellationToken token)
+    internal static byte[] Encode(StepFacets.Part part, CancellationToken token, double[][]? points = null)
     {
         token.ThrowIfCancellationRequested();
         ReadOnlySpan<byte> title = "OpenGL stream file (version 2.00)"u8;
@@ -37,6 +37,7 @@ internal static class StepFacetImage
         Span<double> rounded = stackalloc double[9];
         Span<double> originalNormal = stackalloc double[3];
         Span<double> roundedNormal = stackalloc double[3];
+        int pointIndex = 0;
         foreach (var triangle in part.Triangles)
         {
             token.ThrowIfCancellationRequested();
@@ -61,19 +62,25 @@ internal static class StepFacetImage
 
             WriteVector(2, roundedNormal);
             for (int vertex = 0; vertex < 3; vertex++)
-                WriteVector(3, rounded.Slice(3 * vertex, 3));
+            {
+                var point = points == null ? null : new double[3];
+                WriteVector(3, rounded.Slice(3 * vertex, 3), point);
+                if (points != null) points[pointIndex++] = point!;
+            }
         }
 
         image[offset] = 1;
         return image;
 
-        void WriteVector(byte command, ReadOnlySpan<double> vector)
+        void WriteVector(byte command, ReadOnlySpan<double> vector, double[]? point = null)
         {
             image[offset++] = command;
-            foreach (double value in vector)
+            for (int axis = 0; axis < vector.Length; axis++)
             {
-                float single = (float)value;
-                BinaryPrimitives.WriteSingleLittleEndian(image.AsSpan(offset), single == 0f ? 0f : single);
+                float single = (float)vector[axis];
+                if (single == 0f) single = 0f;
+                BinaryPrimitives.WriteSingleLittleEndian(image.AsSpan(offset), single);
+                if (point != null) point[axis] = single;
                 offset += sizeof(float);
             }
         }

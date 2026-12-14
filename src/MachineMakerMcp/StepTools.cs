@@ -114,15 +114,10 @@ public static class StepTools
 
     private enum Operation { Structure, Placements, Facets, FacetImages, FacetPackage }
 
-    private static async Task<string> ProcessAssembly(string path, string sourceSha256, Operation operation,
-        CancellationToken cancellationToken)
-    {
-        ValidateDigest(sourceSha256, cancellationToken);
-        await Gate.WaitAsync(cancellationToken);
-        try
+    private static Task<string> ProcessAssembly(string path, string sourceSha256, Operation operation,
+        CancellationToken cancellationToken) =>
+        WithCheckedSource(path, sourceSha256, cancellationToken, async input =>
         {
-            var input = await ReadSource(path, InspectionLimit, cancellationToken);
-            if (Digest(input) != sourceSha256) throw new McpException("STEP_DIGEST_MISMATCH");
             if (operation == Operation.Structure)
                 return StepPart21.Parse(input, cancellationToken).Serialize(sourceSha256, cancellationToken);
             if (operation == Operation.Placements)
@@ -135,6 +130,18 @@ public static class StepTools
             return operation == Operation.Facets ? geometry.Serialize(sourceSha256)
                 : await Session.CreateFacetImages(geometry, sourceSha256, cancellationToken,
                     includeManifest: operation == Operation.FacetPackage);
+        });
+
+    private static async Task<string> WithCheckedSource(string path, string sourceSha256,
+        CancellationToken cancellationToken, Func<byte[], Task<string>> process)
+    {
+        ValidateDigest(sourceSha256, cancellationToken);
+        await Gate.WaitAsync(cancellationToken);
+        try
+        {
+            var input = await ReadSource(path, InspectionLimit, cancellationToken);
+            if (Digest(input) != sourceSha256) throw new McpException("STEP_DIGEST_MISMATCH");
+            return await process(input);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException)
         { throw new McpException("STEP_READ_FAILED"); }
@@ -338,6 +345,28 @@ public static class StepTools
         "matrixRowMajor из 16 чисел по строкам. Исходные размещения уже учтены в вершинах OSD.";
     private const string SwissBindings = "Массив объектов с nodeId и branch (fixed или rotating). " +
         "Назначьте каждое вхождение ровно один раз.";
+
+    [McpServerTool(Name = "preview_swiss_facet_placements", ReadOnly = true, Destructive = false, Idempotent = true),
+     Description("Статически разместить треугольные детали STEP на неподвижной и поворотной частях Swiss " +
+        "Type A (X2 - Y). Восстанавливает комплект в памяти и сверяет оба хеша до привязок. " +
+        "Возвращает позы и вершины в X1 и локальные матрицы для AxisX1 и AxisB. " +
+        "Без записи файлов, конвертера и проверки движений в CAM.")]
+    public static Task<string> PreviewSwissFacetPlacements(
+        [Description("Абсолютный локальный путь к исходному .step или .stp до 64 МиБ")] string path,
+        [Description("SHA-256 исходных байтов STEP из create_step_facet_package")] string sourceSha256,
+        [Description("Проверенный manifestSha256 из того же комплекта create_step_facet_package")] string manifestSha256,
+        [Description(SwissSetup)] JsonElement setup, [Description(SwissPose)] JsonElement assemblyToX1,
+        [Description(SwissBindings)] JsonElement bindings, CancellationToken cancellationToken = default)
+    {
+        ValidateDigest(manifestSha256, cancellationToken);
+        return WithCheckedSource(path, sourceSha256, cancellationToken, input =>
+        {
+            var geometry = StepPart21.ReadFacets(input, cancellationToken);
+            var (parts, paths) = StepSession.PrepareSwissFacets(geometry, sourceSha256, manifestSha256, cancellationToken);
+            return Task.FromResult(SwissTools.PreviewFacets(setup, assemblyToX1, bindings, sourceSha256,
+                manifestSha256, parts, paths, geometry.TriangleCount, cancellationToken));
+        });
+    }
 
     [McpServerTool(Name = "preview_swiss_step_placements", ReadOnly = true, Destructive = false, Idempotent = true),
      Description("Статически разместить детали подтверждённой STEP-сборки в X1 для Swiss Type A (X2 - Y). " +

@@ -127,6 +127,34 @@ public static class SwissTools
         });
     }
 
+    internal static string PreviewFacets(JsonElement setup, JsonElement assemblyToX1, JsonElement bindings,
+        string sourceSha256, string manifestSha256, StepPart[] parts, int[][] paths, int triangleCount,
+        CancellationToken token)
+    {
+        var plan = BuildStepLocalPlan(setup, assemblyToX1, bindings, parts);
+        var placements = plan.Placements.Select((item, index) =>
+        {
+            token.ThrowIfCancellationRequested();
+            var matrix = ApplyRotation(item.ParentToX1RowMajor, item.LocalMatrixRowMajor);
+            return new
+            {
+                path = paths[index], item.NodeId, item.Model, item.Sha256, item.Branch, item.ParentId,
+                item.ParentToX1RowMajor, item.LocalMatrixRowMajor, matrixRowMajor = matrix,
+                points = parts[index].Points.Select(point => TransformPoint(matrix, point)).ToArray()
+            };
+        }).ToArray();
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "mm.swiss-facet-placements/1", template = "Type A (X2 - Y)", frame = "X1", units = "mm",
+            sourceSha256, manifestSha256, plan.EffectiveDeg, triangleCount, placements,
+            converterRun = false, topologyChecked = false, camVerified = false, motionChecked = false, chChecked = false
+        }, JsonSerializerOptions.Web);
+        token.ThrowIfCancellationRequested();
+        if (bytes.Length > 1024 * 1024) throw new McpException("STEP_RESULT_SIZE");
+        return System.Text.Encoding.UTF8.GetString(bytes);
+    }
+
     internal static string LocalizeStep(JsonElement setup, JsonElement assemblyToX1, JsonElement bindings,
         string sourceSha256, string manifestSha256, StepPart[] parts)
     {
