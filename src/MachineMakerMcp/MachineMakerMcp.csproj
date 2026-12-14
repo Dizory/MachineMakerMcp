@@ -17,6 +17,7 @@
     <EmbeddedResource Include="knowledge/geometry.collision_hulls.json" LogicalName="knowledge.geometry.collision_hulls.json" />
     <EmbeddedResource Include="knowledge/machine.card.json" LogicalName="knowledge.machine.card.json" />
     <EmbeddedResource Include="knowledge/machine.editor_version.json" LogicalName="knowledge.machine.editor_version.json" />
+    <EmbeddedResource Include="knowledge/machine.reference_points.json" LogicalName="knowledge.machine.reference_points.json" />
     <EmbeddedResource Include="knowledge/osd.no_primitives.json" LogicalName="knowledge.osd.no_primitives.json" />
     <EmbeddedResource Include="knowledge/step.assembly.json" LogicalName="knowledge.step.assembly.json" />
     <EmbeddedResource Include="knowledge/swiss.manual_b.json" LogicalName="knowledge.swiss.manual_b.json" />

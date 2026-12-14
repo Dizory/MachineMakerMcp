@@ -7,7 +7,7 @@ namespace MachineMakerMcp.Tests;
 
 public class KnowledgeTests
 {
-    const string Commit = "e88cc299fe3577697fc207a66d701f2330d1ab6f";
+    const string Commit = "5c7614d51f985bb90ce00653c2043e7effeb2002";
     const string ChannelCommit = "6c174cd9fd91705df06ff69043a188e9649b1421";
     const string CardCommit = "36a19da14bf751ecc0e20c254f1b0378b060ada3";
     const string FirstTenTopicCommit = "158bb2a434a9e6bbfe7190efc7a5d5d3d3f7be21";
@@ -23,6 +23,7 @@ public class KnowledgeTests
         ["geometry.collision_hulls"] = ("5cfea64afaa4633637a53dc697e8b2f2b2adc5e1bc1d24ac5d22f0fd8bb1e299", SixTopicCommit),
         ["machine.card"] = ("b8ccf225367cdd1b25ab88e52e71fa88cbb9486d638f11887933d3354a66f68a", CardCommit),
         ["machine.editor_version"] = ("6720aa647c5b126cd40142a4839ceeef54f4625b5343098d34702a845f66b821", "444b783d02a4701551441825b43a06eefb01fc69"),
+        ["machine.reference_points"] = ("3dd68bfd710a474dfdd27709468be30c7388343a6aad9b616021814cf427cf18", "ab8059646c0e726a64617231955f789cf8f54630"),
         ["osd.no_primitives"] = ("49bfba0a1b590cc2e35d73b911290728c6fe97574c015d62871f0bd083ca3894", OriginalCommit),
         ["step.assembly"] = ("318b53c121d3e3ffebe8dcd7bdf63dd8692908c5cad200873028ac6f92392901", SixTopicCommit),
         ["swiss.manual_b"] = ("b9fea671c7fe564a4f8c51f35f835f915b5ff58b8d966310dc1f498fa244ddd8", SixTopicCommit),
@@ -87,6 +88,8 @@ public class KnowledgeTests
         Assert.Equal("assembly.exchange", Assert.Single(Find("MISSING_AT_EXPORT")));
         foreach (var code in new[] { "card-image-unset", "card-image-missing", "card-group-unset" })
             Assert.Equal("machine.card", Assert.Single(Find(code)));
+        foreach (var code in new[] { "FRAME_FORMAT", "REFERENCE_FORMAT", "REFERENCE_PAIR_REQUIRED", "REFERENCE_CONFLICT" })
+            Assert.Equal("machine.reference_points", Assert.Single(Find(code)));
         Assert.Empty(Find("missing_at_export"));
         Assert.Empty(Find("converter"));
         foreach (var id in new[] { "geometry.collision_hulls", "machine.editor_version", "swiss.manual_b", "cldata.axis_matching", "swiss.tool_connectors",
@@ -96,7 +99,7 @@ public class KnowledgeTests
             Assert.Contains(unknown, await Call("mm_knowledge", unknown, true));
 
         // Request a new topic immediately after three errors in the same session.
-        foreach (var (id, summary) in summaries.OrderByDescending(pair => pair.Key == "machine.card"))
+        foreach (var (id, summary) in summaries.OrderByDescending(pair => pair.Key == "machine.reference_points"))
         {
             Assert.Equal(4, summary.EnumerateObject().Count());
             Assert.Equal(Revision(id), summary.GetProperty("revision").GetInt32());
