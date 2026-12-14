@@ -23,6 +23,16 @@ public sealed class SwissOsdImageTests
         var plan = SwissOsdDraft.Prepare(job, default);
         Assert.Equal(32.75, plan.Setup.EffectiveDeg);
         Assert.Equal(["AxisX1", "AxisB"], plan.Parts.Select(p => p.ParentId));
+        var head = SwissControlPair.Prepare(new(setup, false), default);
+        Assert.False(head.IncludeSpindles);
+        Assert.Equal(2, head.Images.Count);
+        var full = SwissControlPair.Prepare(new(setup, true), default);
+        Assert.True(full.IncludeSpindles);
+        Assert.Equal(4, full.Images.Count);
+        Assert.Equal(head.Images["AxisX1"], full.Images["AxisX1"]);
+        Assert.Equal(head.Images["AxisB"], full.Images["AxisB"]);
+        Assert.Equal(job.Images[0], full.Images["AxisC1"]);
+        Assert.Equal(job.Images[1], full.Images["AxisC2"]);
         job.Images[1][^1] ^= 1;
         var error = Assert.Throws<McpException>(() => SwissOsdDraft.Prepare(job, default));
         Assert.Equal("SWISS_DRAFT_PROFILE", error.Message);

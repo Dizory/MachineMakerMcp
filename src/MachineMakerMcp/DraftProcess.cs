@@ -16,6 +16,7 @@ internal static class DraftProcess
         cancellationToken.ThrowIfCancellationRequested();
         string prefix = swiss ? "SWISS" : "MILLING";
         string mode = !swiss ? "--milling-worker" :
+            request is SwissControlPair.SkeletonJob ? "--swiss-skeleton-worker" :
             request is SwissOsdDraft.Job ? "--swiss-osd-worker" :
             request is SwissFacetDraft.Job ? "--swiss-facet-worker" : "--swiss-worker";
         string? dotnet = Environment.ProcessPath;

@@ -11,6 +11,16 @@ public sealed class SwissOutputTests : IDisposable
     private const string Editor = "19.0.0.5";
     private const int Matrix = 105;
     private const int MatrixEnd = Matrix + 129;
+    private const string SpindleBranches = """
+        <AxisZ1>
+          <AxisC1><ImageFile DefaultValue="Images\AxisC1.osd"/><MainSpindle/></AxisC1>
+        </AxisZ1>
+        <AxisX2>
+          <AxisZ2>
+            <AxisC2><ImageFile DefaultValue="Images\AxisC2.osd"/><SubSpindle/></AxisC2>
+          </AxisZ2>
+        </AxisX2>
+        """;
     private readonly DirectoryInfo folder = Directory.CreateTempSubdirectory("mm-swiss-output-");
 
     public void Dispose() => folder.Delete(recursive: true);
@@ -35,6 +45,40 @@ public sealed class SwissOutputTests : IDisposable
             Assert.Equal(saved.Length, row.Size);
             Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(saved)), row.Sha256);
         }
+    }
+
+    [Fact]
+    public async Task ReturnsFourImagesInOrdinalOrderWhenSpindlesAreIncluded()
+    {
+        var images = WriteFiles(Xml("", spindleBranches: SpindleBranches), includeSpindles: true);
+
+        var result = await Verify(images, includeSpindles: true);
+
+        Assert.Equal(["Images/AxisB.osd", "Images/AxisC1.osd", "Images/AxisC2.osd", "Images/AxisX1.osd",
+            Id + ".xml"], result.Files.Select(row => row.Path));
+    }
+
+    [Fact]
+    public async Task RejectsSpindleImageOnTheSocketInsteadOfTheAxis()
+    {
+        string branches = SpindleBranches.Replace(
+            """<ImageFile DefaultValue="Images\AxisC1.osd"/><MainSpindle/>""",
+            """<MainSpindle><ImageFile DefaultValue="Images\AxisC1.osd"/></MainSpindle>""",
+            StringComparison.Ordinal);
+        var images = WriteFiles(Xml("", spindleBranches: branches), includeSpindles: true);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images, includeSpindles: true));
+    }
+
+    [Fact]
+    public async Task RejectsSpindleImagesWithoutOptIn()
+    {
+        var images = WriteFiles(Xml("", spindleBranches: SpindleBranches), includeSpindles: true);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images));
+        images.Remove("AxisC1");
+        images.Remove("AxisC2");
+        await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images));
     }
 
     [Theory]
@@ -303,18 +347,23 @@ public sealed class SwissOutputTests : IDisposable
 
     private Task<MillingInventory> Verify(IReadOnlyDictionary<string, byte[]> images, double design = 0,
         double initial = 45, (double X, double Y, double Z)? center = null, double thickness = 10,
-        SwissTools.HolderPositions? holders = null)
+        SwissTools.HolderPositions? holders = null, bool includeSpindles = false)
     {
         var (x, y, z) = center ?? (12.5, -25.25, 37.75);
         return SwissOutput.Verify(folder.FullName, Id, Guid, Editor, initial, design, [x, y, z],
-            thickness, images, CancellationToken.None, holders);
+            thickness, images, CancellationToken.None, holders, includeSpindles);
     }
 
-    private Dictionary<string, byte[]> WriteFiles(string xml)
+    private Dictionary<string, byte[]> WriteFiles(string xml, bool includeSpindles = false)
     {
         folder.CreateSubdirectory("Images");
         File.WriteAllText(Path.Combine(folder.FullName, Id + ".xml"), xml);
         var images = new Dictionary<string, byte[]> { ["AxisB"] = Image(17), ["AxisX1"] = Image(-23) };
+        if (includeSpindles)
+        {
+            images.Add("AxisC1", Image(29));
+            images.Add("AxisC2", Image(-13));
+        }
         foreach (var (axis, bytes) in images)
             File.WriteAllBytes(Path.Combine(folder.FullName, "Images", axis + ".osd"), bytes);
         return images;
@@ -342,7 +391,7 @@ public sealed class SwissOutputTests : IDisposable
 
     private static string Xml(string designNode, string initial = "45", string centerX = "12.5",
         string centerY = "-25.25", string centerZ = "37.75", string thickness = "10",
-        string? latheCoordinates = null, string? axialCoordinates = null) => $$"""
+        string? latheCoordinates = null, string? axialCoordinates = null, string spindleBranches = "") => $$"""
         <SCCollection>
           <SCType ID="{{Id}}" Caption="{{Id}}" Type="SwissLathe2ChannelTemplate" Enabled="True">
             <GUID DefaultValue="{{Guid}}"/>
@@ -375,6 +424,7 @@ public sealed class SwissOutputTests : IDisposable
                   <AxisB><ImageFile DefaultValue="Images\AxisB.osd"/></AxisB>
                 </AxisX1>
               </AxisY1>
+              {{spindleBranches}}
             </Schema>
           </SCType>
           <SCType ID="SchemeContentHash" Type="String" Enabled="False" DefaultValue="synthetic"/>

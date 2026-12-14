@@ -9,7 +9,7 @@ if (args is ["--step-worker", var version, var digest])
     return;
 }
 
-if (args is ["--swiss-worker" or "--swiss-facet-worker" or "--swiss-osd-worker"])
+if (args is ["--swiss-worker" or "--swiss-facet-worker" or "--swiss-osd-worker" or "--swiss-skeleton-worker"])
 {
     try { await SwissWorker.Run(args[0]); }
     catch (Exception ex) when (ex is not OutOfMemoryException)
