@@ -36,7 +36,7 @@ public class MillingToolsTests
         Assert.False(tool.Annotations?.ReadOnlyHint);
         Assert.False(tool.Annotations?.DestructiveHint);
         Assert.False(tool.Annotations?.IdempotentHint);
-        Assert.Equal(["allowEmptyAxes", "fixedNodeIds", "layout", "path", "poses"],
+        Assert.Equal(["allowEmptyAxes", "card", "fixedNodeIds", "layout", "path", "poses"],
             tool.InputSchema.GetProperty("properties").EnumerateObject().Select(p => p.Name).Order().ToArray());
         Assert.Equal(["layout", "path", "poses"],
             tool.InputSchema.GetProperty("required").EnumerateArray().Select(p => p.GetString()!).Order().ToArray());

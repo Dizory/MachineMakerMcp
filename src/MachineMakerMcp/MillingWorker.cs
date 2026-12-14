@@ -14,7 +14,8 @@ internal static class MillingWorker
     private sealed record Image(string Target, byte[] Bytes, double[] Matrix, bool EmptyAxis);
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed record Job(string Path, [property: JsonConverter(typeof(LayoutReader))] JsonElement Layout, JsonElement Poses,
-        string[]? AllowEmptyAxes = null, string[]? FixedNodeIds = null);
+        string[]? AllowEmptyAxes = null, string[]? FixedNodeIds = null,
+        [property: JsonConverter(typeof(LayoutReader))] JsonElement Card = default);
 
     // Let the same strict layout parser as the stdio tools classify duplicate keys.
     private sealed class LayoutReader : JsonConverter<JsonElement>
@@ -37,10 +38,11 @@ internal static class MillingWorker
             ?? throw new JsonException();
         var path = job.Path;
         string json;
+        MillingCard? preview;
         try
         {
-            json = await AssemblyTools.CheckMillingExport(path, job.Layout, job.Poses, CancellationToken.None,
-                job.AllowEmptyAxes, job.FixedNodeIds);
+            (json, preview) = await AssemblyTools.PrepareExport(path, job.Layout, job.Poses, CancellationToken.None,
+                job.AllowEmptyAxes, job.FixedNodeIds, job.Card);
         }
         catch (ModelContextProtocol.McpException ex) when (ex.Message == "LAYOUT_FORMAT" &&
             job.Layout.ValueKind == JsonValueKind.Object &&
@@ -84,7 +86,7 @@ internal static class MillingWorker
         string id = "MM_" + Guid.NewGuid().ToString("N");
         try
         {
-            var result = await Create(images, output.FullName, id);
+            var result = await Create(images, output.FullName, id, preview);
             Console.WriteLine(JsonSerializer.Serialize(result));
         }
         catch
@@ -96,7 +98,7 @@ internal static class MillingWorker
         }
     }
 
-    private static async Task<object> Create(Dictionary<string, Image> images, string folder, string id)
+    private static async Task<object> Create(Dictionary<string, Image> images, string folder, string id, MillingCard? preview)
     {
         string cam = Environment.GetEnvironmentVariable("MM_CAM_EXE") ?? "";
         if (!Path.IsPathFullyQualified(cam) || !File.Exists(cam) ||
@@ -157,6 +159,14 @@ internal static class MillingWorker
         var ext = Core(Model + "MachineScheme.SCTypeExtensions");
         Call(ext, "AddChildObject", (object)collection, "GUID", guid, false);
         Call(ext, "AddChildObject", (object)collection, "Name", id, false);
+        string bitmap = Path.Combine(folder, MillingCard.Output);
+        if (preview is not null)
+        {
+            using var stream = new FileStream(bitmap, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            stream.Write(preview.Bytes);
+            Call(ext, "SetValueToFoundChildType", (object)collection, "Image", MillingCard.Output);
+            Call(ext, "SetValueToFoundChildType", (object)collection, "Group", "Milling");
+        }
         dynamic schema = GetSchema(ext, collection);
         Call(ext, "MakeObjectByType", (object)schema, (object)collection.XMLObjectType, null, null);
         schema.Parent = collection;
@@ -194,6 +204,17 @@ internal static class MillingWorker
             (object)load.Schema, folder, true);
         await (Task)task;
         if (task.Result.Count != 1) throw new InvalidDataException("MACHINE_COUNT");
+        if (preview is not null)
+        {
+            bool Matches(string key, string expected) =>
+                root.SelectNodes(key)!.Count == 1 && root.SelectSingleNode(key + "/@DefaultValue")?.Value == expected &&
+                Child(ext, (object)load.MachineCollectionItem, key, "GetChildByType")?.DefaultValue == expected;
+            using var savedBitmap = File.OpenRead(bitmap);
+            if (!Matches("Image", MillingCard.Output) || !Matches("Group", "Milling") ||
+                savedBitmap.Length != preview.Bytes.Length ||
+                Convert.ToHexStringLower(SHA256.HashData(savedBitmap)) != preview.Sha256)
+                throw new ModelContextProtocol.McpException("CARD_READBACK_FAILED");
+        }
         var restored = Nodes((object)task.Result[0], parents);
         foreach (var (axis, node) in restored)
         {
@@ -281,16 +302,16 @@ internal static class MillingWorker
         return result;
     }
 
-    private static object GetSchema(Type ext, object collection)
+    private static dynamic? Child(Type ext, object collection, string key, string method)
     {
-        foreach (var name in new[] { "GetChildByType", "GetChildById" })
-        {
-            var getter = ext.GetMethods().Single(m => m.Name == name &&
-                m.GetParameters().Length == 3 && m.GetParameters()[2].IsOptional);
-            if (getter.Invoke(null, [collection, "Schema", null]) is { } schema) return schema;
-        }
-        throw new InvalidDataException("NO_SCHEMA");
+        var getter = ext.GetMethods().Single(m => m.Name == method &&
+            m.GetParameters().Length == 3 && m.GetParameters()[2].IsOptional);
+        return getter.Invoke(null, [collection, key, null]);
     }
+
+    private static object GetSchema(Type ext, object collection) =>
+        Child(ext, collection, "Schema", "GetChildByType") ??
+        Child(ext, collection, "Schema", "GetChildById") ?? throw new InvalidDataException("NO_SCHEMA");
 
     private static dynamic Call(Type type, string method, params object?[] args) =>
         type.InvokeMember(method, BindingFlags.InvokeMethod | BindingFlags.Static | BindingFlags.Public,

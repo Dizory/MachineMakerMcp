@@ -10,6 +10,7 @@ if (args is ["--milling-worker"])
     {
         string code = ex switch
         {
+            ModelContextProtocol.McpException e when MillingCard.IsError(e.Message) => e.Message,
             InvalidDataException e when e.Message is "MILLING_INPUT_REJECTED" or "OSD_DIGEST_MISMATCH"
                 or "LAYOUT_FORMAT"
                 or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH"

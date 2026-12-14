@@ -26,18 +26,22 @@ public static class MillingTools
         [Description("Объект с units=mm и placements как в preview_machine_placements.")] JsonElement poses,
         CancellationToken cancellationToken,
         [Description("Оси с намеренно пустыми OSD, как в check_milling_export. Например, [\"Y\"].")] string[]? allowEmptyAxes = null,
-        [Description(AssemblyTools.FixedDescription)] string[]? fixedNodeIds = null)
+        [Description(AssemblyTools.FixedDescription)] string[]? fixedNodeIds = null,
+        [Description(MillingCard.Description)] JsonElement? card = null,
+        RequestContext<ModelContextProtocol.Protocol.CallToolRequestParams>? context = null)
     {
         await Gate.WaitAsync(cancellationToken);
         try
         {
-            return await Run(path, layout, poses, TimeSpan.FromSeconds(60), cancellationToken, allowEmptyAxes, fixedNodeIds);
+            return await Run(path, layout, poses, TimeSpan.FromSeconds(60), cancellationToken, allowEmptyAxes, fixedNodeIds,
+                MillingCard.Argument(card, context));
         }
         finally { Gate.Release(); }
     }
 
     internal static async Task<string> Run(string path, JsonElement layout, JsonElement poses,
-        TimeSpan timeout, CancellationToken cancellationToken, string[]? allowEmptyAxes, string[]? fixedNodeIds = null)
+        TimeSpan timeout, CancellationToken cancellationToken, string[]? allowEmptyAxes, string[]? fixedNodeIds = null,
+        JsonElement card = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         string? dotnet = Environment.ProcessPath;
@@ -76,14 +80,16 @@ public static class MillingTools
             {
                 var output = worker.StandardOutput.ReadToEndAsync(token);
                 var errors = worker.StandardError.ReadToEndAsync(token);
-                await JsonSerializer.SerializeAsync(worker.StandardInput.BaseStream,
-                    new { path, layout, poses, allowEmptyAxes, fixedNodeIds }, cancellationToken: token);
+                object request = card.ValueKind == JsonValueKind.Undefined
+                    ? new { path, layout, poses, allowEmptyAxes, fixedNodeIds }
+                    : new { path, layout, poses, allowEmptyAxes, fixedNodeIds, card };
+                await JsonSerializer.SerializeAsync(worker.StandardInput.BaseStream, request, cancellationToken: token);
                 worker.StandardInput.Close();
                 await worker.WaitForExitAsync(token);
                 string text = await output;
                 string error = (await errors).Trim();
                 if (worker.ExitCode != 0)
-                    throw new McpException(error is "MILLING_INPUT_REJECTED" or "OSD_DIGEST_MISMATCH"
+                    throw new McpException(MillingCard.IsError(error) || error is "MILLING_INPUT_REJECTED" or "OSD_DIGEST_MISMATCH"
                         or "LAYOUT_FORMAT" or "LAYOUT_MANIFEST_MISMATCH"
                         or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH" or "OSD_CONTENT_MISMATCH"
                         ? error : "MILLING_WORKER_FAILED");

@@ -241,14 +241,31 @@ public static class AssemblyTools
     }
 
     [McpServerTool(Name = "check_milling_export", ReadOnly = true),
-     Description("Проверить входы для трёхосевой схемы Base → Y → X и Base → Z. Читает манифест и OSD. Возвращает inputsAccepted, blockers и план копирования. Файлы не создаёт.")]
+     Description("Проверить входы для трёхосевой схемы Base → Y → X и Base → Z. Читает манифест, OSD и BMP при заданной карточке. Возвращает inputsAccepted, blockers и план копирования. Файлы не создаёт.")]
     public static async Task<string> CheckMillingExport(
         [Description("Полный локальный путь к *.mm.json с units=mm и SHA-256 моделей")] string path,
         [Description("Объект с nodes и bindings как в preview_machine_layout." + PinDescription)] JsonElement layout,
         [Description("Объект с units=mm и placements как в preview_machine_placements.")] JsonElement poses,
         CancellationToken cancellationToken,
         [Description("Оси X, Y, Z, для которых допустим исправный OSD без сетки только в прямом назначении.")] string[]? allowEmptyAxes = null,
-        [Description(FixedDescription)] string[]? fixedNodeIds = null)
+        [Description(FixedDescription)] string[]? fixedNodeIds = null,
+        [Description(MillingCard.Description)] JsonElement? card = null,
+        RequestContext<ModelContextProtocol.Protocol.CallToolRequestParams>? context = null)
+    {
+        var (plan, preview) = await PrepareExport(path, layout, poses, cancellationToken, allowEmptyAxes, fixedNodeIds,
+            MillingCard.Argument(card, context));
+        if (preview is null) return plan;
+        var report = System.Text.Json.Nodes.JsonNode.Parse(plan)!.AsObject();
+        report["card"] = JsonSerializer.SerializeToNode(new
+        {
+            image = MillingCard.Output, group = "Milling", preview.Sha256, preview.Width, preview.Height
+        }, Json);
+        return report.ToJsonString();
+    }
+
+    internal static async Task<(string Plan, MillingCard? Preview)> PrepareExport(string path, JsonElement layout,
+        JsonElement poses, CancellationToken cancellationToken, string[]? allowEmptyAxes, string[]? fixedNodeIds,
+        JsonElement card)
     {
         var document = await ReadManifest(path, cancellationToken, layout);
         var (nodes, assignments) = BindLayout(document, layout);
@@ -260,6 +277,8 @@ public static class AssemblyTools
                 || !assignments.Any(a => a.Target == axis && !children.ContainsKey(a.NodeId)))
                 throw new McpException("EMPTY_AXIS_TARGET");
         bool AllowsEmpty(Assignment a) => allowed.Contains(a.Target) && !children.ContainsKey(a.NodeId);
+        var preview = card.ValueKind == JsonValueKind.Undefined ? null :
+            await MillingCard.Read(path, card, cancellationToken);
         var sizes = new Dictionary<string, int>(StringComparer.Ordinal);
         var (models, _) = await InspectModels(path, document, cancellationToken,
             (model, bytes) => sizes[model] = MillingImage.CheckInput(bytes), allowed.Count > 0 || children.Count > 0);
@@ -290,13 +309,13 @@ public static class AssemblyTools
                 return new { a.NodeId, a.Model, a.Target, matrixRowMajor, sha256, status, model.Ch, image };
             return new { a.NodeId, a.Model, a.Target, matrixRowMajor, sha256, status, model.Ch, image, fixedId };
         }
-        return JsonSerializer.Serialize(new
+        return (JsonSerializer.Serialize(new
         {
             schema = "mm.milling-export-check/1", template = MillingResources.Template,
             inputsAccepted = blockers.Count == 0, blockers, document.Units, nodes,
             assignments = assignments.Select(ExportRow),
             document.Diagnostics, chChecked = false, kinematicsChecked = false
-        }, Json);
+        }, Json), preview);
     }
 
     private static bool IsRigid(double[] m)
