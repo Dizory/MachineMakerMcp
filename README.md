@@ -52,6 +52,26 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 Перед подготовкой схемы `MillMachine_3d_Z_Tool_YX_Workpiece` вызовите `check_milling_export` с `path`, `layout` и `poses`. Инструмент читает OSD и проверяет SHA-256. В `blockers` перечислены причины отказа. Для этого шаблона X находится под Y, Y и Z под Base. Каждому узлу можно назначить до одного вхождения. Один исходный файл допустим у разных узлов. Поле `image` даёт имя планируемой копии. Даже при `inputsAccepted=true` файлы не создаются. Проверка CH и движений в инструмент не входит.
 
+### Создание черновика трёхосевого станка
+
+В ветке `integration/mm-tools-v1` инструмент `create_milling_draft(path, layout, poses)` создаёт XML и папку Images с отдельными OSD. Реализован один шаблон `MillMachine_3d_Z_Tool_YX_Workpiece`. Для запуска укажите соответствующие друг другу локальные установки. Пример для версии 19 из корня репозитория после сборки Release
+
+```powershell
+$env:MM19_HOME = "$env:ProgramData\Sprut Technology\SprutCAM\Version 19\MachineMaker"
+$env:MM_CAM_EXE = "$env:ProgramFiles\Sprut Technology\SprutCAM 19\Bin64\sc.exe"
+dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
+```
+
+1. Подготовьте манифест с миллиметрами, существующими OSD и их SHA-256. В демонстрационном example.mm.json файлы намеренно отсутствуют.
+2. Передайте `path`, `layout` и `poses` в `check_milling_export`. При `inputsAccepted=false` проверьте `blockers` и статусы назначений.
+3. Вызовите `create_milling_draft` с теми же тремя аргументами. Отдельный процесс повторит проверку и перечитает созданный станок через MachineCore. Путь к sc.exe нужен для поиска ресурсов. Сам СПРУТКАМ не запускается.
+
+В ответе `mm.milling-draft/1` поле `xml` содержит полный путь, `id` и `guid` идентифицируют станок, `imageCount` сообщает число изображений. Каждый вызов создаёт новый каталог во временной папке. Для длительного хранения сохраните всю папку с XML и Images. Путь вывода через аргументы инструмента не задаётся.
+
+`readBack=true` подтверждает проверку XML, дерева, ссылок и матриц в MachineCore. Черновик не добавляется в библиотеку станков. Поля `camVerified`, `motionChecked` и `chChecked` остаются ложными. Проверка обработки, движений и столкновений в эту команду не входит.
+
+При `MILLING_INPUT_REJECTED` уточните причину через `check_milling_export`. При `CAM_PATH_REQUIRED` проверьте MM_CAM_EXE в окружении сервера. При `MILLING_RESOURCES_INVALID` сверяйте версию ресурсов с [проверенными установками](https://github.com/Dizory/MachineMaker19-Research/tree/integration/mm-tools-v1/contracts/layout). На один рабочий процесс отведено 60 секунд. При отмене или истечении времени сервер завершает свой дочерний процесс и очищает его временную папку.
+
 ### Проверка привязанной геометрии
 
 `inspect_machine_layout(path, layout)` принимает те же два аргумента. Сначала сервер проверяет дерево и все привязки. Затем он проверяет контрольную сумму каждого доступного OSD и читает сетку через MachineCore. Манифест читается один раз. В `models` содержится один результат на путь, в `assignments` — отдельная запись со статусом для каждого вхождения. Если один файл изменился, `OSD_DIGEST_MISMATCH` появится у всех его вхождений.
