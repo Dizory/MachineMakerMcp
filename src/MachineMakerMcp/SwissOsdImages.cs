@@ -18,7 +18,7 @@ public static partial class OsdTools
         [Description("Поза сборки при равных углах, frame=X1, units=mm, matrixRowMajor.")] JsonElement assemblyToX1,
         [Description("Две привязки {nodeId,branch}, одна fixed и одна rotating.")] JsonElement bindings,
         CancellationToken cancellationToken = default) => Run(cancellationToken, () =>
-            PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, false, cancellationToken));
+            PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, false, null, cancellationToken));
 
     [McpServerTool(Name = "assemble_swiss_osd_package", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Собрать новый временный Swiss Type A (X2 - Y) из двух вхождений OSD в мм. " +
@@ -30,13 +30,18 @@ public static partial class OsdTools
         [Description("Углы и размеры как в create_swiss_osd_draft.")] JsonElement setup,
         [Description("Поза сборки при равных углах, frame=X1, units=mm, matrixRowMajor.")] JsonElement assemblyToX1,
         [Description("Две привязки {nodeId,branch}, одна fixed и одна rotating.")] JsonElement bindings,
+        [Description("Необязательная таблица осей для сравнения с каркасом. Массив объектов с полями role, " +
+            "parentRole, axis, connection, directionInBaseAtHome (единичный вектор из трёх чисел), units, " +
+            "min, max, limitsEnabled, control. Расхождения в axisComparison не меняют сборку.")] JsonElement? expectedAxes = null,
         CancellationToken cancellationToken = default) => Run(cancellationToken, () =>
-            PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, true, cancellationToken));
+            PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, true, expectedAxes, cancellationToken));
 
     private static async Task<object> PublishSwissPair(string path, string manifestSha256, JsonElement setup,
-        JsonElement assemblyToX1, JsonElement bindings, bool assemble, CancellationToken cancellationToken)
+        JsonElement assemblyToX1, JsonElement bindings, bool assemble, JsonElement? expectedAxes,
+        CancellationToken cancellationToken)
     {
         const string pairError = "SWISS_OSD_PAIR_REQUIRED";
+        var spec = expectedAxes is { } rows ? SwissAxisComparison.Parse(rows) : null;
         var (_, document, models) = await ReadPackage(path, manifestSha256, "assembly-zero",
             cancellationToken, keepSnapshots: true);
         var parts = document.Nodes.Where(n => n.Model != null).Select(n =>
@@ -64,6 +69,7 @@ public static partial class OsdTools
 
         cancellationToken.ThrowIfCancellationRequested();
         var frame = assemble ? await SwissWorker.CreateSkeleton(setup, cancellationToken) : null;
+        var comparison = spec?.Compare(frame!.ReadBack.KinematicChains!);
         cancellationToken.ThrowIfCancellationRequested();
         var output = StepImageDirectory.Create();
         StepImageDirectory? subfolder = null;
@@ -91,7 +97,7 @@ public static partial class OsdTools
                     images.Any(image => inventory.Files.Single(f => f.Path == image.model).Sha256 != image.sha256))
                     throw new McpException("SWISS_ASSEMBLY_MISMATCH");
                 cancellationToken.ThrowIfCancellationRequested();
-                return new
+                var result = new
                 {
                     schema = "mm.swiss-osd-assembly/1", template = "Type A (X2 - Y)", units = "mm",
                     manifestSha256, directory = output.Path, temporary = true, frame.Id, frame.Guid,
@@ -105,6 +111,10 @@ public static partial class OsdTools
                     machineCoreVerified = false, editorVerified = false, camVerified = false,
                     motionChecked = false, chChecked = false
                 };
+                if (comparison == null) return result;
+                var response = JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web)!.AsObject();
+                response["axisComparison"] = JsonSerializer.SerializeToNode(comparison, JsonSerializerOptions.Web);
+                return response;
             }
             return new
             {
