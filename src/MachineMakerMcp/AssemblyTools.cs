@@ -37,6 +37,23 @@ public static class AssemblyTools
         if (length is < 2 or > 4 * 1024 * 1024) throw new McpException("ASSEMBLY_SIZE");
         var bytes = new byte[(int)length];
         await file.ReadExactlyAsync(bytes, cancellationToken);
+        var document = ParseManifest(bytes);
+        cancellationToken.ThrowIfCancellationRequested();
+        CheckManifestPin(layout, bytes);
+        return document;
+    }
+
+    internal static (int Nodes, int Diagnostics, Dictionary<string, string> Images) CheckStepManifest(byte[] bytes)
+    {
+        var doc = ParseManifest(bytes);
+        if (doc.Units != "unknown" || doc.Models.Any(m => m.Sha256 == null || m.Ch != "not_requested"
+                || !Regex.IsMatch(m.Path, @"\A[0-9a-f]{32}\.OSD\z")))
+            throw new McpException("STEP_OUTPUT_INVALID");
+        return (doc.Nodes.Length, doc.Diagnostics.Length, doc.Models.ToDictionary(m => m.Path, m => m.Sha256!));
+    }
+
+    private static Manifest ParseManifest(byte[] bytes)
+    {
         Manifest document;
         try
         {
@@ -47,8 +64,6 @@ public static class AssemblyTools
         }
         catch (JsonException) { throw new McpException("ASSEMBLY_FORMAT"); }
         Validate(document);
-        cancellationToken.ThrowIfCancellationRequested();
-        CheckManifestPin(layout, bytes);
         return document;
     }
 

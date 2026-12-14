@@ -3,6 +3,12 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using MachineMakerMcp;
 
+if (args is ["--step-worker", var version, var digest])
+{
+    Environment.ExitCode = StepWorker.Run(version, digest);
+    return;
+}
+
 if (args is ["--milling-worker"])
 {
     try { await MillingWorker.Run(); }
@@ -43,4 +49,5 @@ if (args is ["--self-test"])
     Console.WriteLine(MachineTools.Version);
     return;
 }
-await host.RunAsync();
+try { await host.RunAsync(); }
+finally { await StepTools.EndSession(); }
