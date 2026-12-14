@@ -1,0 +1,138 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using ModelContextProtocol;
+
+namespace MachineMakerMcp;
+
+// One stdio server per process. StepTools serializes imports, confirmations and cleanup with its gate.
+internal sealed class StepSession
+{
+    internal const string Manifest = "pair.mm.json";
+    private const string Invalid = "STEP_OUTPUT_INVALID";
+    private sealed record Package(string Directory, Dictionary<string, string> Files, string? SourceSha256);
+    private readonly Dictionary<string, Package> packages = new(StringComparer.Ordinal);
+
+    // Registration happens only after a successful import. The caller cannot supply a new source hash.
+    internal void Register(string directory, Dictionary<string, string> files, string sourceSha256)
+        => packages.Add(Path.Combine(directory, Manifest),
+            new Package(directory, new Dictionary<string, string>(files, StringComparer.Ordinal), sourceSha256));
+
+    private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    private static byte[] DeclareMillimetres(ReadOnlySpan<byte> original)
+    {
+        // CheckStepManifest already validated the document. Only accept the worker's compact encoding.
+        ReadOnlySpan<byte> before = "\"units\":\"unknown\""u8;
+        ReadOnlySpan<byte> after = "\"units\":\"mm\""u8;
+        int offset = original.IndexOf(before);
+        if (offset < 0 || offset != original.LastIndexOf(before)) throw new McpException(Invalid);
+        return [.. original[..offset], .. after, .. original[(offset + before.Length)..]];
+    }
+
+    private static void CheckEntries(string directory, Dictionary<string, string> files)
+    {
+        if (File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))
+            throw new McpException(Invalid);
+        int count = 0;
+        foreach (var item in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+        {
+            if (item is not FileInfo || !files.ContainsKey(item.Name) || ++count > files.Count)
+                throw new McpException(Invalid);
+        }
+        if (count != files.Count) throw new McpException(Invalid);
+    }
+
+    private static async Task<byte[]> Snapshot(string path, CancellationToken token)
+    {
+        try { return await LocalSnapshot.Read(LocalSnapshot.LocalPath(path, Invalid), "STEP_OUTPUT", token); }
+        catch (McpException) { throw new McpException(Invalid); }
+    }
+
+    internal async Task<string> Confirm(string path, string manifestSha256, string units, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (units != "mm") throw new McpException("STEP_UNITS_REQUIRED");
+        if (manifestSha256 is not { Length: 64 } || !manifestSha256.All(char.IsAsciiHexDigitLower))
+            throw new McpException("STEP_DIGEST_FORMAT");
+        if (string.IsNullOrEmpty(path) || !packages.TryGetValue(path, out var input) || input.SourceSha256 == null)
+            throw new McpException("STEP_IMPORT_REQUIRED");
+        if (input.Files[Manifest] != manifestSha256) throw new McpException("STEP_MANIFEST_MISMATCH");
+
+        DirectoryInfo? output = null;
+        try
+        {
+            CheckEntries(input.Directory, input.Files);
+            byte[] raw = await Snapshot(path, token);
+            if (Digest(raw) != manifestSha256) throw new McpException("STEP_MANIFEST_MISMATCH");
+            var (_, diagnostics, images) = AssemblyTools.CheckStepManifest(raw);
+            if (diagnostics != 0 || images.Count is not (2 or 4) || input.Files.Count != images.Count + 1)
+                throw new McpException(Invalid);
+            byte[] updated = DeclareMillimetres(raw);
+            string pin = Digest(updated);
+            var contents = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            foreach (var (name, hash) in images)
+            {
+                if (input.Files.GetValueOrDefault(name) != hash) throw new McpException(Invalid);
+                byte[] osd = await Snapshot(Path.Combine(input.Directory, name), token);
+                if (Digest(osd) != hash) throw new McpException("OSD_DIGEST_MISMATCH");
+                contents.Add(name, osd);
+            }
+            contents.Add(Manifest, updated);
+            images.Add(Manifest, pin);
+
+            output = Directory.CreateTempSubdirectory("MachineMakerStep-");
+            foreach (var (name, data) in contents)
+            {
+                string file = Path.Combine(output.FullName, name);
+                await using (var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                                                         4096, FileOptions.Asynchronous))
+                    await stream.WriteAsync(data, token);
+                if (Digest(await Snapshot(file, token)) != images[name]) throw new McpException(Invalid);
+            }
+            CheckEntries(output.FullName, images);
+            string manifestPath = Path.Combine(output.FullName, Manifest);
+            var summary = JsonSerializer.Serialize(new
+            {
+                sourceSha256 = input.SourceSha256, inputManifestSha256 = manifestSha256,
+                manifestSha256 = pin, manifestPath, units, temporary = true
+            });
+            if (Encoding.UTF8.GetByteCount(summary) > 4096) throw new McpException("STEP_RESULT_SIZE");
+            token.ThrowIfCancellationRequested();
+            // Own the copy for cleanup, but never accept it as an original import.
+            packages.Add(manifestPath, new Package(output.FullName, images, null));
+            output = null;
+            return summary;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        { throw new McpException(Invalid); }
+        finally { if (output != null) await StepTools.RemoveStage(output); }
+    }
+
+    internal async Task EndSession()
+    {
+        foreach (var (directory, files, _) in packages.Values)
+        {
+            try
+            {
+                if (File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint)) continue;
+                foreach (var (name, hash) in files)
+                {
+                    try
+                    {
+                        string path = AssemblyTools.LocalFile(directory, name);
+                        if (Digest(await LocalSnapshot.Read(path, "STEP_OUTPUT", CancellationToken.None)) == hash)
+                            File.Delete(path);
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or McpException)
+                    {
+                        // A missing, replaced or locked file must not strand the other snapshots.
+                    }
+                }
+                Directory.Delete(directory, recursive: false);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or McpException) { }
+        }
+        packages.Clear();
+    }
+}

@@ -12,8 +12,8 @@ namespace MachineMakerMcp;
 public static class StepTools
 {
     private static readonly SemaphoreSlim Gate = new(1, 1);
-    private static readonly List<(string Directory, Dictionary<string, string> Files)> Results = [];
-    private const string Manifest = "pair.mm.json";
+    private static readonly StepSession Session = new();
+    private const string Manifest = StepSession.Manifest;
 
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
@@ -156,7 +156,7 @@ public static class StepTools
             await File.WriteAllBytesAsync(path, bytes, token);
             token.ThrowIfCancellationRequested();
             images.Add(Manifest, pin);
-            Results.Add((result.FullName, images));
+            Session.Register(result.FullName, images, digest);
             result = null;
             return summary;
         }
@@ -169,7 +169,7 @@ public static class StepTools
         }
     }
 
-    private static async Task RemoveStage(DirectoryInfo stage)
+    internal static async Task RemoveStage(DirectoryInfo stage)
     {
         for (int attempt = 0; ; attempt++)
         {
@@ -179,36 +179,25 @@ public static class StepTools
         }
     }
 
+    [McpServerTool(Name = "confirm_step_units", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("После независимой проверки размеров явно подтвердить миллиметры в OSD исходного импорта STEP " +
+        "этого сеанса. Создаёт отдельный временный комплект без пересчёта геометрии. Для инспекции " +
+        "заново сверьте назначения с новым manifestPath и manifestSha256.")]
+    public static async Task<string> ConfirmStepUnits(
+        [Description("Точный manifestPath из import_step_assembly в этом сеансе.")] string path,
+        [Description("Исходный manifestSha256 из того же ответа импорта.")] string manifestSha256,
+        [Description("Только mm после проверки масштаба вершин OSD.")] string units,
+        CancellationToken cancellationToken = default)
+    {
+        await Gate.WaitAsync(cancellationToken);
+        try { return await Session.Confirm(path, manifestSha256, units, cancellationToken); }
+        finally { Gate.Release(); }
+    }
+
     internal static async Task EndSession()
     {
         await Gate.WaitAsync();
-        try
-        {
-            foreach (var (directory, files) in Results)
-            {
-                try
-                {
-                    // After publication preserve any changed files or additions in the session directory.
-                    if (File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint)) continue;
-                    foreach (var (name, hash) in files)
-                    {
-                        try
-                        {
-                            string path = AssemblyTools.LocalFile(directory, name);
-                            if (Digest(await LocalSnapshot.Read(path, "STEP_OUTPUT", CancellationToken.None)) == hash)
-                                File.Delete(path);
-                        }
-                        catch (Exception e) when (e is IOException or UnauthorizedAccessException or McpException)
-                        {
-                            // One missing, replaced or locked file must not strand the other snapshots.
-                        }
-                    }
-                    Directory.Delete(directory, recursive: false);
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException or McpException) { }
-            }
-            Results.Clear();
-        }
+        try { await Session.EndSession(); }
         finally { Gate.Release(); }
     }
 }
