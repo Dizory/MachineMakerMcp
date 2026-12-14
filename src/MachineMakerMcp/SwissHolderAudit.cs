@@ -1,10 +1,46 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Xml.Linq;
+using ModelContextProtocol;
 
 namespace MachineMakerMcp;
 
 public static partial class OsdTools
 {
+    private sealed record HolderImageSnaps(ImageSnap Lathe7, ImageSnap Axial11);
+
+    private static HolderImageSnaps ReadImageSnaps(JsonElement input, MachineImagePin[]? pins)
+    {
+        HolderImageSnaps? picks;
+        try { picks = input.Deserialize<HolderImageSnaps>(SwissTools.Input); }
+        catch (JsonException) { throw new McpException("SWISS_HOLDER_SNAPS"); }
+        if (picks is not { Lathe7: { ParentId: "AxisX1", Index: >= 0 }, Axial11: { ParentId: "AxisB", Index: >= 0 } })
+            throw new McpException("SWISS_HOLDER_SNAPS");
+        if (pins is null || !pins.Any(p => p.ParentId == "AxisX1") || !pins.Any(p => p.ParentId == "AxisB"))
+            throw new McpException("SWISS_HOLDER_IMAGES");
+        return picks;
+    }
+
+    private static object CompareHolderPoint(ImageSnap pick, LinkTarget image, OsdSnaps.Preview? preview,
+        double[]? toX1, double[] holder)
+    {
+        // A preview sample is already in X1. Only a sparse local point needs its image matrix.
+        if (toX1 is null || preview is null) throw new McpException("SWISS_HOLDER_SNAP_SOURCE");
+        var snap = pick.Index < preview.SnapPreview.Length ? preview.SnapPreview[pick.Index]
+            : image.ExtraPoints?.GetValueOrDefault(pick.Index)?.Place(toX1);
+        if (snap is not { opcode: 8, geometry: OsdSnapRecord.PointGeometry point })
+            throw new McpException("SWISS_HOLDER_SNAP_SOURCE");
+        double[] origin = [holder[3], holder[7], holder[11]];
+        double[] delta = [origin[0] - point.position[0], origin[1] - point.position[1], origin[2] - point.position[2]];
+        double distanceMm = double.Hypot(double.Hypot(delta[0], delta[1]), delta[2]);
+        if (!double.IsFinite(distanceMm)) throw new McpException("SWISS_HOLDER_RANGE");
+        return new
+        {
+            pick.ParentId, pick.Index, snapInX1Mm = point.position, holderInX1Mm = origin,
+            deltaInX1Mm = delta, distanceMm
+        };
+    }
+
     // Recognize only the two explicit Tool1 groups emitted by the Type A pair writer.
     // These are dimensions in the file. They do not establish which blocks CAM activates.
     private static SwissTools.HolderPositions? ReadSwissHolders(XElement dimensions, XElement x1, XElement b)

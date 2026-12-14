@@ -1013,6 +1013,22 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 Координаты привязок уже приведены к системе X1. Точка, концы линии и центр дуги учитывают поворот и перенос. Нормаль учитывает только поворот. В `readerNormal` знак противоположен `geometry.normal`, как в OSDReader. Повторно применять матрицу к этим данным не нужно.
 
+Чтобы измерить смещение гнёзд №7 и №11 относительно выбранных точек, дополните `auditArguments` углом `swissHeadDeg` или массивом `swissHeadAnglesDeg` и передайте `holderSelection.imageSnaps` из `create_swiss_osd_images` в поле `swissHolderSnaps`. Для встроенных кубов с выбором первых точек у /Items/3 и /Items/2 добавляемые поля выглядят так.
+
+```json
+{
+  "swissHeadAnglesDeg": [0, 45.25, 52, 90],
+  "swissHolderSnaps": {
+    "lathe7":  { "parentId": "AxisX1", "index": 8 },
+    "axial11": { "parentId": "AxisB",  "index": 8 }
+  }
+}
+```
+
+Для каждой позы в `holderComparison.lathe7` и `holderComparison.axial11` указаны начало гнезда из XML (`holderInX1Mm`), точка модели (`snapInX1Mm`), их разность в этом порядке (`deltaInX1Mm`) и длина разности (`distanceMm`). Всё в X1 в миллиметрах. Допуск выбирает вызывающий. Расстояние не меняет `complete`. Индекс отсчитывается с нуля среди всех привязок итогового файла. Даже если точка за пределами `snapPreview`, увеличивать `swissSnapLimit` не требуется.
+
+Сверьте SHA-256 обеих половин из `create_swiss_osd_images` с `expectedImages` сборки. Аудит требует в `expectedImages` обе модели с совпадающими хешами и, если заданы, путями в схеме (`SWISS_HOLDER_IMAGES`). При неверной паре ветвей возвращается `SWISS_HOLDER_SNAPS`, при отсутствии распознанных гнёзд в XML — `SWISS_HOLDER_LAYOUT`, при отсутствии точки или выборе линии либо дуги — `SWISS_HOLDER_SNAP_SOURCE`. Без `swissHolderSnaps` поле `holderComparison` отсутствует.
+
 Если у поверхности нет привязок, придут нулевой счётчик и пустой список. Если нет самой поверхности, вместо объекта привязок придёт `null`. Сервер берёт записи из того же снимка, что и хеш модели. Сопоставляйте привязки с результатом `preview_swiss_osd_package` для того же угла B и исходного пакета.
 
 Положение моделей доступно до создания CH. Проверка файлов остаётся прежней, при отсутствии обязательных оболочек возвращается `complete=false`. Для проверки пары по CH используйте `check_swiss_ch_pair`. Без параметра `swissHeadDeg` ответ не содержит `swissHead`.

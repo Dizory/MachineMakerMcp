@@ -53,10 +53,15 @@ internal static class OsdSnaps
     internal const int DefaultPreviewLimit = 8;
 
     internal static void Capture(List<Sample>? samples, int index, int offset, byte opcode, ReadOnlySpan<byte> payload,
-        int limit = DefaultPreviewLimit)
+        int limit = DefaultPreviewLimit, Dictionary<int, Sample?>? extraPoints = null)
     {
-        if (samples != null && index < limit)
-            samples.Add(new(index, offset, opcode, payload.ToArray()));
+        bool preview = samples != null && index < limit;
+        bool requested = opcode == 8 && extraPoints?.ContainsKey(index) == true;
+        if (!preview && !requested) return;
+
+        var sample = new Sample(index, offset, opcode, payload.ToArray());
+        if (preview) samples!.Add(sample);
+        if (requested) extraPoints![index] = sample;
     }
 
     internal sealed record Sample(int Index, int Offset, byte Opcode, byte[] Payload)
@@ -103,9 +108,7 @@ internal static class OsdSnaps
                 else arcs++;
                 var record = data.AsSpan(offset, next - offset);
                 rawHash.AppendData(record);
-                Capture(samples, index, offset, opcode, record[1..]);
-                if (opcode == 8 && extraPoints?.ContainsKey(index) == true)
-                    extraPoints[index] = new(index, offset, opcode, record[1..].ToArray());
+                Capture(samples, index, offset, opcode, record[1..], extraPoints: extraPoints);
                 int length = (record.Length - 1) / sizeof(double);
                 var fields = values[..length];
                 if (project)

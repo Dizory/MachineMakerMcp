@@ -503,6 +503,138 @@ public sealed class SwissContactTests : IDisposable
         Assert.Equal(JsonValueKind.Null, head.GetProperty("holders").ValueKind);
     }
 
+    [Fact]
+    public async Task ComparesPinnedHolderSnapsInEachPoseWithASharedOsd()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest, pins) = WriteHolderSnapAudit();
+        var selection = HolderSnapSelection(8);
+        string[] required = ["AxisX1", "AxisB"];
+
+        var report = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            required, expectedImages: pins, swissHeadAnglesDeg: [90, 0], swissHolderSnaps: selection));
+        Assert.True(report.GetProperty("imageComparison").GetProperty("matches").GetBoolean());
+        var heads = report.GetProperty("swissHeads");
+        Assert.Equal(2, heads.GetArrayLength());
+        Assert.Equal(90, heads[0].GetProperty("angleDeg").GetDouble());
+        Assert.Equal(0, heads[1].GetProperty("angleDeg").GetDouble());
+        foreach (var head in heads.EnumerateArray())
+        {
+            CheckSnapLimit(head.GetProperty("rotatingSnaps"), 9, 8);
+            AssertHolderSnap(head, "lathe7", "AxisX1", 0,
+                [21.5, -6.25, 8.75], [21.5, -6.25, 8.75], [0, 0, 0]);
+        }
+
+        // The shared image places point 8 at (14.5, -27.25, 56.75) in B.
+        // B's design frame maps it to the pivot-relative (56.75, -27.25, -14.5).
+        // A -90° turn around X takes the last two components to (-14.5, 27.25).
+        AssertHolderSnap(heads[0], "axial11", "AxisB", 8,
+            [69.25, -52.5, 23.25], [9.5, -20.5, 28.5], [-59.75, 32, 5.25]);
+        AssertHolderSnap(heads[1], "axial11", "AxisB", 8,
+            [69.25, -39.75, 65], [9.5, -34.5, 33], [-59.75, 5.25, -32]);
+
+        var single = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            required, swissHeadDeg: 90, expectedImages: pins, swissHolderSnaps: selection)).GetProperty("swissHead");
+        Assert.True(JsonElement.DeepEquals(heads[0].GetProperty("holderComparison"),
+            single.GetProperty("holderComparison")));
+        var legacy = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            required, swissHeadDeg: 90, expectedImages: pins)).GetProperty("swissHead");
+        Assert.False(legacy.TryGetProperty("holderComparison", out _));
+        foreach (var property in legacy.EnumerateObject())
+            Assert.True(JsonElement.DeepEquals(property.Value, single.GetProperty(property.Name)), property.Name);
+    }
+
+    [Fact]
+    public async Task RejectsHolderSnapRequestsWithoutRequiredPosePinsOrHolderPair()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest, pins) = WriteHolderSnapAudit();
+        var selection = HolderSnapSelection(8);
+        string[] required = ["AxisX1", "AxisB"];
+        await Reject("SWISS_HEAD_ANGLE_REQUIRED", () => OsdTools.AuditMachineFiles(path, digest, required,
+            expectedImages: pins, swissHolderSnaps: selection));
+        await Reject("SWISS_HOLDER_IMAGES", () => OsdTools.AuditMachineFiles(path, digest, required,
+            swissHeadDeg: 90, expectedImages: [pins[0]], swissHolderSnaps: selection));
+        await Reject("SWISS_HOLDER_IMAGES", () => OsdTools.AuditMachineFiles(path, digest, required,
+            swissHeadDeg: 90, expectedImages: [pins[0], new MachineImagePin("AxisB", new string('0', 64))],
+            swissHolderSnaps: selection));
+
+        var (invalidPath, invalidDigest, invalidPins) = WriteHolderSnapAudit(
+            SwissPairWithHolders().Replace("""<N DefaultValue="11"/>""", """<N DefaultValue="12"/>"""));
+        await Reject("SWISS_HOLDER_LAYOUT", () => OsdTools.AuditMachineFiles(invalidPath, invalidDigest, required,
+            swissHeadDeg: 90, expectedImages: invalidPins, swissHolderSnaps: selection));
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("""{"lathe7":{"parentId":"AxisX1","index":0}}""")]
+    [InlineData("""{"lathe7":{"parentId":"AxisB","index":0},"axial11":{"parentId":"AxisX1","index":8}}""")]
+    [InlineData("""{"lathe7":{"parentId":"AxisX1","index":-1},"axial11":{"parentId":"AxisB","index":8}}""")]
+    public async Task RejectsInvalidHolderSnapSelection(string json)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest, pins) = WriteHolderSnapAudit();
+        await Reject("SWISS_HOLDER_SNAPS", () => OsdTools.AuditMachineFiles(path, digest, ["AxisX1", "AxisB"],
+            swissHeadDeg: 90, expectedImages: pins, swissHolderSnaps: JsonSerializer.Deserialize<JsonElement>(json)));
+    }
+
+    [Theory]
+    [InlineData(1)] // SnapLine
+    [InlineData(9)] // Past the last snap
+    public async Task RejectsHolderSnapIndexThatDoesNotIdentifyASnapPoint(int index)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest, pins) = WriteHolderSnapAudit();
+        await Reject("SWISS_HOLDER_SNAP_SOURCE", () => OsdTools.AuditMachineFiles(path, digest, ["AxisX1", "AxisB"],
+            swissHeadDeg: 90, expectedImages: pins, swissHolderSnaps: HolderSnapSelection(index)));
+    }
+
+    private (string Path, string Digest, MachineImagePin[] Pins) WriteHolderSnapAudit(string? xml = null)
+    {
+        string path = Path.Combine(root.FullName, "holders.xml");
+        File.WriteAllText(path, (xml ?? SwissPairWithHolders()).Replace("b.osd", "x.osd")
+            .Replace("x.ch", "").Replace("b.ch", ""));
+        string digest = OsdTools.Hash(File.ReadAllBytes(path));
+        WriteOsd("x", X);
+        string image = Path.Combine(root.FullName, "x.osd");
+        using (var writer = new BinaryWriter(File.Open(image, FileMode.Append, FileAccess.Write)))
+        {
+            Point(9, 24, -44);
+            writer.Write((byte)9);
+            foreach (double value in new double[] { 0, 0, 0, 1, 0, 0, 0, 1, 0 })
+                writer.Write(value);
+            for (int i = 2; i < 8; i++) Point(i, 2, 3);
+            Point(2, 3, 4);
+
+            void Point(double x, double y, double z)
+            {
+                writer.Write((byte)8);
+                foreach (double value in new[] { x, y, z, 0, 1, 0 })
+                    writer.Write(value);
+            }
+        }
+        string hash = OsdTools.Hash(File.ReadAllBytes(image));
+        return (path, digest, [new("AxisX1", hash), new("AxisB", hash)]);
+    }
+
+    private static JsonElement HolderSnapSelection(int axialIndex) => JsonSerializer.SerializeToElement(new
+    {
+        lathe7 = new { parentId = "AxisX1", index = 0 },
+        axial11 = new { parentId = "AxisB", index = axialIndex }
+    });
+
+    private static void AssertHolderSnap(JsonElement head, string slot, string parentId, int index,
+        double[] snap, double[] holder, double[] delta)
+    {
+        var comparison = head.GetProperty("holderComparison").GetProperty(slot);
+        Assert.Equal(parentId, comparison.GetProperty("parentId").GetString());
+        Assert.Equal(index, comparison.GetProperty("index").GetInt32());
+        EqualValues(snap, comparison.GetProperty("snapInX1Mm").Deserialize<double[]>()!);
+        EqualValues(holder, comparison.GetProperty("holderInX1Mm").Deserialize<double[]>()!);
+        EqualValues(delta, comparison.GetProperty("deltaInX1Mm").Deserialize<double[]>()!);
+        Assert.Equal(Math.Sqrt(delta.Sum(value => value * value)), comparison.GetProperty("distanceMm").GetDouble(), 8);
+    }
+
     private static string SwissPairWithHolders()
     {
         const string neutral = """
