@@ -92,7 +92,8 @@ internal static class OsdExchange
     }
 
     internal static Summary Read(ReadOnlySpan<byte> data, CancellationToken token, out int matrixOffset,
-        List<OsdSnaps.Sample>? samples = null, SurfaceBounds[]? projections = null)
+        List<OsdSnaps.Sample>? samples = null, SurfaceBounds[]? projections = null,
+        int snapLimit = OsdSnaps.DefaultPreviewLimit)
     {
         token.ThrowIfCancellationRequested();
         if (data.Length < Start + MatrixSize || !HasSupportedHeader(data[..100]))
@@ -159,7 +160,7 @@ internal static class OsdExchange
                 case 9:
                 case 10:
                     ValidateDoubles(payload);
-                    OsdSnaps.Capture(samples, snapCount, offset, data[offset], payload);
+                    OsdSnaps.Capture(samples, snapCount, offset, data[offset], payload, snapLimit);
                     snapCount++;
                     break;
             }

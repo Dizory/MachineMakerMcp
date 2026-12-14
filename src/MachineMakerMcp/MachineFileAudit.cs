@@ -68,7 +68,7 @@ public static partial class OsdTools
         [Description("От 1 до 512 разных ID прямых родителей ImageFile. При отсутствии ID укажите имя элемента, например AxisX1 и AxisB.")]
         string[] requiredBodies,
         [Description("Для Swiss Type A можно указать угол ручной B от 0 до 90°. " +
-            "Вернёт в swissHead позы, габариты и до восьми привязок каждой поверхности в X1. " +
+            "Вернёт в swissHead позы, габариты и привязки каждой поверхности в X1. " +
             "holders содержит матрицы гнёзд №7 и №11 в X1 или null для неподдержанной пары. " +
             "xmlAxisParameters показывает явные Min, Max и InitialValue из XML для девяти осей шаблона. " +
             "surfaceSeparation показывает зазор проекций AxisX1 и AxisB, если он найден. Без расчёта столкновений.")]
@@ -83,7 +83,10 @@ public static partial class OsdTools
         JsonElement? expectedAxes = null,
         [Description("От 1 до 4 разных углов ручной B от 0 до 90° включительно. Указывайте отдельно от swissHeadDeg. " +
             "Вернёт swissHeads в порядке запроса по одним и тем же файлам. Только статические положения.")]
-        double[]? swissHeadAnglesDeg = null) => Run(cancellationToken, async () =>
+        double[]? swissHeadAnglesDeg = null,
+        [Description("С swissHeadDeg или swissHeadAnglesDeg. Сколько первых привязок Snap показать на каждой " +
+            "половине головки при каждом угле. От 1 до 32, по умолчанию 8.")]
+        int? swissSnapLimit = null) => Run(cancellationToken, async () =>
     {
         if (requiredBodies is not { Length: > 0 and <= LinksCountLimit } ||
             requiredBodies.Any(id => !ValidParentId(id)) ||
@@ -102,7 +105,8 @@ public static partial class OsdTools
             if (swissHeadAnglesDeg.Any(angle => angle is not (>= 0 and <= 90)))
                 throw new McpException("SWISS_CONTACT_RANGE");
         }
-        if (expectedAxes != null && swissHeadDeg == null && swissHeadAnglesDeg == null)
+        if (swissSnapLimit is < 1 or > 32) throw new McpException("SWISS_SNAP_LIMIT");
+        if ((expectedAxes != null || swissSnapLimit != null) && swissHeadDeg == null && swissHeadAnglesDeg == null)
             throw new McpException("SWISS_HEAD_ANGLE_REQUIRED");
         var axisSpec = expectedAxes is { } rows ? SwissAxisComparison.ParseXmlExpectations(rows) : null;
 
@@ -129,7 +133,8 @@ public static partial class OsdTools
                 .ToLookup(p => RelativeModel(p.Reference ?? "", ".osd") ?? "",
                     p => p.bounds, StringComparer.OrdinalIgnoreCase);
         }
-        var reader = new LinkReader(folder, cancellationToken, audit: true, projections);
+        var reader = new LinkReader(folder, cancellationToken, audit: true, projections,
+            swissSnapLimit ?? OsdSnaps.DefaultPreviewLimit);
         var links = new List<MachineLink>(occurrences.Count);
         foreach (var occurrence in occurrences)
         {

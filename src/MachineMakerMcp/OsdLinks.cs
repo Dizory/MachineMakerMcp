@@ -156,7 +156,8 @@ public static partial class OsdTools
     }
 
     private sealed class LinkReader(string folder, CancellationToken token, bool audit,
-        ILookup<string, OsdExchange.SurfaceBounds>? projections = null)
+        ILookup<string, OsdExchange.SurfaceBounds>? projections = null,
+        int snapLimit = OsdSnaps.DefaultPreviewLimit)
     {
         private readonly Dictionary<string, LinkTarget> targets = new(StringComparer.OrdinalIgnoreCase);
         public int UniqueBytes { get; private set; }
@@ -170,7 +171,7 @@ public static partial class OsdTools
             if (!targets.TryGetValue(relative, out var target))
             {
                 target = await ReadLinkTarget(folder, relative, LinksByteLimit - UniqueBytes, token, audit,
-                    projections?.Contains(relative) == true ? projections[relative].ToArray() : null);
+                    projections?.Contains(relative) == true ? projections[relative].ToArray() : null, snapLimit);
                 UniqueBytes += target.ByteCount ?? 0;
                 targets.Add(relative, target);
             }
@@ -179,7 +180,7 @@ public static partial class OsdTools
     }
 
     private static async Task<LinkTarget> ReadLinkTarget(string folder, string relative, int budget,
-        CancellationToken token, bool audit, OsdExchange.SurfaceBounds[]? projections)
+        CancellationToken token, bool audit, OsdExchange.SurfaceBounds[]? projections, int snapLimit)
     {
         byte[] bytes;
         try
@@ -213,7 +214,7 @@ public static partial class OsdTools
                 return new LinkTarget("ok", Hash(bytes), ByteCount: bytes.Length, HullData: ChStream.Read(bytes, token));
 
             List<OsdSnaps.Sample>? samples = projections is not null ? [] : null;
-            var summary = OsdExchange.Read(bytes, token, out int offset, samples, projections);
+            var summary = OsdExchange.Read(bytes, token, out int offset, samples, projections, snapLimit);
             if (audit && !summary.metadataOnly)
             {
                 var surface = OsdSurfaceOrder.Measure(bytes, offset, summary.matrixRowMajor, token);

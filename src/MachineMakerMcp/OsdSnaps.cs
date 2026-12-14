@@ -48,9 +48,12 @@ internal static class OsdSnaps
     internal static Preview PlacePreview(List<Sample> samples, int count, double[] matrix) =>
         new(count, samples.Select(sample => sample.Place(matrix)).ToArray());
 
-    internal static void Capture(List<Sample>? samples, int index, int offset, byte opcode, ReadOnlySpan<byte> payload)
+    internal const int DefaultPreviewLimit = 8;
+
+    internal static void Capture(List<Sample>? samples, int index, int offset, byte opcode, ReadOnlySpan<byte> payload,
+        int limit = DefaultPreviewLimit)
     {
-        if (samples != null && index < 8)
+        if (samples != null && index < limit)
             samples.Add(new(index, offset, opcode, payload.ToArray()));
     }
 

@@ -562,18 +562,6 @@ public sealed class SwissContactTests : IDisposable
         CheckPreview(head.GetProperty("fixedSnaps"), fixedCount, -28.25, 55.75, [0,1,0], [0,-1,0]);
         CheckPreview(head.GetProperty("rotatingSnaps"), rotatingCount, -23.25, 53.75, [0,0,1], [0,0,-1]);
 
-        void AppendPointSnaps(string image, int count)
-        {
-            using var writer = new BinaryWriter(File.Open(Path.Combine(root.FullName, image + ".osd"),
-                FileMode.Append, FileAccess.Write));
-            for (int index = 0; index < count; index++)
-            {
-                writer.Write((byte)8);
-                foreach (double value in new[] { 1.0 + index, 2, 3, 0, 1, 0 })
-                    writer.Write(value);
-            }
-        }
-
         static void CheckPreview(JsonElement snaps, int count, double y, double z, double[] normal, double[] readerNormal)
         {
             Assert.Equal(count, snaps.GetProperty("snapCount").GetInt32());
@@ -591,6 +579,66 @@ public sealed class SwissContactTests : IDisposable
                 EqualValues(readerNormal, snap.GetProperty("readerNormal").Deserialize<double[]>()!);
                 index++;
             }
+        }
+    }
+
+    [Theory]
+    [InlineData(null, 8)]
+    [InlineData(16, 16)]
+    public async Task SwissSnapLimitAppliesToBothHalvesOfEveryPoseWithASharedOsd(int? limit, int previewCount)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml.Replace("b.osd", "x.osd").Replace("<AxisY1>",
+            """<ImageFile DefaultValue="x.osd"/><AxisY1>"""));
+        AppendPointSnaps("x", 17);
+
+        var report = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            ["AxisX1", "AxisB"], swissHeadAnglesDeg: [0, 90], swissSnapLimit: limit));
+        Assert.Equal(3, report.GetProperty("linkCount").GetInt32());
+        var heads = report.GetProperty("swissHeads");
+        Assert.Equal(new double[] { 0, 90 },
+            heads.EnumerateArray().Select(head => head.GetProperty("angleDeg").GetDouble()));
+        foreach (var head in heads.EnumerateArray())
+        {
+            CheckSnapLimit(head.GetProperty("fixedSnaps"), 17, previewCount);
+            CheckSnapLimit(head.GetProperty("rotatingSnaps"), 17, previewCount);
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(32)]
+    public async Task SwissSnapLimitAcceptsInclusiveBoundariesForSinglePose(int limit)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml);
+        AppendPointSnaps("x", 32);
+        AppendPointSnaps("b", 33);
+
+        var report = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            ["AxisX1", "AxisB"], swissHeadDeg: 90, swissSnapLimit: limit));
+        var head = report.GetProperty("swissHead");
+        CheckSnapLimit(head.GetProperty("fixedSnaps"), 32, limit);
+        CheckSnapLimit(head.GetProperty("rotatingSnaps"), 33, limit);
+    }
+
+    private static void CheckSnapLimit(JsonElement snaps, int totalCount, int previewCount)
+    {
+        Assert.Equal(totalCount, snaps.GetProperty("snapCount").GetInt32());
+        Assert.Equal(totalCount > previewCount, snaps.GetProperty("hasMoreSnaps").GetBoolean());
+        Assert.Equal(Enumerable.Range(0, previewCount),
+            snaps.GetProperty("snapPreview").EnumerateArray().Select(snap => snap.GetProperty("index").GetInt32()));
+    }
+
+    private void AppendPointSnaps(string image, int count)
+    {
+        using var writer = new BinaryWriter(File.Open(Path.Combine(root.FullName, image + ".osd"),
+            FileMode.Append, FileAccess.Write));
+        for (int index = 0; index < count; index++)
+        {
+            writer.Write((byte)8);
+            foreach (double value in new[] { 1.0 + index, 2, 3, 0, 1, 0 })
+                writer.Write(value);
         }
     }
 

@@ -4,6 +4,17 @@ namespace MachineMakerMcp.Tests;
 
 public sealed class SwissHeadAngleInputTests
 {
+    [Theory]
+    [InlineData(0, 0d, "SWISS_SNAP_LIMIT")]
+    [InlineData(33, 45d, "SWISS_SNAP_LIMIT")]
+    [InlineData(8, null, "SWISS_HEAD_ANGLE_REQUIRED")]
+    public async Task ValidatesSwissSnapLimitBeforeOpeningFiles(int limit, double? angle, string expected)
+    {
+        var error = await Assert.ThrowsAsync<McpException>(() => OsdTools.AuditMachineFiles(
+            "", new string('0', 64), ["AxisX1", "AxisB"], swissHeadDeg: angle, swissSnapLimit: limit));
+        Assert.Equal(expected, error.Message);
+    }
+
     [Fact]
     public async Task RejectsSingleAngleTogetherWithAngleArray() =>
         await AssertInputError("SWISS_HEAD_ANGLES", [45], swissHeadDeg: 0);
