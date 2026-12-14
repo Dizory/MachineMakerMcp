@@ -81,16 +81,18 @@ public sealed class SwissFacetDraftTests
         double x, double y, double z)
     {
         double[] center = [cx, cy, cz];
-        byte[] image = RotatingImage(x, y, z);
+        byte[][] occurrences = EncodeOccurrences();
+        byte[] fixedImage = FixedImage([occurrences[0]]);
+        byte[] image = RotatingImage([occurrences[1], occurrences[2]], x, y, z);
         byte[] original = image.ToArray();
-        Assert.True(SwissFacetDraft.MatchesAxisB(image, center));
+        Assert.True(SwissFacetDraft.MatchesImages(1, fixedImage, image, center));
         Assert.Equal(original, image);
-        Assert.False(SwissFacetDraft.MatchesAxisB(image, [cx + 1, cy, cz]));
-        Assert.False(SwissFacetDraft.MatchesAxisB(image.AsSpan(1), center));
+        Assert.False(SwissFacetDraft.MatchesImages(1, fixedImage, image, [cx + 1, cy, cz]));
+        Assert.False(SwissFacetDraft.MatchesImages(1, fixedImage, image.AsSpan(1), center));
         foreach (int offset in new[] { 0, 113, 145, 202, 210, 218, 225, 226, 300, 655 })
         {
             image[offset] ^= 0x80;
-            Assert.False(SwissFacetDraft.MatchesAxisB(image, center));
+            Assert.False(SwissFacetDraft.MatchesImages(1, fixedImage, image, center));
             image[offset] ^= 0x80;
         }
     }
@@ -98,24 +100,91 @@ public sealed class SwissFacetDraftTests
     [Fact]
     public void ExtremeCenterCannotEraseNeutralOffset()
     {
-        var image = RotatingImage(-32.75, -17.25, -1e30);
-        var error = Assert.Throws<McpException>(() => SwissFacetDraft.MatchesAxisB(image, [1e30, 0, 0]));
+        byte[][] occurrences = EncodeOccurrences();
+        byte[] fixedImage = FixedImage([occurrences[0]]);
+        byte[] image = RotatingImage([occurrences[1], occurrences[2]], -32.75, -17.25, -1e30);
+        var error = Assert.Throws<McpException>(() =>
+            SwissFacetDraft.MatchesImages(1, fixedImage, image, [1e30, 0, 0]));
         Assert.Equal("SWISS_DIMENSION_PRECISION", error.Message);
     }
 
-    private static byte[] RotatingImage(double x, double y, double z)
+    [Theory]
+    [InlineData(1, 2)]
+    [InlineData(2, 4)]
+    [InlineData(3, 5)]
+    [InlineData(4, 1)]
+    [InlineData(5, 6)]
+    [InlineData(6, 3)]
+    public void ImagesMustMatchTheSelectedOccurrencesInStepOrder(int fixedMask, int otherMask)
     {
-        // The two tetrahedra on B in pair-distinct, in STEP occurrence order.
+        double[] center = [12.5, -25.25, 37.75];
+        byte[][] occurrences = EncodeOccurrences();
+        byte[][] fixedParts = SelectOccurrences(occurrences, fixedMask);
+        byte[][] rotatingParts = SelectOccurrences(occurrences, fixedMask ^ 7);
+        byte[] x1 = FixedImage(fixedParts);
+        byte[] b = RotatingImage(rotatingParts, 5, 8, -4);
+        byte[] otherX1 = FixedImage(SelectOccurrences(occurrences, otherMask));
+        byte[] otherB = RotatingImage(SelectOccurrences(occurrences, otherMask ^ 7), 5, 8, -4);
+
+        Assert.True(SwissFacetDraft.MatchesImages(fixedMask, x1, b, center));
+        Assert.False(SwissFacetDraft.MatchesImages(otherMask, x1, b, center));
+        Assert.False(SwissFacetDraft.MatchesImages(fixedMask, otherX1, b, center));
+        Assert.False(SwissFacetDraft.MatchesImages(fixedMask, x1, otherB, center));
+
+        if (fixedParts.Length == 2)
+        {
+            byte[] reversedX1 = FixedImage([fixedParts[1], fixedParts[0]]);
+            Assert.False(SwissFacetDraft.MatchesImages(fixedMask, reversedX1, b, center));
+        }
+        else
+        {
+            byte[] reversedB = RotatingImage([rotatingParts[1], rotatingParts[0]], 5, 8, -4);
+            Assert.False(SwissFacetDraft.MatchesImages(fixedMask, x1, reversedB, center));
+        }
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(7)]
+    [InlineData(9)]
+    public void ImagesRejectInvalidFixedMasks(int fixedMask)
+    {
+        byte[][] occurrences = EncodeOccurrences();
+        byte[] x1 = FixedImage([occurrences[0]]);
+        byte[] b = RotatingImage([occurrences[1], occurrences[2]], 5, 8, -4);
+
+        Assert.False(SwissFacetDraft.MatchesImages(fixedMask, x1, b, [12.5, -25.25, 37.75]));
+    }
+
+    private static byte[][] SelectOccurrences(byte[][] occurrences, int mask) =>
+        occurrences.Where((_, index) => (mask & (1 << index)) != 0).ToArray();
+
+    private static byte[][] EncodeOccurrences()
+    {
+        // The three tetrahedra in pair-distinct, in STEP occurrence order.
+        double[] p = [11, 22, 33], q = [16, 22, 33], r = [11, 29, 33], s = [11, 22, 44];
         double[] a = [-14, 9, 44], b = [-21, 9, 44], c = [-14, 14, 44], d = [-14, 9, 55];
         double[] e = [52, 1, 22], f = [52, 11, 22], g = [38, 1, 22], h = [52, 1, 44];
         static StepFacets.Triangle Face(params double[][] vertices) => new(0, [], vertices);
-        byte[] left = StepFacetImage.Encode(new([73], 0, 0,
-            [Face(a, b, c), Face(a, c, d), Face(a, d, b), Face(c, b, d)]), default);
-        byte[] right = StepFacetImage.Encode(new([186], 0, 0,
-            [Face(f, g, h), Face(e, f, h), Face(e, g, f), Face(e, h, g)]), default);
-        return StepFacetImage.Combine([left, right],
-            [-0.0, -0.0, -1, x, 1, 0, 0, y, 0, -1, 0, z, 0, 0, 0, 1], default);
+        return
+        [
+            StepFacetImage.Encode(new([68], 0, 0,
+                [Face(p, r, q), Face(p, q, s), Face(p, s, r), Face(q, r, s)]), default),
+            StepFacetImage.Encode(new([73], 0, 0,
+                [Face(a, b, c), Face(a, c, d), Face(a, d, b), Face(c, b, d)]), default),
+            StepFacetImage.Encode(new([186], 0, 0,
+                [Face(f, g, h), Face(e, f, h), Face(e, g, f), Face(e, h, g)]), default)
+        ];
     }
+
+    private static byte[] FixedImage(byte[][] parts) =>
+        StepFacetImage.Combine(parts,
+            [0, -1, 0, 8.5, 1, 0, 0, -17.25, 0, 0, 1, 32.75, 0, 0, 0, 1], default);
+
+    private static byte[] RotatingImage(byte[][] parts, double x, double y, double z) =>
+        StepFacetImage.Combine(parts,
+            [-0.0, -0.0, -1, x, 1, 0, 0, y, 0, -1, 0, z, 0, 0, 0, 1], default);
 
     private static SwissFacetDraft.Job CreateJob(byte[] source, string digest) =>
         new(source, digest, ManifestSha256,
