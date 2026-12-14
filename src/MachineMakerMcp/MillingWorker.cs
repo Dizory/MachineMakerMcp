@@ -11,9 +11,9 @@ internal static class MillingWorker
 {
     private const string Model = "Assets.Scripts.Model.";
     private const string Scheme = "Assets.Scripts.Serialization.MachineScheme.";
-    private sealed record Image(byte[] Bytes, double[] Matrix);
+    private sealed record Image(byte[] Bytes, double[] Matrix, bool EmptyAxis);
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-    private sealed record Job(string Path, JsonElement Layout, JsonElement Poses);
+    private sealed record Job(string Path, JsonElement Layout, JsonElement Poses, string[]? AllowEmptyAxes = null);
 
     internal static async Task Run()
     {
@@ -25,7 +25,7 @@ internal static class MillingWorker
         var job = await JsonSerializer.DeserializeAsync<Job>(Console.OpenStandardInput(), options)
             ?? throw new JsonException();
         var path = job.Path;
-        var json = await AssemblyTools.CheckMillingExport(path, job.Layout, job.Poses, CancellationToken.None);
+        var json = await AssemblyTools.CheckMillingExport(path, job.Layout, job.Poses, CancellationToken.None, job.AllowEmptyAxes);
         using var checkedPlan = JsonDocument.Parse(json);
         var plan = checkedPlan.RootElement;
         if (!plan.GetProperty("inputsAccepted").GetBoolean())
@@ -44,7 +44,8 @@ internal static class MillingWorker
             stream.ReadExactly(bytes);
             if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != row.GetProperty("sha256").GetString())
                 throw new InvalidDataException("OSD_DIGEST_MISMATCH");
-            images.Add(target, new(bytes, row.GetProperty("matrixRowMajor").Deserialize<double[]>()!));
+            images.Add(target, new(bytes, row.GetProperty("matrixRowMajor").Deserialize<double[]>()!,
+                row.GetProperty("status").GetString() == "EMPTY_AXIS"));
         }
         var output = Directory.CreateTempSubdirectory("MM-");
         string id = "MM_" + Guid.NewGuid().ToString("N");
@@ -163,6 +164,16 @@ internal static class MillingWorker
                 continue;
             }
             if (file != Path.Combine(imageFolder, axis + ".osd")) throw new InvalidDataException("IMAGE_PATH");
+            if (image.EmptyAxis)
+            {
+                // A metadata-only OSD has a pose but no mesh for OSDReader.Read.
+                MillingImage.Verify(image.Bytes, File.ReadAllBytes(file), image.Matrix);
+                dynamic pose = Call(Core(Model + "OSD.OSDReader"), "GetMatrixFromOSD", file);
+                for (int i = 0; i < 16; i++)
+                    if (!(Math.Abs((double)pose[i / 4, i % 4] - image.Matrix[i]) <= 1e-8))
+                        throw new InvalidDataException("POSE_MISMATCH");
+                continue;
+            }
             var response = await MachineTools.ReadOsd(file, null, CancellationToken.None,
                 data => MillingImage.Verify(image.Bytes, data, image.Matrix));
             using var mesh = JsonDocument.Parse(response);

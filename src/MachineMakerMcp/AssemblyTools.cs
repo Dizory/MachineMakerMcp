@@ -152,13 +152,20 @@ public static class AssemblyTools
         [Description("Полный локальный путь к *.mm.json с units=mm и SHA-256 моделей")] string path,
         [Description("Объект с nodes и bindings как в preview_machine_layout.")] JsonElement layout,
         [Description("Объект с units=mm и placements как в preview_machine_placements.")] JsonElement poses,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [Description("Оси X, Y, Z, для которых допустим исправный OSD без сетки. По умолчанию список пуст.")] string[]? allowEmptyAxes = null)
     {
         var document = await ReadManifest(path, cancellationToken);
         var (nodes, assignments) = BindLayout(document, layout);
         var matrices = BindPoses(document, assignments, poses);
-        var (models, _) = await InspectModels(path, document, cancellationToken, MillingImage.CheckInput);
+        var allowed = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var axis in allowEmptyAxes ?? [])
+            if (axis is not ("X" or "Y" or "Z") || !allowed.Add(axis) || !assignments.Any(a => a.Target == axis))
+                throw new McpException("EMPTY_AXIS_TARGET");
+        var (models, _) = await InspectModels(path, document, cancellationToken, MillingImage.CheckInput, allowed.Count > 0);
         var byPath = models.ToDictionary(m => m.Path, StringComparer.Ordinal);
+        static bool Empty(ModelResult model) => model.Status == "OSD_NO_PRIMITIVES" ||
+            model.Status == "ok" && model.Mesh is { } mesh && mesh.GetProperty("vertices").GetInt32() == 0;
         var hashes = document.Models.ToDictionary(m => m.Path, m => m.Sha256, StringComparer.Ordinal);
         var blockers = new List<string>();
         if (nodes.Any(n => n.Parent != (n.Id switch { "Base" => null, "X" => "Y", _ => "Base" })))
@@ -167,8 +174,8 @@ public static class AssemblyTools
         if (document.Diagnostics.Length > 0) blockers.Add("SOURCE_DIAGNOSTICS");
         if (models.Any(m => m.Ch == "error")) blockers.Add("CH_ERROR");
         if (models.Any(m => m.Status is not ("ok" or "OSD_NO_PRIMITIVES"))) blockers.Add("MODEL_UNAVAILABLE");
-        if (models.Any(m => m.Status == "OSD_NO_PRIMITIVES" ||
-            m.Status == "ok" && (m.Mesh is not { } mesh || mesh.GetProperty("vertices").GetInt32() == 0)))
+        if (models.Any(m => m.Status == "ok" && m.Mesh is null) ||
+            assignments.Any(a => Empty(byPath[a.Model]) && !allowed.Contains(a.Target)))
             blockers.Add("EMPTY_MESH");
         return JsonSerializer.Serialize(new
         {
@@ -177,7 +184,8 @@ public static class AssemblyTools
             assignments = assignments.Select(a => new
             {
                 a.NodeId, a.Model, a.Target, matrixRowMajor = matrices[a.NodeId],
-                sha256 = hashes[a.Model], byPath[a.Model].Status, byPath[a.Model].Ch,
+                sha256 = hashes[a.Model], status = allowed.Contains(a.Target) && Empty(byPath[a.Model])
+                    ? "EMPTY_AXIS" : byPath[a.Model].Status, byPath[a.Model].Ch,
                 image = $"Images/{a.Target}.osd"
             }),
             document.Diagnostics, chChecked = false, kinematicsChecked = false
@@ -241,7 +249,8 @@ public static class AssemblyTools
     }
 
     private static async Task<(List<ModelResult> Models, bool Complete)> InspectModels(
-        string path, Manifest document, CancellationToken cancellationToken, Action<ReadOnlySpan<byte>>? verify = null)
+        string path, Manifest document, CancellationToken cancellationToken,
+        Action<ReadOnlySpan<byte>>? verify = null, bool verifyMetadata = false)
     {
         var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
 
@@ -258,7 +267,7 @@ public static class AssemblyTools
                 else
                 {
                     var absolute = LocalFile(folder, model.Path);
-                    var response = await MachineTools.ReadOsd(absolute, model.Sha256, cancellationToken, verify);
+                    var response = await MachineTools.ReadOsd(absolute, model.Sha256, cancellationToken, verify, verifyMetadata);
                     mesh = JsonSerializer.Deserialize<JsonElement>(response);
                     status = "ok";
                 }

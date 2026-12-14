@@ -25,12 +25,20 @@ public class MillingToolsTests
             EnvironmentVariables = new Dictionary<string, string?> { ["MM_CAM_EXE"] = "" }
         }), cancellationToken: limit.Token);
         var tools = await client.ListToolsAsync(cancellationToken: limit.Token);
+        var resources = tools.Single(t => t.Name == "check_milling_resources").ProtocolTool;
+        Assert.True(resources.Annotations?.ReadOnlyHint);
+        var check = await client.CallToolAsync(resources.Name, cancellationToken: limit.Token);
+        Assert.False(check.IsError == true);
+        var report = JsonSerializer.Deserialize<JsonElement>(check.Content.OfType<TextContentBlock>().Single().Text!);
+        Assert.Equal("mm.milling-resources/1", report.GetProperty("schema").GetString());
+        Assert.Equal(MillingResources.Template, report.GetProperty("geometry").GetProperty("name").GetString());
         var tool = tools.Single(t => t.Name == "create_milling_draft").ProtocolTool;
         Assert.False(tool.Annotations?.ReadOnlyHint);
         Assert.False(tool.Annotations?.DestructiveHint);
         Assert.False(tool.Annotations?.IdempotentHint);
-        Assert.Equal(["layout", "path", "poses"],
+        Assert.Equal(["allowEmptyAxes", "layout", "path", "poses"],
             tool.InputSchema.GetProperty("properties").EnumerateObject().Select(p => p.Name).Order().ToArray());
+        Assert.DoesNotContain("allowEmptyAxes", tool.InputSchema.GetProperty("required").EnumerateArray().Select(p => p.GetString()));
         var empty = JsonSerializer.SerializeToElement(new { });
         var result = await client.CallToolAsync(tool.Name,
             new Dictionary<string, object?> { ["path"] = "case.mm.json", ["layout"] = empty, ["poses"] = empty },

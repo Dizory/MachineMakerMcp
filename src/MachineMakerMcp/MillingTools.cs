@@ -13,24 +13,30 @@ public static class MillingTools
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private sealed record Draft(string Id, string Guid, string Xml, int ImageCount, bool ReadBack);
 
+    [McpServerTool(Name = "check_milling_resources", ReadOnly = true),
+     Description("Проверить наличие и SHA-256 шаблона MillMachine_3d_Z_Tool_YX_Workpiece и MillingMachineExtensions в локальном resources.assets. Не проверяет входы, загрузку в CAM или запись схемы.")]
+    public static string CheckMillingResources() =>
+        JsonSerializer.Serialize(MillingResources.Inspect(MachineTools.Root), JsonSerializerOptions.Web);
+
     [McpServerTool(Name = "create_milling_draft", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Создать черновик трёхосевой схемы Base → Y → X и Base → Z в новой временной папке. Каждое обращение создаёт отдельную копию. Сначала проверьте check_milling_export. Проверяется чтение в MachineCore, без запуска СПРУТКАМ, проверки движений и CH.")]
+     Description("Создать черновик трёхосевой схемы Base → Y → X и Base → Z в новой временной папке. Каждое обращение создаёт отдельную копию. Для проверки входов используйте check_milling_export, для проверки шаблона — check_milling_resources. Проверяется чтение в MachineCore, без запуска СПРУТКАМ, проверки движений и CH.")]
     public static async Task<string> CreateMillingDraft(
         [Description("Полный локальный путь к *.mm.json с units=mm и SHA-256 моделей")] string path,
         [Description("Объект с nodes и bindings как в check_milling_export.")] JsonElement layout,
         [Description("Объект с units=mm и placements как в preview_machine_placements.")] JsonElement poses,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [Description("Оси с намеренно пустыми OSD, как в check_milling_export. Например, [\"Y\"].")] string[]? allowEmptyAxes = null)
     {
         await Gate.WaitAsync(cancellationToken);
         try
         {
-            return await Run(path, layout, poses, TimeSpan.FromSeconds(60), cancellationToken);
+            return await Run(path, layout, poses, TimeSpan.FromSeconds(60), cancellationToken, allowEmptyAxes);
         }
         finally { Gate.Release(); }
     }
 
     internal static async Task<string> Run(string path, JsonElement layout, JsonElement poses,
-        TimeSpan timeout, CancellationToken cancellationToken)
+        TimeSpan timeout, CancellationToken cancellationToken, string[]? allowEmptyAxes)
     {
         cancellationToken.ThrowIfCancellationRequested();
         string? dotnet = Environment.ProcessPath;
@@ -70,7 +76,7 @@ public static class MillingTools
                 var output = worker.StandardOutput.ReadToEndAsync(token);
                 var errors = worker.StandardError.ReadToEndAsync(token);
                 await JsonSerializer.SerializeAsync(worker.StandardInput.BaseStream,
-                    new { path, layout, poses }, cancellationToken: token);
+                    new { path, layout, poses, allowEmptyAxes }, cancellationToken: token);
                 worker.StandardInput.Close();
                 await worker.WaitForExitAsync(token);
                 string text = await output;

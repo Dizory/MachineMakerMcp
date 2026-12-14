@@ -46,7 +46,7 @@ public static class MachineTools
         => await ReadOsd(path, null, cancellationToken);
 
     internal static async Task<string> ReadOsd(string path, string? expectedHash, CancellationToken cancellationToken,
-        Action<ReadOnlySpan<byte>>? verify = null)
+        Action<ReadOnlySpan<byte>>? verify = null, bool verifyMetadata = false)
     {
         if (!Path.IsPathFullyQualified(path) || !Path.GetExtension(path).Equals(".osd", StringComparison.OrdinalIgnoreCase)
             || Path.GetFullPath(path).StartsWith(@"\\", StringComparison.Ordinal))
@@ -61,7 +61,11 @@ public static class MachineTools
             await file.ReadExactlyAsync(bytes, cancellationToken);
             if (expectedHash != null && Convert.ToHexStringLower(SHA256.HashData(bytes)) != expectedHash)
                 throw new McpException("OSD_DIGEST_MISMATCH");
-            CheckStream(bytes);
+            if (IsMetadataOnly(bytes))
+            {
+                if (verifyMetadata) verify?.Invoke(bytes);
+                throw new McpException("OSD_NO_PRIMITIVES: поток OSD содержит только метаданные без геометрии.");
+            }
             verify?.Invoke(bytes);
             var task = (Task)Reader.Value.Invoke(null, [bytes, cancellationToken])!;
             await task.ConfigureAwait(false);
@@ -89,7 +93,7 @@ public static class MachineTools
     }
 
     // Validate record boundaries before handing the stream to the native-format reader.
-    static void CheckStream(ReadOnlySpan<byte> data)
+    static bool IsMetadataOnly(ReadOnlySpan<byte> data)
     {
         if (data[..100].IndexOf("OpenGL stream file (version 2.00)"u8) < 0)
             throw new InvalidDataException("Поддерживается OSD версии 2.");
@@ -120,7 +124,8 @@ public static class MachineTools
         }
         // Only report an empty stream after validating every record boundary.
         if (metadataOnly && BinaryPrimitives.ReadInt32LittleEndian(data[101..]) == 2)
-            throw new McpException("OSD_NO_PRIMITIVES: поток OSD содержит только метаданные без геометрии.");
+            return true;
         if (mode != 0 || primitives == 0) throw new InvalidDataException("Нет завершённой сетки OSD.");
+        return false;
     }
 }
