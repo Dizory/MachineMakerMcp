@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -21,6 +22,9 @@ public sealed class MillingCollisionPairsTests
     [InlineData("""[{"node1":"AxisZ","node1":"AxisZ","node2":"Schema"}]""", "COLLISION_PAIRS_FORMAT")]
     [InlineData("""[{"node1":"AxisZ","node2":"Schema","withChildren":false}]""", "COLLISION_PAIRS_FORMAT")]
     [InlineData("""[{"node1":"AxisZ","node2":"\u0000"}]""", "COLLISION_NODE_UNKNOWN")]
+    [InlineData("""[{"node1":"AxisZ","node2":"\uD800"}]""", "COLLISION_NODE_UNKNOWN")]
+    [InlineData("""[{"node1":"\uDC00","node2":"Schema"}]""", "COLLISION_NODE_UNKNOWN")]
+    [InlineData("""[{"node1":"AxisZ","\uD800":"Schema"}]""", "COLLISION_PAIRS_FORMAT")]
     [InlineData("""[{"node1":"AxisZ","node2":"AxisZ"}]""", "COLLISION_PAIR_SAME_NODE")]
     [InlineData("""[{"node1":"AxisZ","node2":"Schema"},{"node1":"AxisZ","node2":"Schema"}]""", "COLLISION_PAIR_DUPLICATE")]
     [InlineData("""[{"node1":"AxisZ","node2":"Schema"},{"node1":"Schema","node2":"AxisZ"}]""", "COLLISION_PAIR_DUPLICATE")]
@@ -43,6 +47,53 @@ public sealed class MillingCollisionPairsTests
             """);
         Assert.Equal(code, Assert.Throws<InvalidDataException>(() => MillingCollisionPairs.CheckTargets(
             doc.DocumentElement!, [new("Schema", node)], ["Base.osd", "X.osd"])).Message);
+    }
+
+    [Fact]
+    public async Task InvalidUtf16InRawRequestsReturnsPairErrorsAndKeepsSessionAlive()
+    {
+        // Write the JSON escapes directly. A typed client would reject or replace a lone surrogate.
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var server = Process.Start(new ProcessStartInfo("dotnet")
+        {
+            ArgumentList = { Environment.GetEnvironmentVariable("MM_TEST_SERVER") ?? typeof(MillingTools).Assembly.Location },
+            RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true
+        })!;
+        try
+        {
+            await server.StandardInput.WriteLineAsync("""
+                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"pairs","version":"1"}}}
+                """);
+            Assert.True((await Receive(1)).TryGetProperty("capabilities", out _));
+            await server.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+            await Check(2, "create_milling_draft", """{"node1":"AxisZ","node2":"\uD800"}""", "COLLISION_NODE_UNKNOWN");
+            await Check(3, "create_milling_draft_from_assembly", """{"node1":"\uDC00","node2":"Schema"}""", "COLLISION_NODE_UNKNOWN");
+            await Check(4, "create_milling_draft", """{"node1":"AxisZ","\uD800":"Schema"}""", "COLLISION_PAIRS_FORMAT");
+            await Check(5, "create_milling_draft", """{"node1":"\uD800\uDC00","node2":"\uD800\uDC00"}""", "COLLISION_PAIR_SAME_NODE");
+        }
+        finally
+        {
+            server.StandardInput.Close();
+            await server.WaitForExitAsync(limit.Token);
+        }
+
+        async Task Check(int id, string tool, string pair, string code)
+        {
+            await server.StandardInput.WriteLineAsync($$$"""
+                {"jsonrpc":"2.0","id":{{{id}}},"method":"tools/call","params":{"name":"{{{tool}}}","arguments":{"path":"unused.mm.json","layout":{},"poses":{},"collisionPairs":[{{{pair}}}]}} }
+                """);
+            var result = await Receive(id);
+            Assert.True(result.GetProperty("isError").GetBoolean());
+            Assert.Contains(code, result.GetProperty("content")[0].GetProperty("text").GetString());
+        }
+
+        async Task<JsonElement> Receive(int id)
+        {
+            var line = await server.StandardOutput.ReadLineAsync(limit.Token);
+            var response = JsonSerializer.Deserialize<JsonElement>(line!);
+            Assert.Equal(id, response.GetProperty("id").GetInt32());
+            return response.GetProperty("result");
+        }
     }
 
     [Fact]
@@ -103,10 +154,11 @@ public sealed class MillingCollisionPairsTests
                 var invalid = await client.CallToolAsync("create_milling_draft", args, cancellationToken: limit.Token);
                 Assert.True(invalid.IsError);
                 Assert.Contains(code, Assert.Single(invalid.Content.OfType<TextContentBlock>()).Text);
+                Assert.Empty(folder.EnumerateDirectories("MM-*"));
             }
-            args["collisionPairs"] = Array.Empty<string>();
-            await CheckResult([]);
             args.Remove("collisionPairs");
+            await CheckResult([]);
+            args["collisionPairs"] = Array.Empty<string>();
             await CheckResult([]);
             args["collisionPairs"] = new[] { new { node1 = "Schema", node2 = fixedId }, new { node1 = "Schema", node2 = "AxisZ" } };
             await CheckResult([new("Schema", fixedId), new("Schema", "AxisZ")]);

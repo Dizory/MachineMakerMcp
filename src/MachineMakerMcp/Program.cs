@@ -65,7 +65,8 @@ builder.Services.AddMcpServer(options =>
     options.ServerInstructions = "Для автономной справки вызовите mm_knowledge_list(). Найдите точное совпадение " +
         "кода диагностики в codes или выберите тему по ID или заголовку. Передайте её ID в mm_knowledge(id). " +
         "Перед выбором пары для исключения из контроля столкновений откройте тему machine.collision_pairs.";
-}).WithStdioServerTransport().WithToolsFromAssembly();
+}).WithMessageFilters(filters => filters.AddIncomingFilter(MillingCollisionPairs.HandleInvalidText))
+  .WithStdioServerTransport().WithToolsFromAssembly();
 using var host = builder.Build();
 if (args is ["--self-test"])
 {

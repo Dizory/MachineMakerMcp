@@ -1,5 +1,8 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Xml;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
 
 namespace MachineMakerMcp;
 
@@ -16,6 +19,45 @@ internal static class MillingCollisionPairs
         or "COLLISION_NODE_UNKNOWN" or "COLLISION_NODE_AMBIGUOUS" or "COLLISION_NODE_NO_MODEL"
         or "COLLISION_PAIRS_READBACK_FAILED";
 
+    // The SDK can fail to decode a lone UTF-16 surrogate before the tool receives its JsonElement.
+    // Inspect only failed calls and let the SDK handle unrelated exceptions.
+    internal static McpMessageHandler HandleInvalidText(McpMessageHandler next) => async (context, token) =>
+    {
+        try { await next(context, token); }
+        catch (InvalidOperationException) when (
+            context.JsonRpcMessage is JsonRpcRequest { Method: "tools/call", Params: JsonObject args } request &&
+            args["name"]?.GetValue<string>() is "create_milling_draft" or "create_milling_draft_from_assembly" &&
+            args["arguments"]?["collisionPairs"] is JsonArray pairs && InvalidTextCode(pairs) is { } code)
+        {
+            await context.Server.SendMessageAsync(new JsonRpcResponse
+            {
+                Id = request.Id,
+                Result = JsonSerializer.SerializeToNode(new CallToolResult
+                {
+                    IsError = true, Content = [new TextContentBlock { Text = code }]
+                })
+            }, token);
+        }
+    };
+
+    private static string? InvalidTextCode(JsonArray pairs)
+    {
+        foreach (var pair in pairs.OfType<JsonObject>())
+        {
+            try
+            {
+                foreach (var (name, value) in pair)
+                {
+                    if (name is not ("node1" or "node2") || value?.GetValueKind() != JsonValueKind.String) continue;
+                    try { _ = value.GetValue<string>(); }
+                    catch (InvalidOperationException) { return "COLLISION_NODE_UNKNOWN"; }
+                }
+            }
+            catch (InvalidOperationException) { return "COLLISION_PAIRS_FORMAT"; }
+        }
+        return null;
+    }
+
     internal static Pair[] Parse(JsonElement input)
     {
         if (input.ValueKind == JsonValueKind.Undefined) return [];
@@ -28,29 +70,38 @@ internal static class MillingCollisionPairs
             string? node1 = null, node2 = null;
             foreach (var property in item.EnumerateObject())
             {
-                if (property.Value.ValueKind != JsonValueKind.String ||
-                    string.IsNullOrWhiteSpace(property.Value.GetString()))
-                    throw new InvalidDataException("COLLISION_PAIRS_FORMAT");
-                switch (property.Name)
+                string name;
+                try { name = property.Name; }
+                catch (InvalidOperationException ex) { throw new InvalidDataException("COLLISION_PAIRS_FORMAT", ex); }
+                switch (name)
                 {
-                    case "node1" when node1 == null: node1 = property.Value.GetString(); break;
-                    case "node2" when node2 == null: node2 = property.Value.GetString(); break;
+                    case "node1" when node1 == null: node1 = ReadNodeId(property.Value); break;
+                    case "node2" when node2 == null: node2 = ReadNodeId(property.Value); break;
                     default: throw new InvalidDataException("COLLISION_PAIRS_FORMAT");
                 }
             }
             if (node1 == null || node2 == null) throw new InvalidDataException("COLLISION_PAIRS_FORMAT");
-            try
-            {
-                XmlConvert.VerifyXmlChars(node1);
-                XmlConvert.VerifyXmlChars(node2);
-            }
-            catch (XmlException ex) { throw new InvalidDataException("COLLISION_NODE_UNKNOWN", ex); }
             if (node1 == node2) throw new InvalidDataException("COLLISION_PAIR_SAME_NODE");
             if (!seen.Add(string.CompareOrdinal(node1, node2) < 0 ? new(node1, node2) : new(node2, node1)))
                 throw new InvalidDataException("COLLISION_PAIR_DUPLICATE");
             result.Add(new(node1, node2));
         }
         return result.ToArray();
+    }
+
+    private static string ReadNodeId(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.String) throw new InvalidDataException("COLLISION_PAIRS_FORMAT");
+        try
+        {
+            var id = value.GetString();
+            if (string.IsNullOrWhiteSpace(id)) throw new InvalidDataException("COLLISION_PAIRS_FORMAT");
+            return XmlConvert.VerifyXmlChars(id);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or XmlException)
+        {
+            throw new InvalidDataException("COLLISION_NODE_UNKNOWN", ex);
+        }
     }
 
     internal static void CheckTargets(XmlNode schema, Pair[] pairs, IEnumerable<string> modelImages)
