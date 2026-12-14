@@ -22,7 +22,8 @@ internal static class SwissNative
         HolderReadback HolderReadback, SwissChains? KinematicChains);
 
     internal static async Task<ReadBack> Save(string folder, string id, string guid, double initial,
-        double design, double[] centerInX1Mm, double thicknessMm, SwissTools.ManualB expected, bool includeChains)
+        double design, double[] centerInX1Mm, double thicknessMm, SwissTools.ManualB expected, bool includeChains,
+        bool includeSpindles)
     {
         if (!SwissWorker.SupportedAngles(initial, design))
             throw new InvalidDataException(SwissWorker.PrecisionError);
@@ -109,6 +110,11 @@ internal static class SwissNative
         }
         AssignImage(machine.GetNodeByNodeType(x1Role), "AxisX1.osd");
         AssignImage(axis, "AxisB.osd");
+        if (includeSpindles)
+        {
+            AssignImage(machine.C1, "AxisC1.osd");
+            AssignImage(machine.C2, "AxisC2.osd");
+        }
 
         Call(swissData, "SaveSwiss2FBMachine", (object)schema, presenter);
         Call(host.Core(Scheme + "MachineSchemeData.MachineMakerData"), "SetMachineMakerData",
@@ -141,6 +147,12 @@ internal static class SwissNative
 
         dynamic restored = task.Result[0];
         CheckTree((object)machine, (object)restored);
+        if (includeSpindles &&
+            (!ReferenceEquals((object)restored.MainSpindle.GetParent(), (object)restored.C1) ||
+             !ReferenceEquals((object)restored.SubSpindle.GetParent(), (object)restored.C2) ||
+             restored.MainSpindle.GetIncomingConnectionType().ToString() != "Fixed" ||
+             restored.SubSpindle.GetIncomingConnectionType().ToString() != "Fixed"))
+            throw new InvalidDataException("SWISS_TREE_READBACK_FAILED");
         dynamic b = restored.GetNodeByNodeType(bRole);
         dynamic x1 = restored.GetNodeByNodeType(x1Role);
         dynamic restoredJoint = b.GetIncomingMovableConnection() ?? throw new InvalidDataException("SWISS_AXIS_READBACK_FAILED");

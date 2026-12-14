@@ -14,10 +14,12 @@ internal static class SwissOutput
 
     internal static async Task<MillingInventory> Verify(string folder, string id, string guid, string editorVersion,
         double initial, double design, double[] centerInX1Mm, double thicknessMm,
-        IReadOnlyDictionary<string, byte[]> images, CancellationToken token, SwissTools.HolderPositions? holders = null)
+        IReadOnlyDictionary<string, byte[]> images, CancellationToken token, SwissTools.HolderPositions? holders = null,
+        bool includeSpindles = false)
     {
         token.ThrowIfCancellationRequested();
         holders ??= SwissTools.HolderPositions.Default;
+        string[] axes = includeSpindles ? ["AxisB", "AxisC1", "AxisC2", "AxisX1"] : ["AxisB", "AxisX1"];
         if (id is null || !Regex.IsMatch(id, @"\AMM_[0-9a-f]{32}\z") ||
             !Guid.TryParseExact(guid, "B", out var value) || value == Guid.Empty ||
             (guid.Length != 38 || guid[0] != '{' || guid[^1] != '}') ||
@@ -26,17 +28,18 @@ internal static class SwissOutput
             !centerInX1Mm.All(double.IsFinite) || !double.IsFinite(thicknessMm) || thicknessMm <= 0 ||
             holders.Lathe7 is not { Length: 3 } || !holders.Lathe7.All(double.IsFinite) ||
             holders.Axial11 is not { Length: 3 } || !holders.Axial11.All(double.IsFinite) ||
-            images is null || images.Count != 2 ||
-            !images.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(["AxisB", "AxisX1"]))
+            images is null || images.Count != axes.Length ||
+            !images.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(axes))
             throw new InvalidDataException(Error);
 
         string xml = id + ".xml";
-        string[] paths = ["Images/AxisB.osd", "Images/AxisX1.osd", xml];
+        string[] imageFiles = axes.Select(axis => axis + ".osd").ToArray();
+        string[] paths = [.. imageFiles.Select(file => "Images/" + file), xml];
         var entries = new MillingInventory.Entry[paths.Length];
         try
         {
             folder = LocalSnapshot.LocalPath(Path.TrimEndingDirectorySeparator(folder), Error);
-            CheckFileSet(folder, xml, token);
+            CheckFileSet(folder, xml, imageFiles, token);
             for (int i = 0; i < paths.Length; i++)
             {
                 string path = paths[i];
@@ -44,11 +47,13 @@ internal static class SwissOutput
                 string local = LocalSnapshot.LocalPath(Path.Combine(folder, path), Error);
                 byte[] saved = await LocalSnapshot.Read(local, "SWISS_OUTPUT", token,
                     isXml ? MillingInventory.SmallLimit : MillingInventory.ImageLimit);
-                if (isXml) VerifyXml(saved, id, guid, editorVersion, initial, design, centerInX1Mm, thicknessMm, holders);
+                if (isXml)
+                    VerifyXml(saved, id, guid, editorVersion, initial, design, centerInX1Mm, thicknessMm, holders,
+                        includeSpindles);
                 else VerifyImage(images[path[7..^4]], saved, token);
                 entries[i] = new(path, saved.Length, Convert.ToHexStringLower(SHA256.HashData(saved)));
             }
-            CheckFileSet(folder, xml, token);
+            CheckFileSet(folder, xml, imageFiles, token);
             return new MillingInventory(Version, entries);
         }
         catch (Exception ex) when (ex is McpException or XmlException or UnauthorizedAccessException or ArgumentException ||
@@ -60,7 +65,7 @@ internal static class SwissOutput
 
     private static bool InRange(double angle) => angle is >= 0 and <= 90;
 
-    private static void CheckFileSet(string folder, string xml, CancellationToken token)
+    private static void CheckFileSet(string folder, string xml, string[] imageFiles, CancellationToken token)
     {
         void Check(string directory, string[] files, bool expectImages)
         {
@@ -75,7 +80,7 @@ internal static class SwissOutput
                     throw new InvalidDataException(Error);
                 if (expectImages && item is DirectoryInfo images && item.Name == "Images")
                 {
-                    Check(images.FullName, ["AxisB.osd", "AxisX1.osd"], false);
+                    Check(images.FullName, imageFiles, false);
                     expectImages = false;
                 }
                 else if (item is not FileInfo || !pending.Remove(item.Name))
@@ -88,7 +93,8 @@ internal static class SwissOutput
     }
 
     private static void VerifyXml(byte[] bytes, string id, string guid, string editorVersion,
-        double initial, double design, double[] centerInX1Mm, double thicknessMm, SwissTools.HolderPositions holders)
+        double initial, double design, double[] centerInX1Mm, double thicknessMm, SwissTools.HolderPositions holders,
+        bool includeSpindles)
     {
         using var buffer = new MemoryStream(bytes, writable: false);
         using var reader = XmlReader.Create(buffer, new XmlReaderSettings
@@ -120,9 +126,19 @@ internal static class SwissOutput
             throw new InvalidDataException(Error);
         var x1 = Single(Single(schema, "AxisY1"), "AxisX1");
         var b = Single(x1, "AxisB");
-        if (root.SelectNodes(".//*[local-name()='ImageFile']")!.Count != 2 ||
+        if (root.SelectNodes(".//*[local-name()='ImageFile']")!.Count != (includeSpindles ? 4 : 2) ||
             Default(x1, "ImageFile") != @"Images\AxisX1.osd" || Default(b, "ImageFile") != @"Images\AxisB.osd")
             throw new InvalidDataException(Error);
+        if (includeSpindles)
+        {
+            var c1 = Single(Single(schema, "AxisZ1"), "AxisC1");
+            var c2 = Single(Single(Single(schema, "AxisX2"), "AxisZ2"), "AxisC2");
+            if (Default(c1, "ImageFile") != @"Images\AxisC1.osd" ||
+                Default(c2, "ImageFile") != @"Images\AxisC2.osd")
+                throw new InvalidDataException(Error);
+            Single(c1, "MainSpindle");
+            Single(c2, "SubSpindle");
+        }
 
         var dimensions = Single(machine, "MachineDimensions");
         var center = Single(dimensions, "BAxis");

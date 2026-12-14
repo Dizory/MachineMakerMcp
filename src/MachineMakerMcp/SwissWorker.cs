@@ -14,7 +14,8 @@ internal static class SwissWorker
         bool Grouped = false);
     internal sealed record Plan(double Initial, double Design, double[] Center, double Thickness,
         SwissTools.StepLocalPart[] Parts,
-        Dictionary<string, byte[]> Images, SwissTools.ManualB Setup, SwissFacetImages? Facets = null);
+        Dictionary<string, byte[]> Images, SwissTools.ManualB Setup, SwissFacetImages? Facets = null,
+        bool IncludeSpindles = false);
     private sealed record Receipt(string Directory, string Id, string Guid, SwissNative.ReadBack ReadBack,
         MillingInventory Inventory);
     private static readonly JsonSerializerOptions Strict = new()
@@ -130,7 +131,8 @@ internal static class SwissWorker
                 StringComparison.OrdinalIgnoreCase) || result.ReadBack.EditorVersion is not ("19.0.0.5" or "20.0.1.7"))
             throw new McpException("SWISS_READBACK_FAILED");
         var inventory = await SwissOutput.Verify(result.Directory, result.Id, result.Guid, result.ReadBack.EditorVersion,
-            plan.Initial, plan.Design, plan.Center, plan.Thickness, plan.Images, token, plan.Setup.Holders);
+            plan.Initial, plan.Design, plan.Center, plan.Thickness, plan.Images, token, plan.Setup.Holders,
+            plan.IncludeSpindles);
         if (inventory.Schema != result.Inventory.Schema || !inventory.Files.SequenceEqual(result.Inventory.Files))
             throw new McpException("SWISS_READBACK_FAILED");
         return result;
@@ -139,11 +141,10 @@ internal static class SwissWorker
     internal sealed record Skeleton(string Id, string Guid, byte[] Xml, string XmlSha256, SwissNative.ReadBack ReadBack,
         double Initial, double Design, double[] Center, double Thickness, SwissTools.HolderPositions Holders);
 
-    // The managed assembly path can supply setup parameters only. No package paths or geometry cross this boundary.
-    internal static Task<Skeleton> CreateSkeleton(JsonElement setup, CancellationToken cancellationToken)
+    internal static Task<Skeleton> CreateSkeleton(JsonElement setup, bool includeSpindles, CancellationToken cancellationToken)
     {
-        var job = SwissControlPair.Create(setup, cancellationToken);
-        var plan = SwissOsdDraft.Prepare(job, cancellationToken);
+        var job = new SwissControlPair.SkeletonJob(setup, includeSpindles);
+        var plan = SwissControlPair.Prepare(job, cancellationToken);
         return DraftProcess.Run(true, job, TimeSpan.FromSeconds(60), cancellationToken, async (text, workspace, token) =>
         {
             var result = await VerifyReceipt(text, workspace, plan, token);
@@ -219,7 +220,13 @@ internal static class SwissWorker
         int length = await input.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false);
         if (length == buffer.Length) throw new McpException("SWISS_DRAFT_PROFILE");
         Plan plan;
-        if (mode == "--swiss-osd-worker")
+        if (mode == "--swiss-skeleton-worker")
+        {
+            var job = JsonSerializer.Deserialize<SwissControlPair.SkeletonJob>(buffer.AsSpan(0, length), Strict)
+                ?? throw new JsonException();
+            plan = SwissControlPair.Prepare(job, CancellationToken.None);
+        }
+        else if (mode == "--swiss-osd-worker")
         {
             var job = JsonSerializer.Deserialize<SwissOsdDraft.Job>(buffer.AsSpan(0, length), Strict)
                 ?? throw new JsonException();
@@ -247,9 +254,10 @@ internal static class SwissWorker
             file.Write(data);
         }
         var readBack = await SwissNative.Save(folder, id, guid, plan.Initial, plan.Design,
-            plan.Center, plan.Thickness, plan.Setup, includeChains: mode == "--swiss-osd-worker");
+            plan.Center, plan.Thickness, plan.Setup, includeChains: mode is "--swiss-osd-worker" or "--swiss-skeleton-worker",
+            includeSpindles: plan.IncludeSpindles);
         var inventory = await SwissOutput.Verify(folder, id, guid, readBack.EditorVersion, plan.Initial, plan.Design,
-            plan.Center, plan.Thickness, plan.Images, CancellationToken.None, plan.Setup.Holders);
+            plan.Center, plan.Thickness, plan.Images, CancellationToken.None, plan.Setup.Holders, plan.IncludeSpindles);
         Console.WriteLine(JsonSerializer.Serialize(new Receipt(folder, id, guid, readBack, inventory)));
     }
 }
