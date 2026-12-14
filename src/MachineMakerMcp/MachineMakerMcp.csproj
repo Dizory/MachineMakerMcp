@@ -31,6 +31,23 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="examples/type-a-control/assemble.json" LogicalName="swiss-control.assemble.json" />
+    <EmbeddedResource Include="examples/type-a-control/head/assembly.mm.json" LogicalName="swiss-control.head.assembly.mm.json" />
+    <EmbeddedResource Include="examples/type-a-control/head/part-0001.osd" LogicalName="swiss-control.head.part-0001.osd" />
+    <EmbeddedResource Include="examples/type-a-control/head/part-0002.osd" LogicalName="swiss-control.head.part-0002.osd" />
+    <EmbeddedResource Include="examples/type-a-control/head/part-0003.osd" LogicalName="swiss-control.head.part-0003.osd" />
+    <EmbeddedResource Include="examples/type-a-control/head/part-0004.osd" LogicalName="swiss-control.head.part-0004.osd" />
+    <EmbeddedResource Include="examples/type-a-control/models/Base.osd" LogicalName="swiss-control.models.Base.osd" />
+    <EmbeddedResource Include="examples/type-a-control/models/C1.osd" LogicalName="swiss-control.models.C1.osd" />
+    <EmbeddedResource Include="examples/type-a-control/models/C2.osd" LogicalName="swiss-control.models.C2.osd" />
+    <EmbeddedResource Include="examples/type-a-control/models/X2.osd" LogicalName="swiss-control.models.X2.osd" />
+    <EmbeddedResource Include="examples/type-a-control/models/Y1.osd" LogicalName="swiss-control.models.Y1.osd" />
+    <EmbeddedResource Include="examples/type-a-control/models/Y2.osd" LogicalName="swiss-control.models.Y2.osd" />
+    <EmbeddedResource Include="examples/type-a-control/models/Z1.osd" LogicalName="swiss-control.models.Z1.osd" />
+    <EmbeddedResource Include="examples/type-a-control/models/Z2.osd" LogicalName="swiss-control.models.Z2.osd" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
     <PackageReference Include="ModelContextProtocol" Version="2.4.1" />
   </ItemGroup>
