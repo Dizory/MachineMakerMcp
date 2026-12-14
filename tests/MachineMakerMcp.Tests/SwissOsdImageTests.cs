@@ -264,22 +264,11 @@ public sealed class SwissOsdImageTests
     [Fact]
     public void RebasesTranslationsForAllProperSignedPermutationRotations()
     {
-        int[][] evenPermutations = [[0, 1, 2], [1, 2, 0], [2, 0, 1]];
-        int[][] oddPermutations = [[0, 2, 1], [1, 0, 2], [2, 1, 0]];
         double[] worldDelta = [5, -12, 19];
-        foreach (var (permutations, parity) in new[] { (evenPermutations, 1), (oddPermutations, -1) })
-        foreach (int[] rows in permutations)
-        foreach (int xSign in new[] { 1, -1 })
-        foreach (int ySign in new[] { 1, -1 })
+        foreach (var (rows, signs) in ProperSignedPermutations())
         {
-            int[] signs = [xSign, ySign, parity * xSign * ySign];
-            double[] firstPose = [0,0,0,3, 0,0,0,-7, 0,0,0,11, 0,0,0,1];
-            for (int column = 0; column < 3; column++)
-                firstPose[4 * rows[column] + column] = signs[column];
-            double[] secondPose = [.. firstPose];
-            (secondPose[3], secondPose[7], secondPose[11]) = (8, -19, 30);
-            byte[] first = GroupMember(firstPose);
-            byte[] second = GroupMember(secondPose);
+            byte[] first = GroupMember(PermutationPose(rows, signs, 3, -7, 11));
+            byte[] second = GroupMember(PermutationPose(rows, signs, 8, -19, 30));
 
             byte[] result = SwissOsdGroup.Combine([first, second], default, true, out var translations);
 
@@ -289,6 +278,109 @@ public sealed class SwissOsdImageTests
                 secondTranslation => Assert.Equal(expected, secondTranslation));
             Assert.Equal(first[MeshMatrixOffset..MeshPayloadOffset], result[MeshMatrixOffset..MeshPayloadOffset]);
         }
+    }
+
+    [Fact]
+    public void RebasesTranslationsAndOrientationsForEveryPairOfProperSignedPermutations()
+    {
+        var permutations = ProperSignedPermutations().ToArray();
+        Assert.Equal(24, permutations.Length);
+        double[] worldDelta = [5, -12, 19];
+        foreach (var (firstRows, firstSigns) in permutations)
+        foreach (var (secondRows, secondSigns) in permutations)
+        {
+            byte[] first = GroupMember(PermutationPose(firstRows, firstSigns, 3, -7, 11));
+            byte[] second = GroupMember(PermutationPose(secondRows, secondSigns, 8, -19, 30));
+
+            byte[] result = SwissOsdGroup.Combine([first, second], default, true, true,
+                out var translations, out var rotations);
+
+            double[] expectedRotation = new double[9];
+            for (int column = 0; column < 3; column++)
+            {
+                int row = Array.IndexOf(firstRows, secondRows[column]);
+                expectedRotation[3 * row + column] = firstSigns[row] * secondSigns[column];
+            }
+            double[] expectedTranslation = firstRows.Select((row, column) => firstSigns[column] * worldDelta[row]).ToArray();
+            Assert.Collection(translations,
+                firstTranslation => Assert.Equal([0d, 0d, 0d], firstTranslation),
+                secondTranslation => Assert.Equal(expectedTranslation, secondTranslation));
+            Assert.Collection(rotations,
+                firstRotation => Assert.Equal([1d, 0d, 0d, 0d, 1d, 0d, 0d, 0d, 1d], firstRotation),
+                secondRotation => Assert.Equal(expectedRotation, secondRotation));
+            Assert.Equal(first[MeshMatrixOffset..MeshPayloadOffset], result[MeshMatrixOffset..MeshPayloadOffset]);
+        }
+    }
+
+    [Fact]
+    public void RebasesMeshAndSnapPositionsAndNormalsIntoTheFirstMembersFrame()
+    {
+        byte[] first = GroupMember([0,-1,0,3, 1,0,0,-7, 0,0,1,11, 0,0,0,1]);
+        byte[] second = GroupMember([0,-1,0,0, 0,0,-1,-5, 1,0,0,15, 0,0,0,1]);
+        var transformedMesh = new OsdMesh([[2,3,4], [2,3,5], [2,4,4]], [[0, 1, 2]]);
+        byte[] expectedMesh = OsdMeshWriter.Encode(transformedMesh, SourcePose, "The CAM", [1,0,0], default);
+
+        byte[] result = SwissOsdGroup.Combine([first, second], default, true, true, out _, out _);
+
+        Assert.Equal([0d, 0d, 0d, 2d, 4d, 5d], Enumerable.Range(0, 6).Select(i =>
+            BinaryPrimitives.ReadDoubleLittleEndian(result.AsSpan(106 + i * sizeof(double)))));
+        Assert.Equal(first.Length + second.Length - MeshPayloadOffset, result.Length);
+        for (int i = MeshPayloadOffset; i < expectedMesh.Length; i = MachineTools.NextRecord(expectedMesh, i))
+        {
+            int offset = first.Length + i - MeshPayloadOffset;
+            Assert.Equal(expectedMesh[i], result[offset]);
+            if (expectedMesh[i] is not (2 or 3)) continue;
+            for (int field = 1; field < 1 + 3 * sizeof(float); field += sizeof(float))
+                Assert.Equal(BinaryPrimitives.ReadSingleLittleEndian(expectedMesh.AsSpan(i + field)),
+                    BinaryPrimitives.ReadSingleLittleEndian(result.AsSpan(offset + field)));
+        }
+        Assert.Equal(8, result[^PointSnapSize]);
+        Assert.Equal([2d, 3d, 5d, 0d, 0d, 1d], Enumerable.Range(0, 6).Select(i =>
+            BinaryPrimitives.ReadDoubleLittleEndian(result.AsSpan(result.Length - PointSnapSize + 1 + i * sizeof(double)))));
+    }
+
+    [Theory]
+    [InlineData(0.6, -0.8, 0.8, 1)]
+    [InlineData(0, -1, 1, -1)]
+    [InlineData(0, -0.9999999999999999, 1, 1)]
+    public void OrientationRebasingRejectsUnsupportedRotations(double cosine, double xy, double yx, double zz)
+    {
+        byte[] first = GroupMember(SourcePose);
+        byte[] second = GroupMember([cosine,xy,0,3, yx,cosine,0,-7, 0,0,zz,11, 0,0,0,1]);
+
+        var error = Assert.Throws<McpException>(() =>
+            SwissOsdGroup.Combine([first, second], default, true, true, out _, out _));
+        Assert.Equal("SWISS_OSD_GROUP_MATRIX", error.Message);
+    }
+
+    [Fact]
+    public void OrientationRebasingRejectsInexactFloatCoordinates()
+    {
+        byte[] first = GroupMember(SourcePose);
+        byte[] second = GroupMember([0,0,-1,3, 0,1,0,-7, 1,0,0,11 + Math.ScaleB(1, -24), 0,0,0,1]);
+
+        var error = Assert.Throws<McpException>(() =>
+            SwissOsdGroup.Combine([first, second], default, true, true, out _, out _));
+        Assert.Equal("SWISS_OSD_GROUP_PRECISION", error.Message);
+    }
+
+    private static IEnumerable<(int[] Rows, int[] Signs)> ProperSignedPermutations()
+    {
+        int[][] even = [[0, 1, 2], [1, 2, 0], [2, 0, 1]];
+        int[][] odd = [[0, 2, 1], [1, 0, 2], [2, 1, 0]];
+        foreach (var (permutations, parity) in new[] { (even, 1), (odd, -1) })
+        foreach (int[] rows in permutations)
+        foreach (int xSign in new[] { 1, -1 })
+        foreach (int ySign in new[] { 1, -1 })
+            yield return (rows, [xSign, ySign, parity * xSign * ySign]);
+    }
+
+    private static double[] PermutationPose(int[] rows, int[] signs, double x, double y, double z)
+    {
+        double[] pose = [0,0,0,x, 0,0,0,y, 0,0,0,z, 0,0,0,1];
+        for (int column = 0; column < 3; column++)
+            pose[4 * rows[column] + column] = signs[column];
+        return pose;
     }
 
     [Theory]
@@ -350,6 +442,33 @@ public sealed class SwissOsdImageTests
         byte[] member = MeshWithSnap([[0,0,0], [1,0,0], [0,1,0]], SourcePose, [1,0,0], 1);
         WriteMatrix(member, MeshMatrixOffset, pose);
         return member;
+    }
+
+    [Fact]
+    public async Task ReorientationRequiresBothFlagsBeforeReadingTheManifest()
+    {
+        var noGroup = await Assert.ThrowsAsync<McpException>(() =>
+            OsdTools.CreateSwissOsdImages("", "", default, default, default, rebaseOrientations: true));
+        Assert.Equal("SWISS_OSD_GROUP_REQUIRED", noGroup.Message);
+        var noTranslation = await Assert.ThrowsAsync<McpException>(() =>
+            OsdTools.AssembleSwissOsdPackage("", "", default, default, default,
+                groupByBranch: true, rebaseOrientations: true));
+        Assert.Equal("SWISS_OSD_TRANSLATIONS_REQUIRED", noTranslation.Message);
+    }
+
+    [Fact]
+    public void ReorientationRotatesSnapAtTheSameOriginAndChecksLocalFrame()
+    {
+        double[] turned = [0,-1,0,3, 1,0,0,-7, 0,0,1,11, 0,0,0,1];
+        var result = SwissOsdGroup.Combine([GroupMember(SourcePose), GroupMember(turned)], default, true, true,
+            out var translations, out var rotations);
+        Assert.Equal([0d, 0d, 0d], translations[1]);
+        Assert.Equal([0d, 1d, 0d, 0d, 1d, 0d], Enumerable.Range(0, 6).Select(i =>
+            BinaryPrimitives.ReadDoubleLittleEndian(result.AsSpan(result.Length - PointSnapSize + 1 + i * sizeof(double)))));
+        SwissOsdGroup.CheckLocalRotations([SourcePose, turned], rotations);
+        var error = Assert.Throws<McpException>(() =>
+            SwissOsdGroup.CheckLocalRotations([SourcePose, SourcePose], rotations));
+        Assert.Equal("SWISS_OSD_GROUP_PRECISION", error.Message);
     }
 
     [Fact]

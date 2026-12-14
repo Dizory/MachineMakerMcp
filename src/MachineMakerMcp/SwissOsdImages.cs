@@ -15,10 +15,15 @@ public static partial class OsdTools
         "при одной из 24 общих ориентаций вдоль осей без отражений. Перенести вершины, Box и позиции Snap " +
         "в систему первой детали ветви без округления. " +
         "Смещения в мм указаны в images[].sources[].translationToGroupMm.";
+    private const string RebaseOrientationsDescription = "Только с groupByBranch=true и rebaseTranslations=true. " +
+        "Разрешить разные ориентации Matrix из 24 поворотов вдоль осей без отражений. " +
+        "Относительные повороты в системе первой детали указаны в images[].sources[].rotationToGroupRowMajor " +
+        "как девять чисел матрицы 3×3 в порядке строк.";
 
     private sealed record SwissImageSource(string NodeId, string SourceModel, string SourceOsdSha256,
         string Status, int SnapCount,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double[]? TranslationToGroupMm);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double[]? TranslationToGroupMm,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double[]? RotationToGroupRowMajor);
     private sealed record SwissBranchImage(string Branch, string ParentId, string Model, string Sha256,
         double[] LocalMatrixRowMajor, int SnapCount, string Status, object Snaps,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NodeId,
@@ -38,9 +43,10 @@ public static partial class OsdTools
         [Description("Привязка {nodeId,branch} к fixed или rotating для каждого вхождения.")] JsonElement bindings,
         CancellationToken cancellationToken = default,
         [Description(GroupDescription)] bool groupByBranch = false,
-        [Description(RebaseDescription)] bool rebaseTranslations = false) => Run(cancellationToken, () =>
+        [Description(RebaseDescription)] bool rebaseTranslations = false,
+        [Description(RebaseOrientationsDescription)] bool rebaseOrientations = false) => Run(cancellationToken, () =>
             PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, false, null, null, null,
-                cancellationToken, groupByBranch, rebaseTranslations));
+                cancellationToken, groupByBranch, rebaseTranslations, rebaseOrientations));
 
     [McpServerTool(Name = "assemble_swiss_osd_package", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Собрать временный Swiss Type A (X2 - Y) из двух частей головки, с возможностью добавить " +
@@ -67,17 +73,21 @@ public static partial class OsdTools
             "Matrix в локальной системе узла, frame=node-local, units=mm.")] JsonElement? nodeImages = null,
         CancellationToken cancellationToken = default,
         [Description(GroupDescription)] bool groupByBranch = false,
-        [Description(RebaseDescription)] bool rebaseTranslations = false) => Run(cancellationToken, () =>
+        [Description(RebaseDescription)] bool rebaseTranslations = false,
+        [Description(RebaseOrientationsDescription)] bool rebaseOrientations = false) => Run(cancellationToken, () =>
             PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, true, expectedAxes, spindleImages,
-                nodeImages, cancellationToken, groupByBranch, rebaseTranslations));
+                nodeImages, cancellationToken, groupByBranch, rebaseTranslations, rebaseOrientations));
 
     private static async Task<object> PublishSwissPair(string path, string manifestSha256, JsonElement setup,
         JsonElement assemblyToX1, JsonElement bindings, bool assemble, JsonElement? expectedAxes,
         JsonElement? spindleImages, JsonElement? nodeImages, CancellationToken cancellationToken, bool groupByBranch,
-        bool rebaseTranslations)
+        bool rebaseTranslations, bool rebaseOrientations)
     {
         const string pairError = "SWISS_OSD_PAIR_REQUIRED";
-        if (rebaseTranslations && !groupByBranch) throw new McpException("SWISS_OSD_GROUP_REQUIRED");
+        if ((rebaseTranslations || rebaseOrientations) && !groupByBranch)
+            throw new McpException("SWISS_OSD_GROUP_REQUIRED");
+        if (rebaseOrientations && !rebaseTranslations)
+            throw new McpException("SWISS_OSD_TRANSLATIONS_REQUIRED");
         var spec = expectedAxes is { } rows ? SwissAxisComparison.Parse(rows) : null;
         var (_, document, models) = await ReadPackage(path, manifestSha256, "assembly-zero",
             cancellationToken, keepSnapshots: true);
@@ -100,11 +110,15 @@ public static partial class OsdTools
             var snaps = source.Snaps;
             int count = source.Info.snapCount;
             double[][] translations = [[0, 0, 0]];
+            double[][] rotations = rebaseOrientations ? [[1, 0, 0, 0, 1, 0, 0, 0, 1]] : [];
             if (members.Length > 1)
             {
-                raw = SwissOsdGroup.Combine(members, cancellationToken, rebaseTranslations, out translations);
+                raw = SwissOsdGroup.Combine(members, cancellationToken, rebaseTranslations, rebaseOrientations,
+                    out translations, out rotations);
                 if (rebaseTranslations)
                     SwissOsdGroup.CheckLocalOffsets(group.Select(part => part.LocalMatrixRowMajor), translations);
+                if (rebaseOrientations)
+                    SwissOsdGroup.CheckLocalRotations(group.Select(part => part.LocalMatrixRowMajor), rotations);
                 var summary = OsdExchange.Read(raw, cancellationToken, out int offset);
                 snaps = OsdSnaps.Scan(raw, offset, summary, cancellationToken);
                 count = summary.snapCount;
@@ -116,7 +130,8 @@ public static partial class OsdTools
                 groupByBranch ? null : p.NodeId, groupByBranch ? null : p.Model, groupByBranch ? null : p.Sha256,
                 groupByBranch ? group.Select((part, i) => new SwissImageSource(part.NodeId, part.Model, part.Sha256,
                     models[part.Model].Status, models[part.Model].Info.snapCount,
-                    rebaseTranslations ? translations[i] : null)).ToArray() : null);
+                    rebaseTranslations ? translations[i] : null,
+                    rebaseOrientations ? rotations[i] : null)).ToArray() : null);
         }).ToArray();
 
         cancellationToken.ThrowIfCancellationRequested();

@@ -27,8 +27,10 @@ internal static class OsdSnapRecord
 
         foreach (int offset in PositionOffsets(opcode))
             Transform(values[offset..], matrix, translate: true);
-        Transform(values[(opcode == Line ? 6 : 3)..], matrix, translate: false);
+        Transform(values[NormalOffset(opcode)..], matrix, translate: false);
     }
+
+    internal static int NormalOffset(byte opcode) => opcode == Line ? 6 : 3;
 
     // Offsets in doubles. The normal and the radius of an arc are never positions.
     internal static ReadOnlySpan<int> PositionOffsets(byte opcode) => opcode switch
