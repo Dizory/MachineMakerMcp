@@ -13,6 +13,9 @@ internal static class SwissFacetDraft
     private const string ProfileError = "SWISS_DRAFT_PROFILE";
     private const string SourcePin = "006edad1a086443c8f3d8beaaafaa94179ff38bb3ccbf4635ecda5735ff142b5";
     private const string ManifestPin = "1daf384eaff8f59d50c911321c071ebcc410c8ac11bd1f9636f8665e00edb4aa";
+    // Both reference poses belong to the same pinned fixture at the original pivot.
+    private static readonly double[] ReferenceX1 = [0, -1, 0, 8.5, 1, 0, 0, -17.25, 0, 0, 1, 32.75, 0, 0, 0, 1];
+    private static readonly double[] ReferenceB = [-0.0, -0.0, -1, 5, 1, 0, 0, 8, 0, -1, 0, -4, 0, 0, 0, 1];
     // Bits 1, 2 and 4 identify the occurrences [68], [73] and [186] on X1.
     // The complement goes to B. Both images must match the same assignment in STEP order.
     private sealed record ImagePins(int X1Length, string X1, string B);
@@ -58,7 +61,8 @@ internal static class SwissFacetDraft
         double design = job.Setup.GetProperty("designDeg").GetDouble();
         double thickness = job.Setup.GetProperty("thicknessMm").GetDouble();
         double[] center = job.Setup.GetProperty("centerInX1Mm").EnumerateArray().Select(value => value.GetDouble()).ToArray();
-        double[] assembly = [0, -1, 0, 8.5, 1, 0, 0, -17.25, 0, 0, 1, 32.75, 0, 0, 0, 1];
+        double[] assembly = job.AssemblyToX1.GetProperty("matrixRowMajor").EnumerateArray()
+            .Select(value => value.GetDouble()).ToArray();
         if (plan.Placements.Length != 3) throw new McpException(ProfileError);
         int fixedMask = 0;
         for (int i = 0; i < plan.Placements.Length; i++)
@@ -73,7 +77,7 @@ internal static class SwissFacetDraft
         }
         if (facets.Contents.Count != 2 ||
             !facets.Contents.TryGetValue("AxisX1.osd", out var x1) ||
-            !facets.Contents.TryGetValue("AxisB.osd", out var b) || !MatchesImages(fixedMask, x1, b, center))
+            !facets.Contents.TryGetValue("AxisB.osd", out var b) || !MatchesImages(fixedMask, x1, b, center, assembly))
             throw new McpException(ProfileError);
         if (!SwissWorker.SupportedAngles(initial, design)) throw new McpException(SwissWorker.PrecisionError);
         if (!SwissWorker.SupportedDimensions(center, thickness))
@@ -84,35 +88,51 @@ internal static class SwissFacetDraft
     }
 
     internal static bool MatchesImages(int fixedMask, ReadOnlySpan<byte> x1, ReadOnlySpan<byte> image,
-        ReadOnlySpan<double> center)
+        ReadOnlySpan<double> center, double[]? assembly = null)
     {
-        if (fixedMask is < 1 or > 6 || center.Length != 3) return false;
+        assembly ??= ReferenceX1;
+        if (fixedMask is < 1 or > 6 || center.Length != 3 || !AssemblyTools.IsRigid(assembly)) return false;
         var pins = PinsByFixedMask[fixedMask - 1];
         // One four-triangle image and one eight-triangle image, in either order.
-        if (x1.Length != pins.X1Length || image.Length != 448 + 656 - pins.X1Length ||
-            Digest(x1) != pins.X1) return false;
-        // The inverse neutral B maps (X,Y,Z) to (-Z,Y,X) after subtracting the center.
-        // Only the translation column of this pinned OSD may vary. Check the signs of zeros too.
-        const int offset = 106 + 12 * sizeof(double);
-        double x = center[2] - 32.75, y = -17.25 - center[1], z = 8.5 - center[0];
-        Span<byte> expected = stackalloc byte[24];
-        BinaryPrimitives.WriteDoubleLittleEndian(expected, x);
-        BinaryPrimitives.WriteDoubleLittleEndian(expected[8..], y);
-        BinaryPrimitives.WriteDoubleLittleEndian(expected[16..], z);
-        if (!image.Slice(offset, expected.Length).SequenceEqual(expected)) return false;
+        if (x1.Length != pins.X1Length || image.Length != 448 + 656 - pins.X1Length) return false;
+        // Derive the local B pose from the request, independently of the placement plan.
+        // Neutral B maps centered X1 coordinates (X,Y,Z) to (-Z,Y,X).
+        double[] local =
+        [
+            -assembly[8], -assembly[9], -assembly[10], center[2] - assembly[11],
+             assembly[4],  assembly[5],  assembly[6],  assembly[7] - center[1],
+             assembly[0],  assembly[1],  assembly[2],  assembly[3] - center[0],
+             0, 0, 0, 1
+        ];
+        if (!AssemblyTools.IsRigid(local) || !MatchesImage(x1, assembly, ReferenceX1, pins.X1) ||
+            !MatchesImage(image, local, ReferenceB, pins.B)) return false;
 
-        // Use the original reference translation for the digest only. Never change the output.
-        byte[] reference = image.ToArray();
-        BinaryPrimitives.WriteDoubleLittleEndian(reference.AsSpan(offset), 5);
-        BinaryPrimitives.WriteDoubleLittleEndian(reference.AsSpan(offset + 8), 8);
-        BinaryPrimitives.WriteDoubleLittleEndian(reference.AsSpan(offset + 16), -4);
-        if (Digest(reference) != pins.B) return false;
-
-        // A very remote pivot can erase the assembly offset even if XML preserves the pivot.
-        if (!(Math.Abs(center[0] + z - 8.5) <= 1e-8 && Math.Abs(center[1] + y + 17.25) <= 1e-8 &&
-              Math.Abs(center[2] - x - 32.75) <= 1e-8))
-            throw new McpException(SwissWorker.DimensionPrecisionError);
+        // Both origins must remain resolvable at the native matrix readback tolerance.
+        for (int i = 0; i < 3; i++)
+        {
+            double offset = assembly[4 * i + 3];
+            double relative = i == 2 ? -local[3] : local[11 - 4 * i];
+            if (Math.Abs(center[i] + relative - offset) > 1e-8 ||
+                Math.Abs(offset - relative - center[i]) > 1e-8 ||
+                Math.BitIncrement(Math.Abs(offset)) - Math.Abs(offset) > 1e-8)
+                throw new McpException(SwissWorker.DimensionPrecisionError);
+        }
         return true;
+    }
+
+    private static bool MatchesImage(ReadOnlySpan<byte> image, double[] expected, double[] baseline, string pin)
+    {
+        // For this exact STEP fixture the column-major matrix starts after the header and opcode.
+        // Check every bit, including signed zeros, before substituting the reference pose in a copy.
+        byte[] copy = image.ToArray();
+        for (int i = 0; i < 16; i++)
+        {
+            int offset = 106 + (i % 4 * 4 + i / 4) * sizeof(double);
+            if (BinaryPrimitives.ReadInt64LittleEndian(image[offset..]) != BitConverter.DoubleToInt64Bits(expected[i]))
+                return false;
+            BinaryPrimitives.WriteDoubleLittleEndian(copy.AsSpan(offset), baseline[i]);
+        }
+        return Digest(copy) == pin;
     }
 
     private static string Digest(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));

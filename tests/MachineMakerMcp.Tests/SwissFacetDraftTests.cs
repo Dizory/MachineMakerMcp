@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
 using ModelContextProtocol;
@@ -7,6 +8,7 @@ namespace MachineMakerMcp.Tests;
 public sealed class SwissFacetDraftTests
 {
     private const int SourceLength = 5778;
+    private const int MatrixOffset = 106;
     private const string SourceSha256 = "006edad1a086443c8f3d8beaaafaa94179ff38bb3ccbf4635ecda5735ff142b5";
     private const string ManifestSha256 = "1daf384eaff8f59d50c911321c071ebcc410c8ac11bd1f9636f8665e00edb4aa";
 
@@ -155,6 +157,115 @@ public sealed class SwissFacetDraftTests
         byte[] b = RotatingImage([occurrences[1], occurrences[2]], 5, 8, -4);
 
         Assert.False(SwissFacetDraft.MatchesImages(fixedMask, x1, b, [12.5, -25.25, 37.75]));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    public void ImagesMatchVariableAssemblyPosesForEachDistribution(int fixedMask)
+    {
+        double[] center = [12.5, -25.25, 37.75];
+        (double[] Assembly, double[] B)[] poses =
+        [
+            (
+                [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+                [-0.0, -0.0, -1, 37.75, 0, 1, 0, 25.25, 1, 0, 0, -12.5, 0, 0, 0, 1]
+            ),
+            (
+                [0, -1, 0, 4, 1, 0, 0, -8, 0, 0, 1, 16, 0, 0, 0, 1],
+                [-0.0, -0.0, -1, 21.75, 1, 0, 0, 17.25, 0, -1, 0, -8.5, 0, 0, 0, 1]
+            ),
+            (
+                [1, 0, 0, -3, 0, 0.8, -0.6, 5, 0, 0.6, 0.8, 20, 0, 0, 0, 1],
+                [-0.0, -0.6, -0.8, 17.75, 0, 0.8, -0.6, 30.25, 1, 0, 0, -15.5, 0, 0, 0, 1]
+            )
+        ];
+        byte[][] occurrences = EncodeOccurrences();
+        byte[][] fixedParts = SelectOccurrences(occurrences, fixedMask);
+        byte[][] rotatingParts = SelectOccurrences(occurrences, fixedMask ^ 7);
+        for (int i = 0; i < poses.Length; i++)
+        {
+            var pose = poses[i];
+            var other = poses[(i + 1) % poses.Length];
+            byte[] x1 = StepFacetImage.Combine(fixedParts, pose.Assembly, default);
+            byte[] b = StepFacetImage.Combine(rotatingParts, pose.B, default);
+            byte[] otherX1 = StepFacetImage.Combine(fixedParts, other.Assembly, default);
+            byte[] otherB = StepFacetImage.Combine(rotatingParts, other.B, default);
+            byte[] originalX1 = x1.ToArray();
+            byte[] originalB = b.ToArray();
+
+            Assert.True(SwissFacetDraft.MatchesImages(fixedMask, x1, b, center, pose.Assembly));
+            Assert.False(SwissFacetDraft.MatchesImages(fixedMask, x1, b, [12.5, -25.25, 38.75], pose.Assembly));
+            Assert.False(SwissFacetDraft.MatchesImages(fixedMask, otherX1, b, center, pose.Assembly));
+            Assert.False(SwissFacetDraft.MatchesImages(fixedMask, x1, otherB, center, pose.Assembly));
+            Assert.Equal(originalX1, x1);
+            Assert.Equal(originalB, b);
+
+            // Both selected entries are zero in all poses. Flip only their sign bits.
+            byte[] changedX1 = x1.ToArray();
+            changedX1[MatrixOffset + 3 * sizeof(double) - 1] ^= 0x80;
+            byte[] changedB = b.ToArray();
+            changedB[MatrixOffset + sizeof(double) - 1] ^= 0x80;
+            Assert.False(SwissFacetDraft.MatchesImages(fixedMask, changedX1, b, center, pose.Assembly));
+            Assert.False(SwissFacetDraft.MatchesImages(fixedMask, x1, changedB, center, pose.Assembly));
+
+            // The first byte of the X translation is its least significant byte.
+            changedX1 = x1.ToArray();
+            changedX1[MatrixOffset + 12 * sizeof(double)] ^= 1;
+            changedB = b.ToArray();
+            changedB[MatrixOffset + 12 * sizeof(double)] ^= 1;
+            Assert.False(SwissFacetDraft.MatchesImages(fixedMask, changedX1, b, center, pose.Assembly));
+            Assert.False(SwissFacetDraft.MatchesImages(fixedMask, x1, changedB, center, pose.Assembly));
+        }
+    }
+
+    [Theory]
+    [InlineData(0, -1d)] // Reflection
+    [InlineData(0, 2d)] // Scale
+    [InlineData(1, 0.25)] // Shear
+    [InlineData(3, double.NaN)]
+    [InlineData(7, double.PositiveInfinity)]
+    [InlineData(12, 0.25)]
+    [InlineData(15, 0d)]
+    public void ImagesRejectInvalidAssemblyEvenWhenImageMatricesAgree(int index, double value)
+    {
+        double[] center = [12.5, -25.25, 37.75];
+        double[] assembly = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        byte[][] occurrences = EncodeOccurrences();
+        byte[] x1 = StepFacetImage.Combine([occurrences[0]], assembly, default);
+        byte[] b = StepFacetImage.Combine([occurrences[1], occurrences[2]],
+            [-0.0, -0.0, -1, 37.75, 0, 1, 0, 25.25, 1, 0, 0, -12.5, 0, 0, 0, 1], default);
+
+        assembly[index] = value;
+        WriteMatrixValue(x1, index, value);
+        if (index < 12)
+        {
+            int bIndex = index < 4 ? index + 8 : index;
+            double bValue = index % 4 == 3 ? value - center[index / 4] : value;
+            WriteMatrixValue(b, bIndex, bValue);
+        }
+
+        Assert.False(SwissFacetDraft.MatchesImages(1, x1, b, center, assembly));
+    }
+
+    [Fact]
+    public void ImagesRejectAssemblyWithWrongMatrixLength()
+    {
+        byte[][] occurrences = EncodeOccurrences();
+        byte[] x1 = FixedImage([occurrences[0]]);
+        byte[] b = RotatingImage([occurrences[1], occurrences[2]], 5, 8, -4);
+
+        Assert.False(SwissFacetDraft.MatchesImages(1, x1, b, [12.5, -25.25, 37.75], []));
+    }
+
+    private static void WriteMatrixValue(byte[] image, int rowMajorIndex, double value)
+    {
+        int columnMajorIndex = (rowMajorIndex % 4) * 4 + rowMajorIndex / 4;
+        BinaryPrimitives.WriteDoubleLittleEndian(image.AsSpan(MatrixOffset + columnMajorIndex * sizeof(double)), value);
     }
 
     private static byte[][] SelectOccurrences(byte[][] occurrences, int mask) =>
