@@ -2,6 +2,26 @@
 
 Локальный MCP-сервер для MachineMaker 19 и SprutCAM под Windows x64. Работает через stdio. Исследование форматов и кинематики находится в [отдельном репозитории](https://github.com/Dizory/MachineMaker19-Research).
 
+## Встроенная справка MM-07
+
+В ветке `integration/mm-tools-v1` доступны два инструмента только для чтения. Они работают через stdio без установленного MachineMaker, сети и рабочей копии Research. Для проверки запустите сервер из исходного кода по инструкции ниже. В подписанном выпуске 0.1.0 справки пока нет.
+
+1. Вызовите `mm_knowledge_list()`. В ответе найдите точное совпадение кода в `codes` с учётом регистра. Темы с пустым массивом `codes` можно найти по ID или заголовку.
+2. Передайте ID в `mm_knowledge`, например `{"id":"swiss.manual_b"}`. Ответ содержит полный объект `topic`. При ошибке неизвестного ID можно сразу повторить запрос с ID из списка.
+3. При сравнении серверов проверьте `sourceCommit` обоих ответов и `revision` темы. Все семь тем имеют редакцию 1 и общий [коммит набора](https://github.com/anzory/MachineMaker19-Research/tree/a80263d5a3e8ec73bbe55bb732a399df7ea387b1/knowledge/topics).
+
+| ID | Содержание | Коды диагностики |
+|---|---|---|
+| `osd.no_primitives` | Поток OSD только с метаданными | `OSD_NO_PRIMITIVES` |
+| `step.assembly` | Импорт STEP и ошибки LogSTEP | `converter_error`, `missing_osd` |
+| `assembly.exchange` | Проверка сборки mm.assembly/1 | `MISSING_AT_EXPORT`, `FILE_NOT_FOUND`, `OSD_DIGEST_MISMATCH`, `MODEL_LINK` |
+| `geometry.collision_hulls` | Различия оболочек CH при совпадающих сетках OSD | — |
+| `swiss.manual_b` | Ручная B в Swiss Type A и положение держателей относительно X1 | — |
+| `swiss.tool_connectors` | Как различить два гнезда №11 в Swiss Type A и проверить результат SetToolConnector | — |
+| `cldata.axis_matching` | Сопоставление осей XML с MultiGoto и MultiArc | — |
+
+В сборку включены только перечисленные файлы. Изменения в Research сами по себе не меняют встроенную справку. [Авторство, разрешения и исходные файлы](src/MachineMakerMcp/knowledge/NOTICE.md) указаны также в `knowledge/NOTICE.md` собранного сервера. Тесты сверяют SHA-256 исходных байтов, наличие сведений об авторе и ответы сервера в новом сеансе.
+
 ## Проверка сборок из исходного кода
 
 В `main` доступны диагностика из [PR №1](https://github.com/Dizory/MachineMakerMcp/pull/1) и инструмент `inspect_assembly`. В подписанном выпуске 0.1.0 этих изменений нет. Для проверки выполните из корня репозитория

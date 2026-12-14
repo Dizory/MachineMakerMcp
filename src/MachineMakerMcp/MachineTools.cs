@@ -39,7 +39,7 @@ public static class MachineTools
     });
 
     [McpServerTool(Name = "inspect_osd", ReadOnly = true),
-     Description("Прочитать локальную геометрию OSD v2 через MachineCore 19. Возвращает статистику сетки и матрицу по строкам. Для потока только с метаданными сообщает OSD_NO_PRIMITIVES.")]
+     Description("Прочитать локальную геометрию OSD v2 через MachineCore 19. Возвращает статистику сетки и матрицу по строкам. Для потока только с метаданными сообщает OSD_NO_PRIMITIVES. Справка в mm_knowledge по ID osd.no_primitives.")]
     public static async Task<string> Inspect(
         [Description("Полный локальный путь к существующему файлу .osd")] string path,
         CancellationToken cancellationToken)
