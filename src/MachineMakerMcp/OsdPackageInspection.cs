@@ -18,39 +18,18 @@ public static partial class OsdTools
         [Description(FrameDescription)] string? placementFrame = null,
         CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
     {
-        if (string.IsNullOrEmpty(path) || !path.EndsWith(".mm.json", StringComparison.OrdinalIgnoreCase))
-            throw new McpException("ASSEMBLY_PATH");
-        var manifestPath = LocalSnapshot.LocalPath(path, "ASSEMBLY_PATH");
-        var manifest = await LocalSnapshot.Read(manifestPath, "ASSEMBLY", cancellationToken);
-        var document = AssemblyTools.ParsePinnedManifest(manifest, manifestSha256);
-        ValidatePackageFrame(document.Units, placementFrame);
-        if (document.Models.Any(model => model.Sha256 == null))
-            throw new McpException("OSD_PACKAGE_HASH_REQUIRED");
-
-        // A shared file is verified once. Only its summaries are retained between reads.
-        var directory = Path.GetDirectoryName(manifestPath)!;
-        var models = new Dictionary<string, (OsdExchange.Summary Info, OsdSnaps.Summary Snaps)>(StringComparer.Ordinal);
-        int total = 0;
-        foreach (var model in document.Models)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var bytes = await Snapshot(Path.Combine(directory, model.Path), model.Sha256, cancellationToken);
-            if (bytes.Length > PackageLimit - total) throw new McpException("OSD_PACKAGE_SIZE");
-            total += bytes.Length;
-            var info = OsdExchange.Read(bytes, cancellationToken, out int offset);
-            models.Add(model.Path, (info, OsdSnaps.Scan(bytes, offset, info, cancellationToken)));
-        }
-
-        // Parent links describe the assembly tree, not additional image transforms.
+        var (manifestPath, document, models) = await ReadPackage(path, manifestSha256, placementFrame,
+            cancellationToken);
         var entries = document.Nodes.Where(node => node.Model != null).Select(node =>
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var (info, snaps) = models[node.Model!];
+            var model = models[node.Model!];
+            var info = model.Info;
             return new
             {
                 nodeId = node.Id, node.Parent, node.Name, file = node.Model, info.sha256,
-                info.matrixRowMajor, info.metadataOnly, info.surfaceVertices, info.snapCount, snaps,
-                status = info.metadataOnly ? "METADATA_ONLY" : info.surfaceVertices == 0 ? "NO_SURFACE" : "ok"
+                info.matrixRowMajor, info.metadataOnly, info.surfaceVertices, info.snapCount, model.Snaps,
+                model.Status
             };
         }).ToArray();
         var plans = PackagePlans(document.Units, placementFrame,
@@ -64,4 +43,42 @@ public static partial class OsdTools
             camVerified = false, motionChecked = false, chChecked = false
         };
     });
+
+    private sealed record PackageModel(OsdExchange.Summary Info, OsdSnaps.Summary Snaps,
+        List<OsdSnaps.Sample>? Samples)
+    {
+        internal string Status => Info.metadataOnly ? "METADATA_ONLY" : Info.surfaceVertices == 0 ? "NO_SURFACE" : "ok";
+    }
+
+    private static async Task<(string Path, AssemblyTools.Manifest Document, Dictionary<string, PackageModel> Models)>
+        ReadPackage(string path, string manifestSha256, string? placementFrame, CancellationToken cancellationToken,
+            bool sampleSnaps = false)
+    {
+        if (string.IsNullOrEmpty(path) || !path.EndsWith(".mm.json", StringComparison.OrdinalIgnoreCase))
+            throw new McpException("ASSEMBLY_PATH");
+        var manifestPath = LocalSnapshot.LocalPath(path, "ASSEMBLY_PATH");
+        var manifest = await LocalSnapshot.Read(manifestPath, "ASSEMBLY", cancellationToken);
+        var document = AssemblyTools.ParsePinnedManifest(manifest, manifestSha256);
+        ValidatePackageFrame(document.Units, placementFrame);
+        if (document.Models.Any(model => model.Sha256 == null))
+            throw new McpException("OSD_PACKAGE_HASH_REQUIRED");
+
+        // A shared file is verified once. Only its summaries are retained between reads.
+        var directory = Path.GetDirectoryName(manifestPath)!;
+        var models = new Dictionary<string, PackageModel>(StringComparer.Ordinal);
+        int total = 0;
+        foreach (var model in document.Models)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var bytes = await Snapshot(Path.Combine(directory, model.Path), model.Sha256, cancellationToken);
+            if (bytes.Length > PackageLimit - total) throw new McpException("OSD_PACKAGE_SIZE");
+            total += bytes.Length;
+            var info = OsdExchange.Read(bytes, cancellationToken, out int offset);
+            List<OsdSnaps.Sample>? samples = sampleSnaps ? [] : null;
+            var snaps = OsdSnaps.Scan(bytes, offset, info, cancellationToken, samples: samples);
+            models.Add(model.Path, new(info, snaps, samples));
+        }
+
+        return (manifestPath, document, models);
+    }
 }

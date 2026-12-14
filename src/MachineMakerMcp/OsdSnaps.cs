@@ -40,9 +40,31 @@ internal static class OsdSnaps
 {
     internal sealed record Summary(int Points, int Lines, int Arcs, bool Rigid, string? RawSha256, string? PlacedSha256);
 
+    internal sealed record Sample(int Index, int Offset, byte Opcode, byte[] Payload)
+    {
+        internal object Place(double[] matrix)
+        {
+            Span<double> values = stackalloc double[13];
+            try { OsdSnapRecord.Project(Opcode, Payload, matrix, values); }
+            catch (InvalidDataException) { throw new McpException("OSD_SNAP_OVERFLOW"); }
+            return Describe(Index, Offset, Opcode, values);
+        }
+    }
+
+    private static object Describe(int index, int offset, byte opcode, ReadOnlySpan<double> fields)
+    {
+        int n = opcode == 9 ? 6 : 3;
+        return new
+        {
+            index, offset, opcode = (int)opcode, kind = opcode == 8 ? "point" : opcode == 9 ? "line" : "arc",
+            geometry = OsdSnapRecord.Describe(opcode, fields),
+            readerNormal = new[] { -fields[n], -fields[n + 1], -fields[n + 2] }
+        };
+    }
+
     // Hash only Snap records, not offsets or interspersed drawing commands. Keep order and duplicates.
     internal static Summary Scan(byte[] data, int matrixOffset, OsdExchange.Summary info, CancellationToken token,
-        List<object>? page = null, int first = 0, int end = 0, bool placed = false)
+        List<object>? page = null, int first = 0, int end = 0, bool placed = false, List<Sample>? samples = null)
     {
         token.ThrowIfCancellationRequested();
         bool rigid = AssemblyTools.IsRigid(info.matrixRowMajor);
@@ -65,6 +87,8 @@ internal static class OsdSnaps
                 else arcs++;
                 var record = data.AsSpan(offset, next - offset);
                 rawHash.AppendData(record);
+                if (samples != null && index < 8)
+                    samples.Add(new(index, offset, opcode, record[1..].ToArray()));
                 int length = (record.Length - 1) / sizeof(double);
                 var fields = values[..length];
                 if (project)
@@ -85,13 +109,7 @@ internal static class OsdSnaps
                 if (page != null && index >= first && index < end && (!placed || project))
                 {
                     if (!placed) OsdSnapRecord.Project(opcode, record[1..], null, fields);
-                    int n = opcode == 9 ? 6 : 3;
-                    page.Add(new
-                    {
-                        index, offset, opcode = (int)opcode, kind = opcode == 8 ? "point" : opcode == 9 ? "line" : "arc",
-                        geometry = OsdSnapRecord.Describe(opcode, fields),
-                        readerNormal = new[] { -fields[n], -fields[n + 1], -fields[n + 2] }
-                    });
+                    page.Add(Describe(index, offset, opcode, fields));
                 }
                 index++;
             }

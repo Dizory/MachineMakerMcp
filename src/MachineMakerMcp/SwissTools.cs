@@ -220,7 +220,11 @@ public static partial class SwissTools
     }
 
     private static (double[] Matrix, Dictionary<string, string> Branches) ReadStepPlacements(
-        JsonElement assemblyToX1, JsonElement bindings, StepPart[] parts)
+        JsonElement assemblyToX1, JsonElement bindings, StepPart[] parts) =>
+        ReadBindings(assemblyToX1, bindings, parts.Select(part => part.NodeId).ToArray());
+
+    private static (double[] Matrix, Dictionary<string, string> Branches) ReadBindings(
+        JsonElement assemblyToX1, JsonElement bindings, string[] ids)
     {
         if (assemblyToX1.ValueKind != JsonValueKind.Object || bindings.ValueKind != JsonValueKind.Array)
             throw new McpException("POSE_FORMAT");
@@ -238,7 +242,7 @@ public static partial class SwissTools
         if (pose.Units != "mm") throw new McpException("POSE_UNITS");
         if (!AssemblyTools.IsRigid(pose.MatrixRowMajor)) throw new McpException("POSE_MATRIX");
 
-        var nodeIds = parts.Select(part => part.NodeId).ToHashSet(StringComparer.Ordinal);
+        var nodeIds = ids.ToHashSet(StringComparer.Ordinal);
         var branches = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var binding in stepBindings)
         {
@@ -246,8 +250,24 @@ public static partial class SwissTools
             if (!branches.TryAdd(binding.NodeId, binding.Branch)) throw new McpException("POSE_DUPLICATE");
             if (binding.Branch is not ("fixed" or "rotating")) throw new McpException("SWISS_B_BRANCH");
         }
-        if (branches.Count == 0 || branches.Count != parts.Length) throw new McpException("POSE_INCOMPLETE");
+        if (branches.Count == 0 || branches.Count != ids.Length) throw new McpException("POSE_INCOMPLETE");
         return (pose.MatrixRowMajor, branches);
+    }
+
+    internal static Func<string, double[], (string Branch, double[] Neutral, double[] Placed)> BindOsdPoses(
+        ManualB setup, JsonElement assemblyToX1, JsonElement bindings, string[] ids)
+    {
+        var (toX1, branches) = ReadBindings(assemblyToX1, bindings, ids);
+        return (nodeId, matrix) =>
+        {
+            if (!AssemblyTools.IsRigid(matrix)) throw new McpException("OSD_SOURCE_MATRIX");
+            string branch = branches[nodeId];
+            var neutral = ApplyRotation(toX1, matrix);
+            var placed = branch == "fixed" ? neutral : ApplyRotation(setup.RotatingTransform, neutral);
+            if (!AssemblyTools.IsRigid(neutral) || !AssemblyTools.IsRigid(placed))
+                throw new McpException("POSE_MATRIX");
+            return (branch, neutral, placed);
+        };
     }
 
     private static double[] TransformPoint(double[] matrix, double[] point)
