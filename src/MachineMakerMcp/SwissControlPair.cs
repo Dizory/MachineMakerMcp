@@ -6,7 +6,7 @@ namespace MachineMakerMcp;
 internal static class SwissControlPair
 {
     // Both sides derive the same pinned control images. No user model or file path is part of this request.
-    internal sealed record SkeletonJob(JsonElement Setup, bool IncludeSpindles, string[] NodeRoles);
+    internal sealed record SkeletonJob(JsonElement Setup, bool IncludeSpindles, string[] NodeRoles, bool ReadY2 = false);
 
     internal static SwissWorker.Plan Prepare(SkeletonJob request, CancellationToken token)
     {

@@ -142,9 +142,9 @@ internal static class SwissWorker
         double Initial, double Design, double[] Center, double Thickness, SwissTools.HolderPositions Holders);
 
     internal static Task<Skeleton> CreateSkeleton(JsonElement setup, bool includeSpindles, string[] nodeRoles,
-        CancellationToken cancellationToken)
+        bool readY2, CancellationToken cancellationToken)
     {
-        var job = new SwissControlPair.SkeletonJob(setup, includeSpindles, nodeRoles);
+        var job = new SwissControlPair.SkeletonJob(setup, includeSpindles, nodeRoles, readY2);
         var plan = SwissControlPair.Prepare(job, cancellationToken);
         return DraftProcess.Run(true, job, TimeSpan.FromSeconds(60), cancellationToken, async (text, workspace, token) =>
         {
@@ -221,11 +221,13 @@ internal static class SwissWorker
         int length = await input.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false);
         if (length == buffer.Length) throw new McpException("SWISS_DRAFT_PROFILE");
         Plan plan;
+        bool readY2 = false;
         if (mode == "--swiss-skeleton-worker")
         {
             var job = JsonSerializer.Deserialize<SwissControlPair.SkeletonJob>(buffer.AsSpan(0, length), Strict)
                 ?? throw new JsonException();
             plan = SwissControlPair.Prepare(job, CancellationToken.None);
+            readY2 = job.ReadY2;
         }
         else if (mode == "--swiss-osd-worker")
         {
@@ -256,7 +258,7 @@ internal static class SwissWorker
         }
         var readBack = await SwissNative.Save(folder, id, guid, plan.Initial, plan.Design,
             plan.Center, plan.Thickness, plan.Setup, includeChains: mode is "--swiss-osd-worker" or "--swiss-skeleton-worker",
-            includeSpindles: plan.IncludeSpindles, nodeRoles: plan.NodeRoles ?? []);
+            includeSpindles: plan.IncludeSpindles, nodeRoles: plan.NodeRoles ?? [], readY2: readY2);
         var inventory = await SwissOutput.Verify(folder, id, guid, readBack.EditorVersion, plan.Initial, plan.Design,
             plan.Center, plan.Thickness, plan.Images, CancellationToken.None, plan.Setup.Holders,
             plan.IncludeSpindles, plan.NodeRoles);

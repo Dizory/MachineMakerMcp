@@ -14,6 +14,8 @@ internal sealed class SwissAxisComparison
 
     private SwissAxisComparison() { }
 
+    internal bool IncludesY2 => rows.ContainsKey("Y2");
+
     internal static SwissAxisComparison Parse(JsonElement input)
     {
         const string error = "SWISS_EXPECTED_AXES_INVALID";
@@ -43,7 +45,10 @@ internal sealed class SwissAxisComparison
     internal object Compare(SwissChains chains)
     {
         var actual = new Dictionary<string, (SwissChainNode Node, string Parent)>(StringComparer.Ordinal);
-        foreach (var path in new[] { chains.Lathe7, chains.Axial11, chains.MainSpindle, chains.SubSpindle })
+        // Y2 is a separate branch on Type A, outside the four holder and spindle paths.
+        var paths = new List<SwissChainNode[]> { chains.Lathe7, chains.Axial11, chains.MainSpindle, chains.SubSpindle };
+        if (IncludesY2 && chains.Y2 is { } y2) paths.Add(y2);
+        foreach (var path in paths)
         for (int i = 0; i < path.Length; i++)
         {
             var node = path[i];

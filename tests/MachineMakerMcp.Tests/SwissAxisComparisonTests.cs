@@ -14,6 +14,9 @@ public class SwissAxisComparisonTests
     private const string X1 = """
         {"role":"X1","parentRole":"Base","axis":"X1","connection":"Linear","directionInBaseAtHome":[1,0,0],"units":"mm","min":-20,"max":100,"limitsEnabled":true,"control":"Continues"}
         """;
+    private const string Y2 = """
+        {"role":"Y2","parentRole":"Base","axis":"Y2","connection":"Linear","directionInBaseAtHome":[0,1,0],"units":"mm","min":-10,"max":80,"limitsEnabled":true,"control":"Continues"}
+        """;
 
     [Fact]
     public void ReorderedSpecMatchesUniqueMovingNodesAcrossPaths()
@@ -71,6 +74,41 @@ public class SwissAxisComparisonTests
     }
 
     [Theory]
+    [InlineData(false, 3)]
+    [InlineData(true, 4)]
+    public void SeparateY2PathIsComparedOnlyWhenRequested(bool requestY2, int count)
+    {
+        var result = Compare(includeY2: true, requestY2 ? [C2, B, Y2, X1] : [C2, B, X1]);
+
+        Assert.True(result.GetProperty("matches").GetBoolean());
+        Assert.Equal(count, result.GetProperty("actualCount").GetInt32());
+        Assert.Equal(count, result.GetProperty("expectedCount").GetInt32());
+        Assert.Empty(result.GetProperty("missingFromSpec").EnumerateArray());
+        Assert.Empty(result.GetProperty("missingFromSkeleton").EnumerateArray());
+        Assert.Empty(result.GetProperty("differences").EnumerateArray());
+    }
+
+    [Theory]
+    [InlineData("directionInBaseAtHome", "[0,1,0]", "[0,-1,0]")]
+    [InlineData("parentRole", "\"Base\"", "\"X1\"")]
+    public void ComparisonReportsChangedY2Fields(string field, string actual, string expected)
+    {
+        var result = Compare(includeY2: true, B, C2, X1, Y2.Replace(actual, expected));
+
+        Assert.False(result.GetProperty("matches").GetBoolean());
+        AssertDifferences(result, [("Y2", field, expected, actual)]);
+    }
+
+    [Fact]
+    public void RequestedY2IsMissingFromSkeletonWhenPathIsAbsent()
+    {
+        var result = Compare(B, C2, X1, Y2);
+
+        Assert.False(result.GetProperty("matches").GetBoolean());
+        Assert.Equal("Y2", Assert.Single(result.GetProperty("missingFromSkeleton").EnumerateArray()).GetString());
+    }
+
+    [Theory]
     [InlineData(B + "," + B, "", "")]
     [InlineData(null, ",\"control\":\"Manual\"", "")]
     [InlineData(null, "[0,0,-1]", "[0,0,-2]")]
@@ -87,7 +125,9 @@ public class SwissAxisComparisonTests
         Assert.Equal("SWISS_EXPECTED_AXES_INVALID", error.Message);
     }
 
-    private static JsonElement Compare(params string[] rows)
+    private static JsonElement Compare(params string[] rows) => Compare(includeY2: false, rows);
+
+    private static JsonElement Compare(bool includeY2, params string[] rows)
     {
         var root = new SwissChainNode(Guid.NewGuid().ToString(), "Base", null, "Fixed", null, null);
         var holder = new SwissChainNode(Guid.NewGuid().ToString(), "ToolHolder", null, "Fixed", 11, null);
@@ -97,7 +137,10 @@ public class SwissAxisComparisonTests
             new("deg", -45, 45, true, 0, 0, 1, false, "Manual", [0, 0, -1]));
         var c2 = new SwissChainNode(Guid.NewGuid().ToString(), "C2", "C2", "Rotary", null,
             new("deg", -180, 180, false, 0, 0, 1, false, "Continues", [0, 0, -1]));
-        var chains = new SwissChains([root, x1], [root, x1 with { }, b, holder], [root], [root, c2]);
+        var y2 = new SwissChainNode(Guid.NewGuid().ToString(), "Y2", "Y2", "Linear", null,
+            new("mm", -10, 80, true, 0, 0, 1, false, "Continues", [0, 1, 0]));
+        var chains = new SwissChains([root, x1], [root, x1 with { }, b, holder], [root], [root, c2],
+            Y2: includeY2 ? [root, y2] : null);
 
         using var input = JsonDocument.Parse($"[{string.Join(",", rows)}]");
         var comparison = SwissAxisComparison.Parse(input.RootElement);

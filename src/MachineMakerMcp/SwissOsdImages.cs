@@ -33,7 +33,8 @@ public static partial class OsdTools
         [Description("Две привязки {nodeId,branch}, одна fixed и одна rotating.")] JsonElement bindings,
         [Description("Необязательная таблица осей для сравнения с каркасом. Массив объектов с полями role, " +
             "parentRole, axis, connection, directionInBaseAtHome (единичный вектор из трёх чисел), units, " +
-            "min, max, limitsEnabled, control. Расхождения в axisComparison не меняют сборку.")] JsonElement? expectedAxes = null,
+            "min, max, limitsEnabled, control. Строка с role=Y2 включает проверку отдельной ветви Y2. " +
+            "Расхождения в axisComparison не меняют сборку.")] JsonElement? expectedAxes = null,
         [Description("Две дополнительные OSD-модели, по одной для C1 и C2. Массив объектов " +
             "{axis,path,sourceSha256,frame,units,allowEmptyAxis?}. Matrix уже в локальной системе оси, " +
             "frame=axis-local, units=mm. Для пустой оси задайте allowEmptyAxis=true.")] JsonElement? spindleImages = null,
@@ -80,7 +81,9 @@ public static partial class OsdTools
         SpindleImage[] nodes = nodeImages is { } extra ? await ReadSwissNodeImages(extra, cancellationToken) : [];
         string[] roles = nodes.Select(n => n.Axis).ToArray();
         bool includeSpindles = spindles.Length != 0;
-        var frame = assemble ? await SwissWorker.CreateSkeleton(setup, includeSpindles, roles, cancellationToken) : null;
+        var frame = assemble
+            ? await SwissWorker.CreateSkeleton(setup, includeSpindles, roles, spec?.IncludesY2 == true, cancellationToken)
+            : null;
         var comparison = spec?.Compare(frame!.ReadBack.KinematicChains!);
         cancellationToken.ThrowIfCancellationRequested();
         var output = StepImageDirectory.Create();

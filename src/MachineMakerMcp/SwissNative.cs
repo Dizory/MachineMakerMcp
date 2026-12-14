@@ -23,7 +23,7 @@ internal static class SwissNative
 
     internal static async Task<ReadBack> Save(string folder, string id, string guid, double initial,
         double design, double[] centerInX1Mm, double thicknessMm, SwissTools.ManualB expected, bool includeChains,
-        bool includeSpindles, string[] nodeRoles)
+        bool includeSpindles, string[] nodeRoles, bool readY2)
     {
         if (!SwissWorker.SupportedAngles(initial, design))
             throw new InvalidDataException(SwissWorker.PrecisionError);
@@ -210,7 +210,8 @@ internal static class SwissNative
         CheckFrame(turn.Node, expected.Lathe7);
         CheckFrame(axial.Node, expected.Axial11);
         // The block flags after loading are distinct from the Tool1.Enabled fields in XML.
-        var chains = includeChains ? SwissChains.Read((object)restored, turn.Node, axial.Node) : null;
+        object? y2 = readY2 ? restored.GetNodeByNodeType((dynamic)Enum.Parse(roleType, "Y2")) : null;
+        var chains = includeChains ? SwissChains.Read((object)restored, turn.Node, axial.Node, y2) : null;
         return new ReadBack(editorVersion, restored.X1TurnBlockNode.Enabled, restored.BTools1BlockNode.Enabled, report, chains);
     }
 

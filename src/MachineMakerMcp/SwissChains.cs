@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace MachineMakerMcp;
 
 // Identities describe a single restored mechanism. They need not survive another load.
@@ -8,9 +10,11 @@ internal sealed record SwissJoint(string Units, double Min, double Max, bool Lim
     double Design, double Scale, bool Inverted, string Control, double[] DirectionInBaseAtHome);
 
 internal sealed record SwissChains(SwissChainNode[] Lathe7, SwissChainNode[] Axial11,
-    SwissChainNode[] MainSpindle, SwissChainNode[] SubSpindle)
+    SwissChainNode[] MainSpindle, SwissChainNode[] SubSpindle,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    SwissChainNode[]? Y2 = null)
 {
-    internal static SwissChains Read(object mechanism, object turn, object axial)
+    internal static SwissChains Read(object mechanism, object turn, object axial, object? y2)
     {
         dynamic machine = mechanism;
         var identities = new HashSet<Guid>();
@@ -76,6 +80,7 @@ internal sealed record SwissChains(SwissChainNode[] Lathe7, SwissChainNode[] Axi
         }
 
         return new(Trace(turn, 7), Trace(axial, 11),
-            Trace((object)machine.MainSpindle), Trace((object)machine.SubSpindle));
+            Trace((object)machine.MainSpindle), Trace((object)machine.SubSpindle),
+            y2 is null ? null : Trace(y2));
     }
 }
