@@ -121,6 +121,8 @@ public sealed class SwissOsdImageTests
         JsonElement[] images = output.Root.GetProperty("images").EnumerateArray().ToArray();
         Assert.Equal("mm.swiss-osd-images/2", output.Root.GetProperty("schema").GetString());
         Assert.Equal(2, images.Length);
+        Assert.All(images.SelectMany(image => image.GetProperty("sources").EnumerateArray()),
+            source => Assert.False(source.TryGetProperty("translationToGroupMm", out _)));
         JsonElement rotating = Assert.Single(images, image => image.GetProperty("branch").GetString() == "rotating");
         JsonElement fixedImage = Assert.Single(images, image => image.GetProperty("branch").GetString() == "fixed");
         double[] rotatingPose = [0,0,-1,-36, 1,0,0,25, 0,-1,0,9, 0,0,0,1];
@@ -208,6 +210,121 @@ public sealed class SwissOsdImageTests
     }
 
     [Fact]
+    public async Task RebasesTranslationsIntoTheFirstManifestMembersFrame()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        double[] secondPose = [1,0,0,5, 0,1,0,-10, 0,0,1,17, 0,0,0,1];
+        using var package = GroupingPackage(secondPose: secondPose);
+        using var output = await Create(package, Bindings("fixed", 3), groupByBranch: true,
+            rebaseTranslations: true, identityAssembly: true);
+
+        JsonElement[] images = output.Root.GetProperty("images").EnumerateArray().ToArray();
+        JsonElement rotating = Assert.Single(images, image => image.GetProperty("branch").GetString() == "rotating");
+        JsonElement fixedImage = Assert.Single(images, image => image.GetProperty("branch").GetString() == "fixed");
+        AssertTranslation(Assert.Single(rotating.GetProperty("sources").EnumerateArray()), Rotating, [0, 0, 0]);
+        Assert.Collection(fixedImage.GetProperty("sources").EnumerateArray(),
+            source => AssertTranslation(source, Fixed, [0, 0, 0]),
+            source => AssertTranslation(source, Extra, [2, -3, 6]));
+
+        byte[] first = package.ReadModel("first.osd");
+        byte[] second = package.ReadModel("second.osd");
+        double[] union = [-4, -4, 1, 8, 5, 8];
+        for (int i = 0; i < union.Length; i++)
+            BinaryPrimitives.WriteDoubleLittleEndian(first.AsSpan(106 + i * sizeof(double)), union[i]);
+
+        float[] delta = [2, -3, 6];
+        int mode = 0, surfaces = 0, lines = 0;
+        for (int offset = MeshPayloadOffset; offset < second.Length; offset = MachineTools.NextRecord(second, offset))
+        {
+            if (second[offset] == 0)
+                mode = BinaryPrimitives.ReadInt32LittleEndian(second.AsSpan(offset + 1));
+            if (second[offset] != 3) continue;
+            if (mode == 4) surfaces++;
+            if (mode == 1) lines++;
+            for (int i = 0; i < 3; i++)
+            {
+                var coordinate = second.AsSpan(offset + 1 + i * sizeof(float));
+                BinaryPrimitives.WriteSingleLittleEndian(coordinate,
+                    BinaryPrimitives.ReadSingleLittleEndian(coordinate) + delta[i]);
+            }
+        }
+        Assert.Equal(3, surfaces);
+        Assert.Equal(6, lines);
+
+        double[] snap = [9, -3, 6];
+        for (int i = 0; i < snap.Length; i++)
+            BinaryPrimitives.WriteDoubleLittleEndian(second.AsSpan(second.Length - PointSnapSize + 1 + i * sizeof(double)),
+                snap[i]);
+        byte[] snapRecords = [.. first[^PointSnapSize..], .. second[^PointSnapSize..]];
+        AssertGroupedImage(output, fixedImage, "AxisX1", "ok", SourcePose, 2, Digest(snapRecords));
+        byte[] expected = [.. first, .. second[MeshPayloadOffset..]];
+        Assert.Equal(expected, File.ReadAllBytes(Path.Combine(output.Directory, "AxisX1.osd")));
+    }
+
+    [Fact]
+    public async Task RequiresGroupingBeforeReadingTheManifest()
+    {
+        var error = await Assert.ThrowsAsync<McpException>(async () =>
+            await OsdTools.CreateSwissOsdImages("", "", default, default, default, rebaseTranslations: true));
+        Assert.Equal("SWISS_OSD_GROUP_REQUIRED", error.Message);
+    }
+
+    [Fact]
+    public async Task RebasingRejectsSeparationLostDuringLocalization()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        double[] first = [.. SourcePose], second = [.. SourcePose];
+        first[11] = Math.ScaleB(1, 54);
+        second[11] = first[11] + 4;
+        // Adding the assembly offset of 30 rounds both local translations to 2^54 + 32.
+        using var package = GroupingPackage(firstPose: first, secondPose: second);
+        await AssertGroupingError(package, Bindings("fixed", 3), "SWISS_OSD_GROUP_PRECISION",
+            groupByBranch: true, rebaseTranslations: true);
+    }
+
+    [Fact]
+    public async Task RebasingRejectsMatricesWithRotation()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        double[] rotatedSecond = [0,-1,0,4, 1,0,0,-7, 0,0,1,11, 0,0,0,1];
+        using var package = GroupingPackage(secondPose: rotatedSecond);
+        await AssertGroupingError(package, Bindings("fixed", 3), "SWISS_OSD_GROUP_MATRIX",
+            groupByBranch: true, rebaseTranslations: true, identityAssembly: true);
+    }
+
+    [Theory]
+    [InlineData("vertex")]
+    [InlineData("box")]
+    [InlineData("snap")]
+    [InlineData("delta")]
+    public async Task RebasingRejectsInexactCoordinateShifts(string coordinate)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const double large = 9007199254740992d;
+        double[] firstPose = [.. SourcePose];
+        double[] secondPose = [.. SourcePose];
+        secondPose[3] += coordinate == "vertex" ? Math.ScaleB(1, -24) : 0.5;
+        if (coordinate == "delta")
+        {
+            firstPose[3] = 2 * large;
+            secondPose[3] = 1;
+        }
+        double[][] vertices = [[2, -1, -3], [6, 0, 2], [2, 8, 2]];
+        if (coordinate == "box") vertices[1][0] = large;
+        using var package = GroupingPackage(firstPose: firstPose, secondPose: secondPose, secondVertices: vertices,
+            secondSnapX: coordinate == "snap" ? large : 7);
+        await AssertGroupingError(package, Bindings("fixed", 3), "SWISS_OSD_GROUP_PRECISION",
+            groupByBranch: true, rebaseTranslations: true, identityAssembly: true);
+    }
+
+    private static void AssertTranslation(JsonElement source, string node, double[] expected)
+    {
+        Assert.Equal(node, source.GetProperty("nodeId").GetString());
+        Assert.Equal(expected, source.GetProperty("translationToGroupMm").EnumerateArray()
+            .Select(value => value.GetDouble()));
+    }
+
+    [Fact]
     public async Task RejectsMetadataOnlyMemberOfMultiSourceGroup()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -234,24 +351,28 @@ public sealed class SwissOsdImageTests
     }
 
     private static async Task AssertGroupingError(Package package, JsonElement bindings, string expected,
-        bool groupByBranch = false)
+        bool groupByBranch = false, bool rebaseTranslations = false, bool identityAssembly = false)
     {
         var error = await Assert.ThrowsAsync<McpException>(async () =>
         {
-            using var output = await Create(package, bindings, groupByBranch: groupByBranch);
+            using var output = await Create(package, bindings, groupByBranch: groupByBranch,
+                rebaseTranslations: rebaseTranslations, identityAssembly: identityAssembly);
         });
         Assert.Equal(expected, error.Message);
     }
 
     private static Package GroupingPackage(bool emptySingleton = false, bool emptySecond = false,
-        bool differentMatrix = false)
+        bool differentMatrix = false, double[]? firstPose = null, double[]? secondPose = null,
+        double[][]? secondVertices = null,
+        double secondSnapX = 7)
     {
-        double[] secondPose = [.. SourcePose];
+        secondPose ??= [.. SourcePose];
         if (differentMatrix) secondPose[3] += 1;
         return new Package(emptySingleton ? SyntheticOsd([5, 0]) : SyntheticOsd(TriangleWithSnap()),
-            MeshWithSnap([[-4, 2, 1], [1, 2, 1], [0, 3, 5]], SourcePose, [0.25, 0.5, 0.75], 2),
+            MeshWithSnap([[-4, 2, 1], [1, 2, 1], [0, 3, 5]], firstPose ?? SourcePose, [0.25, 0.5, 0.75], 2),
             emptySecond ? SyntheticOsd([5, 0]) :
-                MeshWithSnap([[2, -1, -3], [6, 0, 2], [2, 8, 2]], secondPose, [0.75, 0.5, 0.25], 7));
+                MeshWithSnap(secondVertices ?? [[2, -1, -3], [6, 0, 2], [2, 8, 2]],
+                    secondPose, [0.75, 0.5, 0.25], secondSnapX));
     }
 
     private static byte[] MeshWithSnap(double[][] vertices, double[] matrix, double[] color, double snapX)
@@ -291,7 +412,8 @@ public sealed class SwissOsdImageTests
     }
 
     private static async Task<Output> Create(Package package, JsonElement bindings,
-        int initial = 0, int design = 0, bool groupByBranch = false)
+        int initial = 0, int design = 0, bool groupByBranch = false, bool rebaseTranslations = false,
+        bool identityAssembly = false)
     {
         var setup = JsonSerializer.SerializeToElement(new
         {
@@ -304,10 +426,11 @@ public sealed class SwissOsdImageTests
         {
             frame = "X1",
             units = "mm",
-            matrixRowMajor = new[] { 0,-1,0,10, 1,0,0,20, 0,0,1,30, 0,0,0,1 }
+            matrixRowMajor = identityAssembly ? new[] { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }
+                : new[] { 0,-1,0,10, 1,0,0,20, 0,0,1,30, 0,0,0,1 }
         });
         return new Output(await OsdTools.CreateSwissOsdImages(package.ManifestPath, package.Pin,
-            setup, assemblyToX1, bindings, groupByBranch: groupByBranch));
+            setup, assemblyToX1, bindings, groupByBranch: groupByBranch, rebaseTranslations: rebaseTranslations));
     }
 
     private static JsonElement Bindings(string secondBranch, int count = 2)

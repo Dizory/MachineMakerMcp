@@ -9,11 +9,15 @@ namespace MachineMakerMcp;
 public static partial class OsdTools
 {
     private const string GroupDescription = "При true от 2 до 256 вхождений, обе ветви обязательны. " +
-        "Внутри каждой группы нужны одинаковые Matrix и заголовки, цветные треугольники с нормалями. " +
+        "По умолчанию внутри группы нужны одинаковые Matrix и заголовки, цветные треугольники с нормалями. " +
         "Объединяет потоки в порядке манифеста. В ответе версии 2 см. images[].sources.";
+    private const string RebaseDescription = "Только с groupByBranch=true. Разрешить разные переносы Matrix " +
+        "без поворота. Перенести вершины, Box и позиции Snap в систему первой детали ветви без округления. " +
+        "Смещения в мм указаны в images[].sources[].translationToGroupMm.";
 
     private sealed record SwissImageSource(string NodeId, string SourceModel, string SourceOsdSha256,
-        string Status, int SnapCount);
+        string Status, int SnapCount,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double[]? TranslationToGroupMm);
     private sealed record SwissBranchImage(string Branch, string ParentId, string Model, string Sha256,
         double[] LocalMatrixRowMajor, int SnapCount, string Status, object Snaps,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NodeId,
@@ -32,9 +36,10 @@ public static partial class OsdTools
         [Description("Поза сборки при равных углах, frame=X1, units=mm, matrixRowMajor.")] JsonElement assemblyToX1,
         [Description("Привязка {nodeId,branch} к fixed или rotating для каждого вхождения.")] JsonElement bindings,
         CancellationToken cancellationToken = default,
-        [Description(GroupDescription)] bool groupByBranch = false) => Run(cancellationToken, () =>
+        [Description(GroupDescription)] bool groupByBranch = false,
+        [Description(RebaseDescription)] bool rebaseTranslations = false) => Run(cancellationToken, () =>
             PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, false, null, null, null,
-                cancellationToken, groupByBranch));
+                cancellationToken, groupByBranch, rebaseTranslations));
 
     [McpServerTool(Name = "assemble_swiss_osd_package", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Собрать временный Swiss Type A (X2 - Y) из двух частей головки, с возможностью добавить " +
@@ -60,15 +65,18 @@ public static partial class OsdTools
             "{role,path,sourceSha256,frame,units,allowEmptyAxis?} с разными ролями. " +
             "Matrix в локальной системе узла, frame=node-local, units=mm.")] JsonElement? nodeImages = null,
         CancellationToken cancellationToken = default,
-        [Description(GroupDescription)] bool groupByBranch = false) => Run(cancellationToken, () =>
+        [Description(GroupDescription)] bool groupByBranch = false,
+        [Description(RebaseDescription)] bool rebaseTranslations = false) => Run(cancellationToken, () =>
             PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, true, expectedAxes, spindleImages,
-                nodeImages, cancellationToken, groupByBranch));
+                nodeImages, cancellationToken, groupByBranch, rebaseTranslations));
 
     private static async Task<object> PublishSwissPair(string path, string manifestSha256, JsonElement setup,
         JsonElement assemblyToX1, JsonElement bindings, bool assemble, JsonElement? expectedAxes,
-        JsonElement? spindleImages, JsonElement? nodeImages, CancellationToken cancellationToken, bool groupByBranch)
+        JsonElement? spindleImages, JsonElement? nodeImages, CancellationToken cancellationToken, bool groupByBranch,
+        bool rebaseTranslations)
     {
         const string pairError = "SWISS_OSD_PAIR_REQUIRED";
+        if (rebaseTranslations && !groupByBranch) throw new McpException("SWISS_OSD_GROUP_REQUIRED");
         var spec = expectedAxes is { } rows ? SwissAxisComparison.Parse(rows) : null;
         var (_, document, models) = await ReadPackage(path, manifestSha256, "assembly-zero",
             cancellationToken, keepSnapshots: true);
@@ -90,9 +98,12 @@ public static partial class OsdTools
             var raw = members[0];
             var snaps = source.Snaps;
             int count = source.Info.snapCount;
+            double[][] translations = [[0, 0, 0]];
             if (members.Length > 1)
             {
-                raw = SwissOsdGroup.Combine(members, cancellationToken);
+                raw = SwissOsdGroup.Combine(members, cancellationToken, rebaseTranslations, out translations);
+                if (rebaseTranslations)
+                    SwissOsdGroup.CheckLocalOffsets(group.Select(part => part.LocalMatrixRowMajor), translations);
                 var summary = OsdExchange.Read(raw, cancellationToken, out int offset);
                 snaps = OsdSnaps.Scan(raw, offset, summary, cancellationToken);
                 count = summary.snapCount;
@@ -102,8 +113,9 @@ public static partial class OsdTools
                 Hash(copies[index]), p.LocalMatrixRowMajor, count, source.Status,
                 new { snaps.Points, snaps.Lines, snaps.Arcs, snaps.RawSha256 },
                 groupByBranch ? null : p.NodeId, groupByBranch ? null : p.Model, groupByBranch ? null : p.Sha256,
-                groupByBranch ? group.Select(part => new SwissImageSource(part.NodeId, part.Model, part.Sha256,
-                    models[part.Model].Status, models[part.Model].Info.snapCount)).ToArray() : null);
+                groupByBranch ? group.Select((part, i) => new SwissImageSource(part.NodeId, part.Model, part.Sha256,
+                    models[part.Model].Status, models[part.Model].Info.snapCount,
+                    rebaseTranslations ? translations[i] : null)).ToArray() : null);
         }).ToArray();
 
         cancellationToken.ThrowIfCancellationRequested();

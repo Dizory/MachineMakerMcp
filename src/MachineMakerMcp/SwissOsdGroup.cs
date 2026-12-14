@@ -9,20 +9,26 @@ internal static class SwissOsdGroup
 {
     private const int Header = 105, Box = 65, Matrix = 129;
 
-    internal static byte[] Combine(byte[][] members, CancellationToken token)
+    internal static byte[] Combine(byte[][] members, CancellationToken token) =>
+        Combine(members, token, false, out _);
+
+    internal static byte[] Combine(byte[][] members, CancellationToken token, bool rebaseTranslations,
+        out double[][] translations)
     {
         byte[] first = members[0];
         bool boxed = first[Header] == 6;
         int matrix = boxed ? Header + Box : Header;
         int body = matrix + Matrix;
         long length = body;
-        foreach (var member in members)
+        translations = new double[members.Length][];
+        for (int index = 0; index < members.Length; index++)
         {
+            var member = members[index];
             token.ThrowIfCancellationRequested();
             if ((member[Header] == 6) != boxed || !first.AsSpan(0, Header).SequenceEqual(member.AsSpan(0, Header)))
                 throw Profile();
-            if (!first.AsSpan(matrix, Matrix).SequenceEqual(member.AsSpan(matrix, Matrix)))
-                throw new McpException("SWISS_OSD_GROUP_MATRIX");
+            translations[index] = Offset(first.AsSpan(matrix + 1, Matrix - 1),
+                member.AsSpan(matrix + 1, Matrix - 1), rebaseTranslations);
             length += member.Length - body;
             if (length > MillingInventory.ImageLimit) throw new McpException("SWISS_OSD_GROUP_SIZE");
         }
@@ -31,9 +37,11 @@ internal static class SwissOsdGroup
         first.AsSpan(0, body).CopyTo(output);
         int start = body, blocks = 0, surfaceVertices = 0;
         Span<double> bounds = stackalloc double[6];
-        foreach (var member in members)
+        for (int index = 0; index < members.Length; index++)
         {
             token.ThrowIfCancellationRequested();
+            var member = members[index];
+            var delta = translations[index];
             if (boxed)
             {
                 // Only the six local extrema are understood. Never combine opaque Box data.
@@ -42,25 +50,78 @@ internal static class SwissOsdGroup
                 {
                     int offset = Header + 1 + i * sizeof(double);
                     bounds[i] = BinaryPrimitives.ReadDoubleLittleEndian(member.AsSpan(offset));
+                    double shifted = AddExact(bounds[i], delta[i % 3]);
                     double old = BinaryPrimitives.ReadDoubleLittleEndian(output.AsSpan(offset));
                     BinaryPrimitives.WriteDoubleLittleEndian(output.AsSpan(offset),
-                        i < 3 ? Math.Min(old, bounds[i]) : Math.Max(old, bounds[i]));
+                        i < 3 ? Math.Min(old, shifted) : Math.Max(old, shifted));
                 }
             }
 
-            ValidateBody(member, body, boxed ? bounds : [], ref blocks, ref surfaceVertices, token);
-            member.AsSpan(body).CopyTo(output.AsSpan(start));
-            start += member.Length - body;
+            var target = output.AsSpan(start, member.Length - body);
+            member.AsSpan(body).CopyTo(target);
+            PlaceBody(target, boxed ? bounds : [], delta, ref blocks, ref surfaceVertices, token);
+            start += target.Length;
         }
         return output;
     }
 
-    private static void ValidateBody(ReadOnlySpan<byte> data, int start, ReadOnlySpan<double> bounds,
+    // A very remote origin can round away the separation of two independently localized
+    // members even when the vertex rebase is exact. Compare their relative displacements.
+    internal static void CheckLocalOffsets(IEnumerable<double[]> matrices, double[][] translations)
+    {
+        double[] first = matrices.First();
+        foreach (var (member, delta) in matrices.Zip(translations))
+        {
+            for (int row = 0; row < 12; row += 4)
+            {
+                double expected = first[row] * delta[0] + first[row + 1] * delta[1] + first[row + 2] * delta[2];
+                double actual = member[row + 3] - first[row + 3];
+                if (!(Math.Abs(actual - expected) <= 1e-8)) throw Precision();
+            }
+        }
+    }
+
+    private static double[] Offset(ReadOnlySpan<byte> first, ReadOnlySpan<byte> current, bool allow)
+    {
+        if (first.SequenceEqual(current)) return [0, 0, 0];
+        if (!allow || !IsTranslation(first) || !IsTranslation(current))
+            throw new McpException("SWISS_OSD_GROUP_MATRIX");
+        double[] delta = new double[3];
+        for (int i = 0; i < 3; i++)
+        {
+            int offset = (12 + i) * sizeof(double);
+            delta[i] = AddExact(BinaryPrimitives.ReadDoubleLittleEndian(current[offset..]),
+                -BinaryPrimitives.ReadDoubleLittleEndian(first[offset..]));
+        }
+        return delta;
+
+        static bool IsTranslation(ReadOnlySpan<byte> matrix)
+        {
+            // ReadPackage has validated the affine bottom row. OSD stores columns first.
+            for (int i = 0; i < 12; i++)
+                if (BinaryPrimitives.ReadDoubleLittleEndian(matrix[(i * sizeof(double))..]) !=
+                    (i % 5 == 0 ? 1 : 0)) return false;
+            return true;
+        }
+    }
+
+    private static double AddExact(double a, double b)
+    {
+        if (b == 0) return a;
+        double sum = a + b;
+        // FastTwoSum: subtract the larger operand first to expose even a lost low bit.
+        if (!double.IsFinite(sum) || (Math.Abs(a) >= Math.Abs(b) ? sum - a != b : sum - b != a))
+            throw Precision();
+        return sum;
+    }
+
+    private static void PlaceBody(Span<byte> data, ReadOnlySpan<double> bounds, ReadOnlySpan<double> delta,
         ref int blocks, ref int surfaceVertices, CancellationToken token)
     {
         int mode = 0, vertices = 0;
         bool surface = false, color = false, normal = false;
-        for (int i = start; i < data.Length; i = MachineTools.NextRecord(data, i))
+        bool shift = delta[0] != 0 || delta[1] != 0 || delta[2] != 0;
+        for (int i = 0; i < data.Length; i = MachineTools.NextRecord(data, i))
         {
             token.ThrowIfCancellationRequested();
             var payload = data[(i + 1)..];
@@ -88,18 +149,30 @@ internal static class SwissOsdGroup
                     normal = true;
                     break;
                 case 3 when color && (mode == 1 || mode == 4 && normal):
-                    if (!bounds.IsEmpty)
-                        for (int j = 0; j < 3; j++)
-                        {
-                            float value = BinaryPrimitives.ReadSingleLittleEndian(payload[(j * 4)..]);
-                            if (value < bounds[j] || value > bounds[j + 3]) throw Profile();
-                        }
+                    for (int j = 0; j < 3; j++)
+                    {
+                        var coordinate = payload[(j * sizeof(float))..];
+                        float value = BinaryPrimitives.ReadSingleLittleEndian(coordinate);
+                        if (!bounds.IsEmpty && (value < bounds[j] || value > bounds[j + 3])) throw Profile();
+                        if (delta[j] == 0) continue;
+                        double shifted = AddExact(value, delta[j]);
+                        if ((float)shifted != shifted) throw Precision();
+                        BinaryPrimitives.WriteSingleLittleEndian(coordinate, (float)shifted);
+                    }
                     vertices++;
                     break;
                 case 4 when mode != 0:
                     color = true;
                     break;
                 case 8 or 9 or 10 when mode == 0:
+                    if (!shift) break;
+                    foreach (int field in OsdSnapRecord.PositionOffsets(data[i]))
+                    for (int j = 0; j < 3; j++)
+                    {
+                        var coordinate = payload[((field + j) * sizeof(double))..];
+                        double value = BinaryPrimitives.ReadDoubleLittleEndian(coordinate);
+                        BinaryPrimitives.WriteDoubleLittleEndian(coordinate, AddExact(value, delta[j]));
+                    }
                     break;
                 default:
                     throw Profile();
@@ -109,4 +182,5 @@ internal static class SwissOsdGroup
     }
 
     private static McpException Profile() => new("SWISS_OSD_GROUP_PROFILE");
+    private static McpException Precision() => new("SWISS_OSD_GROUP_PRECISION");
 }
