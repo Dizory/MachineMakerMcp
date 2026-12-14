@@ -11,7 +11,7 @@ namespace MachineMakerMcp;
 public static class MillingTools
 {
     private static readonly SemaphoreSlim Gate = new(1, 1);
-    private sealed record Draft(string Id, string Guid, string Xml, int ImageCount, bool ReadBack);
+    private sealed record Draft(string Id, string Guid, string Xml, int ImageCount, bool ReadBack, string? EditorVersion);
 
     [McpServerTool(Name = "check_milling_resources", ReadOnly = true),
      Description("Проверить наличие и SHA-256 шаблона MillMachine_3d_Z_Tool_YX_Workpiece и MillingMachineExtensions в локальном resources.assets. Не проверяет входы, загрузку в CAM или запись схемы.")]
@@ -99,7 +99,7 @@ public static class MillingTools
                 string error = (await errors).Trim();
                 if (worker.ExitCode != 0)
                     throw new McpException(MillingCard.IsError(error) || MillingWorker.IsReferenceError(error) ||
-                        error is "MILLING_INPUT_REJECTED" or "OSD_DIGEST_MISMATCH"
+                        error is EditorBuild.Error or "MILLING_INPUT_REJECTED" or "OSD_DIGEST_MISMATCH"
                         or "LAYOUT_FORMAT" or "LAYOUT_MANIFEST_MISMATCH"
                         or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH" or "OSD_CONTENT_MISMATCH"
                         ? error : "MILLING_WORKER_FAILED");
@@ -116,6 +116,8 @@ public static class MillingTools
                 {
                     schema = "mm.milling-draft/1", template = MillingResources.Template,
                     draft.Id, draft.Guid, draft.Xml, draft.ImageCount, draft.ReadBack,
+                    draft.EditorVersion, editorVersionStatus = draft.EditorVersion == null ? "unverified_build" : "written",
+                    editorVerified = false,
                     temporary = true, camVerified = false, motionChecked = false, chChecked = false
                 }, JsonSerializerOptions.Web);
                 complete = true;

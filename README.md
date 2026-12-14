@@ -136,6 +136,17 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 При `MILLING_INPUT_REJECTED` уточните причину через `check_milling_export`. При `CAM_PATH_REQUIRED` проверьте MM_CAM_EXE в окружении сервера. При `MILLING_RESOURCES_INVALID` вызовите `check_milling_resources()`. На один рабочий процесс отведено 60 секунд. При отмене или истечении времени сервер завершает свой дочерний процесс и очищает его временную папку.
 
+### Версия редактора в черновике
+
+При создании новой схемы `create_milling_draft` проверяет SHA-256 трёх файлов местной установки MachineMaker. Для [двух проверенных сборок](https://github.com/Dizory/MachineMaker19-Research/blob/a95e8672f13d5b3b9f5ef51cfd7330caceae8ad9/contracts/layout/editor-builds.json) он записывает через MachineCore штатное поле MachineMakerVersion и проверяет его в XML и после чтения коллекции. Номер определяется по PlayerSettings.bundleVersion. Передать его аргументом нельзя.
+
+| editorVersionStatus | editorVersion | Результат |
+|---|---|---|
+| written | 19.0.0.5 или 20.0.1.7 | В новой схеме проверены номер и IsNightBuildVersion=False |
+| unverified_build | null | Файлы не распознаны или недоступны. Если остальные проверки пройдены, черновик создаётся без метки |
+
+Ошибка `EDITOR_VERSION_READBACK_FAILED` означает, что прочитанная метка не совпадает с ожидаемой. Такой черновик не выдаётся. Поле `editorVerified=false` сохраняется при любом результате. Открытие в окне редактора здесь не проверяется. При сообщении о неподдерживаемой схеме см. `mm_knowledge` с ID `machine.editor_version`.
+
 ### Ось без видимой модели
 
 Ось остаётся в дереве шаблона, даже если ей не назначили изображение. Если у оси есть намеренно пустой OSD, сохраните его в манифесте с SHA-256, привязкой и позой. В обоих вызовах `check_milling_export` и `create_milling_draft` передайте дополнительный аргумент `"allowEmptyAxes": ["Y"]` для оси Y. В отчёте назначение получит статус `EMPTY_AXIS`. Сохраняются отдельный файл Images/Y.osd, его метаданные и заданная поза. Геометрия не добавляется.

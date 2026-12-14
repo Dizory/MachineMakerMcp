@@ -124,6 +124,7 @@ internal static class MillingWorker
         var resources = MillingResources.Load(MachineTools.Root);
         var managed = Path.Combine(MachineTools.Root, "MachineMaker_Data", "Managed");
         var core = Assembly.LoadFrom(Path.Combine(managed, "MachineCore.dll"));
+        string? editorVersion = EditorBuild.Identify(MachineTools.Root, core.Location);
         var math = Assembly.LoadFrom(Path.Combine(managed, "MachineCore.Math.dll"));
         Type Core(string name) => core.GetType(name, true)!;
         dynamic New(string name) => Activator.CreateInstance(Core(Model + name))!;
@@ -219,6 +220,9 @@ internal static class MillingWorker
             Call(Core(Scheme + "MachineSchemeData.MatrixData"), "AddMatrixToNode",
                 y, Number(axisY[0]), Number(axisY[1]), Number(axisY[2]), "0", "0", "0");
         }
+        if (editorVersion != null)
+            Call(Core(Scheme + "MachineSchemeData.MachineMakerData"), "SetMachineMakerData",
+                (object)collection, editorVersion, false);
         var writer = Core(Scheme + "MachineSchemeSerializer");
         string xml = Path.Combine(folder, id + ".xml");
         if (!(bool)Call(writer, "SaveToPath", (object)save.GetResultSCCollection(), xml))
@@ -231,6 +235,7 @@ internal static class MillingWorker
             root.SelectSingleNode("Name/@DefaultValue")?.Value != id ||
             doc.SelectNodes("//ImageFile")!.Count != images.Count) throw new InvalidDataException("XML_MISMATCH");
         CheckTree(root, parents);
+        EditorBuild.VerifyXml(root, editorVersion);
         if (axisY != null) CheckReferenceXml(root, axisY);
         load.Start();
         load.SetSCCollectionItems(Call(reader, "LoadSCCollectionItemsFromPath", xml, true), xml);
@@ -238,6 +243,15 @@ internal static class MillingWorker
             (object)load.Schema, folder, true);
         await (Task)task;
         if (task.Result.Count != 1) throw new InvalidDataException("MACHINE_COUNT");
+        object? tag = Child(ext, (object)load.MachineCollectionItem, EditorBuild.Node, "GetChildById");
+        if ((tag == null) != (editorVersion == null)) throw new InvalidDataException(EditorBuild.Error);
+        if (tag != null)
+        {
+            object flag = Enum.Parse(Core(Model + "MachineScheme.SCTypeAttribute"), EditorBuild.NightFlag);
+            if (((dynamic)tag).DefaultValue != editorVersion || !(bool)Call(ext, "HasAttribute", tag, flag) ||
+                (string)Call(ext, "GetAttributeValue", tag, flag) != "False")
+                throw new InvalidDataException(EditorBuild.Error);
+        }
         if (preview is not null)
         {
             bool Matches(string key, string expected) =>
@@ -281,7 +295,7 @@ internal static class MillingWorker
             if (saved.Length != 16 || saved.Where((x, i) => !(Math.Abs(x - image.Matrix[i]) <= 1e-8)).Any())
                 throw new InvalidDataException("POSE_MISMATCH");
         }
-        return new { id, guid, xml, imageCount = images.Count, readBack = true };
+        return new { id, guid, xml, imageCount = images.Count, readBack = true, editorVersion };
     }
 
     // Apply only to the new mechanism. Always verify against the plan, never against a
