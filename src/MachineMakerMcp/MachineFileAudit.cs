@@ -5,8 +5,37 @@ using ModelContextProtocol.Server;
 
 namespace MachineMakerMcp;
 
+public sealed record MachineImagePin(string ParentId, string Sha256);
+
 public static partial class OsdTools
 {
+    private sealed record ImageDifference(string ParentId, string Status, string ExpectedSha256, string? ActualSha256);
+
+    private static bool ValidParentId(string? id) =>
+        !string.IsNullOrWhiteSpace(id) && id.Length <= 255 && id.Trim() == id;
+
+    private static ImageDifference[] CompareImages(MachineImagePin[] expected, ILookup<string?, MachineLink> byParent)
+    {
+        var differences = new List<ImageDifference>();
+        foreach (var pin in expected)
+        {
+            var matches = byParent[pin.ParentId];
+            int count = matches.Count();
+            var image = count == 1 ? matches.First().Osd : null;
+            // A pinned empty axis can match its file without becoming a required body.
+            string? status = count switch
+            {
+                0 => "missing_link",
+                > 1 => "ambiguous_link",
+                _ when image?.Status is not ("ok" or "metadata_only" or "no_surface") => "osd_unavailable",
+                _ when image.Sha256 != pin.Sha256 => "sha256_mismatch",
+                _ => null
+            };
+            if (status != null) differences.Add(new(pin.ParentId, status, pin.Sha256, image?.Sha256));
+        }
+        return differences.ToArray();
+    }
+
     private sealed record MachineLink(LinkOccurrence Source, LinkTarget Osd, LinkTarget Ch)
     {
         // Unassigned links and empty axes are permitted outside the caller's required set.
@@ -26,12 +55,21 @@ public static partial class OsdTools
         [Description("Для Swiss Type A можно указать угол ручной B от 0 до 90°. " +
             "Вернёт в swissHead позы, габариты и до восьми привязок каждой поверхности в X1. " +
             "surfaceSeparation показывает зазор проекций AxisX1 и AxisB, если он найден. Без расчёта столкновений.")]
-        double? swissHeadDeg = null, CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
+        double? swissHeadDeg = null, CancellationToken cancellationToken = default,
+        [Description("Необязательно, от 1 до 512 пар parentId и sha256 из сохранённой сборки. " +
+            "Укажите SHA-256 итогового OSD в нижнем регистре. При расхождениях смотрите imageComparison.differences.")]
+        MachineImagePin[]? expectedImages = null) => Run(cancellationToken, async () =>
     {
         if (requiredBodies is not { Length: > 0 and <= LinksCountLimit } ||
-            requiredBodies.Any(id => string.IsNullOrWhiteSpace(id) || id.Length > 255 || id.Trim() != id) ||
+            requiredBodies.Any(id => !ValidParentId(id)) ||
             requiredBodies.Distinct(StringComparer.Ordinal).Count() != requiredBodies.Length)
             throw new McpException("MACHINE_REQUIRED_BODIES");
+        if (expectedImages != null &&
+            (expectedImages.Length is 0 or > LinksCountLimit ||
+             expectedImages.Any(pin => pin is null || !ValidParentId(pin.ParentId) ||
+                 pin.Sha256 is not { Length: 64 } || !pin.Sha256.All(char.IsAsciiHexDigitLower)) ||
+             expectedImages.Select(pin => pin.ParentId).Distinct(StringComparer.Ordinal).Count() != expectedImages.Length))
+            throw new McpException("MACHINE_EXPECTED_IMAGES");
 
         byte[] xml = await Snapshot(path, sourceSha256, cancellationToken, ".xml", limit: LinksXmlLimit);
         string folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
@@ -82,10 +120,12 @@ public static partial class OsdTools
             return new { id, status, linkCount = count };
         }).ToArray();
 
+        var differences = expectedImages == null ? null : CompareImages(expectedImages, byParent);
         var audit = new
         {
             schema = "mm.machine-files/1", sourceSha256, reader.UniqueBytes, linkCount = links.Count,
-            complete = bodies.All(body => body.status == "ok") && links.All(link => link.ReferencesValid),
+            complete = differences is not { Length: > 0 } &&
+                bodies.All(body => body.status == "ok") && links.All(link => link.ReferencesValid),
             requiredBodies = bodies,
             links = links.Select(link => new
             {
@@ -102,7 +142,15 @@ public static partial class OsdTools
             }).ToArray(),
             branchActivityChecked = false, shapeMatchChecked = false, motionChecked = false, collisionsChecked = false
         };
-        if (setup is null || frame is null || surfaces is null) return audit;
+        if (setup is null && expectedImages is null) return audit;
+        var response = JsonSerializer.SerializeToNode(audit, JsonSerializerOptions.Web)!.AsObject();
+        if (expectedImages != null && differences != null)
+            response["imageComparison"] = JsonSerializer.SerializeToNode(new
+            {
+                matches = differences.Length == 0, expectedCount = expectedImages.Length,
+                matchedCount = expectedImages.Length - differences.Length, differences
+            }, JsonSerializerOptions.Web);
+        if (setup is null || frame is null || surfaces is null) return response;
 
         // Use the matrices from the exact OSD snapshots reported above. A missing surface has no pose.
         var fixedImage = byParent["AxisX1"].Single().Osd;
@@ -112,7 +160,6 @@ public static partial class OsdTools
         static OsdSnaps.Preview? Preview(LinkTarget image, double[]? pose) =>
             pose is null ? null : OsdSnaps.PlacePreview(image.SnapSamples!, image.SnapCount, pose);
 
-        var response = JsonSerializer.SerializeToNode(audit, JsonSerializerOptions.Web)!.AsObject();
         response["swissHead"] = JsonSerializer.SerializeToNode(new
         {
             frame = "X1", units = "mm", setup.InitialDeg, setup.DesignDeg, setup.CenterInX1Mm,

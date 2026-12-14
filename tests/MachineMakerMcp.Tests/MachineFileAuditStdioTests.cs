@@ -33,6 +33,9 @@ public class MachineFileAuditStdioTests
             Assert.True(tool.Annotations?.ReadOnlyHint);
             Assert.Contains(tool.InputSchema.GetProperty("required").EnumerateArray(),
                 property => property.GetString() == "requiredBodies");
+            Assert.DoesNotContain(tool.InputSchema.GetProperty("required").EnumerateArray(),
+                property => property.GetString() == "expectedImages");
+            Assert.True(tool.InputSchema.GetProperty("properties").TryGetProperty("expectedImages", out _));
 
             async Task<JsonElement> Call(string digest, string? error = null)
             {
