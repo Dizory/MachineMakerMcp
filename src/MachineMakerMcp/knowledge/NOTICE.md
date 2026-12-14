@@ -1,6 +1,6 @@
 # Авторство встроенной справки
 
-MachineMakerMcp включает тринадцать исходных файлов JSON без изменений. Поле `sourceCommit` указывает на [общий набор тем](https://github.com/anzory/MachineMaker19-Research/tree/db138c2a53d8015dc0bb2e910065bd94b1ef5aa2/knowledge/topics). В таблице приведены ссылки на исходные файлы в тех коммитах, для которых автор дал разрешение.
+MachineMakerMcp включает четырнадцать исходных файлов JSON без изменений. Поле `sourceCommit` указывает на [общий набор тем](https://github.com/anzory/MachineMaker19-Research/tree/59021b8153c53e04305fda254332d7764a4595ce/knowledge/topics). В таблице приведены ссылки на исходные файлы в тех коммитах, для которых автор дал разрешение.
 
 | ID темы и исходный файл | Автор | Редакция | Разрешение автора |
 |---|---|---|---|
@@ -11,6 +11,7 @@ MachineMakerMcp включает тринадцать исходных файл�
 | [`machine.editor_version`](https://github.com/anzory/MachineMaker19-Research/blob/444b783d02a4701551441825b43a06eefb01fc69/knowledge/topics/machine.editor_version.json) | anzory | 1 | [PR №11](https://github.com/Dizory/MachineMaker19-Research/pull/11#issuecomment-7696694078) |
 | [`machine.reference_points`](https://github.com/anzory/MachineMaker19-Research/blob/351e3f26db2e9e2e7b4a80f16db194a9b7a8e54f/knowledge/topics/machine.reference_points.json) | anzory | 2 | [PR №12](https://github.com/Dizory/MachineMaker19-Research/pull/12#issuecomment-7699693982) |
 | [`osd.no_primitives`](https://github.com/anzory/MachineMaker19-Research/blob/81535d455b20fa839ee65c6b85d9294a1b62b366/knowledge/topics/osd.no_primitives.json) | anzory | 1 | [PR №5](https://github.com/Dizory/MachineMaker19-Research/pull/5#issuecomment-7676657935) |
+| [`osd.solidcraft_roundtrip`](https://github.com/anzory/MachineMaker19-Research/blob/a78fd4039ba5488ddf90b513adfd16915859ba14/knowledge/topics/osd.solidcraft_roundtrip.json) | anzory | 1 | [PR №13](https://github.com/Dizory/MachineMaker19-Research/pull/13#issuecomment-7705010083) |
 | [`step.assembly`](https://github.com/anzory/MachineMaker19-Research/blob/7ea663225446b800da4ea3680a231fada5dcf8ed/knowledge/topics/step.assembly.json) | anzory | 1 | [PR №6](https://github.com/Dizory/MachineMaker19-Research/pull/6) |
 | [`swiss.manual_b`](https://github.com/anzory/MachineMaker19-Research/blob/7ea663225446b800da4ea3680a231fada5dcf8ed/knowledge/topics/swiss.manual_b.json) | anzory | 1 | [PR №6](https://github.com/Dizory/MachineMaker19-Research/pull/6) |
 | [`swiss.tool_connectors`](https://github.com/anzory/MachineMaker19-Research/blob/a80263d5a3e8ec73bbe55bb732a399df7ea387b1/knowledge/topics/swiss.tool_connectors.json) | anzory | 1 | [PR №7](https://github.com/Dizory/MachineMaker19-Research/pull/7) |

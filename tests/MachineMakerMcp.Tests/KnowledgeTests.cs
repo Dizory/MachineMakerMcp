@@ -7,7 +7,7 @@ namespace MachineMakerMcp.Tests;
 
 public class KnowledgeTests
 {
-    const string Commit = "db138c2a53d8015dc0bb2e910065bd94b1ef5aa2";
+    const string Commit = "59021b8153c53e04305fda254332d7764a4595ce";
     const string ChannelCommit = "6c174cd9fd91705df06ff69043a188e9649b1421";
     const string CardCommit = "36a19da14bf751ecc0e20c254f1b0378b060ada3";
     const string FirstTenTopicCommit = "158bb2a434a9e6bbfe7190efc7a5d5d3d3f7be21";
@@ -25,6 +25,7 @@ public class KnowledgeTests
         ["machine.editor_version"] = ("6720aa647c5b126cd40142a4839ceeef54f4625b5343098d34702a845f66b821", "444b783d02a4701551441825b43a06eefb01fc69"),
         ["machine.reference_points"] = ("081772bc4be2c7f4b30390396b43a713a3f148faa6989ee902168a4307e091e3", "351e3f26db2e9e2e7b4a80f16db194a9b7a8e54f"),
         ["osd.no_primitives"] = ("49bfba0a1b590cc2e35d73b911290728c6fe97574c015d62871f0bd083ca3894", OriginalCommit),
+        ["osd.solidcraft_roundtrip"] = ("c0601e0929769118ba737a688274503e52d469e06bc41f9f0291b3141de23e32", "a78fd4039ba5488ddf90b513adfd16915859ba14"),
         ["step.assembly"] = ("318b53c121d3e3ffebe8dcd7bdf63dd8692908c5cad200873028ac6f92392901", SixTopicCommit),
         ["swiss.manual_b"] = ("b9fea671c7fe564a4f8c51f35f835f915b5ff58b8d966310dc1f498fa244ddd8", SixTopicCommit),
         ["swiss.tool_connectors"] = ("94e803acfcf833c9c2cf4e59a6d7a41aee6320ecaa342876d9fa84ab6b584d76", SevenTopicCommit),
@@ -84,6 +85,8 @@ public class KnowledgeTests
         string[] Find(string code) => summaries.Where(pair => pair.Value.GetProperty("codes")
             .EnumerateArray().Any(item => item.GetString() == code)).Select(pair => pair.Key).ToArray();
         Assert.Equal(Id, Assert.Single(Find("OSD_NO_PRIMITIVES")));
+        foreach (var code in new[] { "mesh_fallback", "mesh_repair" })
+            Assert.Equal("osd.solidcraft_roundtrip", Assert.Single(Find(code)));
         Assert.Equal("step.assembly", Assert.Single(Find("converter_error")));
         Assert.Equal("assembly.exchange", Assert.Single(Find("MISSING_AT_EXPORT")));
         foreach (var code in new[] { "card-image-unset", "card-image-missing", "card-group-unset" })
