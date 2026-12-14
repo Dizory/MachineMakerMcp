@@ -19,10 +19,10 @@ internal static class SwissNative
     }
 
     internal sealed record ReadBack(string EditorVersion, bool TurnBlockEnabled, bool AxialBlockEnabled,
-        HolderReadback HolderReadback);
+        HolderReadback HolderReadback, SwissChains? KinematicChains);
 
     internal static async Task<ReadBack> Save(string folder, string id, string guid, double initial,
-        double design, double[] centerInX1Mm, double thicknessMm, SwissTools.ManualB expected)
+        double design, double[] centerInX1Mm, double thicknessMm, SwissTools.ManualB expected, bool includeChains)
     {
         if (!SwissWorker.SupportedAngles(initial, design))
             throw new InvalidDataException(SwissWorker.PrecisionError);
@@ -192,7 +192,8 @@ internal static class SwissNative
         CheckFrame(turn.Node, expected.Lathe7);
         CheckFrame(axial.Node, expected.Axial11);
         // The block flags after loading are distinct from the Tool1.Enabled fields in XML.
-        return new ReadBack(editorVersion, restored.X1TurnBlockNode.Enabled, restored.BTools1BlockNode.Enabled, report);
+        var chains = includeChains ? SwissChains.Read((object)restored, turn.Node, axial.Node) : null;
+        return new ReadBack(editorVersion, restored.X1TurnBlockNode.Enabled, restored.BTools1BlockNode.Enabled, report, chains);
     }
 
     private static void SetPosition(object location, Type vector, double x, double y, double z)

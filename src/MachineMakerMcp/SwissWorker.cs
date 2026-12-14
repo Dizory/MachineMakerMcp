@@ -150,6 +150,11 @@ internal static class SwissWorker
                 editorVersionStatus = "written", editorVerified = false, camVerified = false,
                 motionChecked = false, chChecked = false, inventory
             }, JsonSerializerOptions.Web)!.AsObject();
+            if (job is SwissOsdDraft.Job)
+            {
+                var chains = result.ReadBack.KinematicChains ?? throw new McpException("SWISS_READBACK_FAILED");
+                response["kinematicChains"] = JsonSerializer.SerializeToNode(chains, JsonSerializerOptions.Web);
+            }
             if (plan.Facets is { } facets)
             {
                 response["occurrences"] = JsonSerializer.SerializeToNode(facets.Occurrences, JsonSerializerOptions.Web);
@@ -215,7 +220,7 @@ internal static class SwissWorker
             file.Write(data);
         }
         var readBack = await SwissNative.Save(folder, id, guid, plan.Initial, plan.Design,
-            plan.Center, plan.Thickness, plan.Setup);
+            plan.Center, plan.Thickness, plan.Setup, includeChains: mode == "--swiss-osd-worker");
         var inventory = await SwissOutput.Verify(folder, id, guid, readBack.EditorVersion, plan.Initial, plan.Design,
             plan.Center, plan.Thickness, plan.Images, CancellationToken.None, plan.Setup.Holders);
         Console.WriteLine(JsonSerializer.Serialize(new Receipt(folder, id, guid, readBack, inventory)));
