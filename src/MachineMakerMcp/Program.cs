@@ -13,7 +13,7 @@ if (args is ["--milling-worker"])
             ModelContextProtocol.McpException e when MillingCard.IsError(e.Message) => e.Message,
             InvalidDataException e when MillingWorker.IsReferenceError(e.Message) => e.Message,
             InvalidDataException e when e.Message is "MILLING_INPUT_REJECTED" or "OSD_DIGEST_MISMATCH"
-                or "LAYOUT_FORMAT" or EditorBuild.Error
+                or "LAYOUT_FORMAT" or EditorBuild.Error or MillingInventory.Error
                 or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH"
                 or "OSD_CONTENT_MISMATCH" => e.Message,
             ModelContextProtocol.McpException { Message: "LAYOUT_MANIFEST_MISMATCH" } => "LAYOUT_MANIFEST_MISMATCH",

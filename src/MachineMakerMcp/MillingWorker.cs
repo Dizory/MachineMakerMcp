@@ -103,7 +103,7 @@ internal static class MillingWorker
         try
         {
             var result = await Create(images, output.FullName, id, preview, axisY);
-            Console.WriteLine(JsonSerializer.Serialize(result));
+            Console.WriteLine(JsonSerializer.Serialize(result, JsonSerializerOptions.Web));
         }
         catch
         {
@@ -227,8 +227,10 @@ internal static class MillingWorker
         string xml = Path.Combine(folder, id + ".xml");
         if (!(bool)Call(writer, "SaveToPath", (object)save.GetResultSCCollection(), xml))
             throw new InvalidDataException("SAVE_FAILED");
+        var files = new MillingInventory.Capture(folder, id, images.Keys, preview != null);
         var doc = new XmlDocument { XmlResolver = null };
-        doc.Load(xml);
+        using (var stream = new MemoryStream(await files.Read(id + ".xml"), writable: false))
+            doc.Load(stream);
         var root = doc.SelectSingleNode($"/SCCollection/SCType[@Type='AbstractMachine' and @ID='{id}']");
         if (!(bool)Call(writer, "CheckSchemeContentHash", doc) ||
             root?.SelectSingleNode("GUID/@DefaultValue")?.Value != guid ||
@@ -257,10 +259,9 @@ internal static class MillingWorker
             bool Matches(string key, string expected) =>
                 root.SelectNodes(key)!.Count == 1 && root.SelectSingleNode(key + "/@DefaultValue")?.Value == expected &&
                 Child(ext, (object)load.MachineCollectionItem, key, "GetChildByType")?.DefaultValue == expected;
-            using var savedBitmap = File.OpenRead(bitmap);
+            var savedBitmap = await files.Read(MillingCard.Output);
             if (!Matches("Image", MillingCard.Output) || !Matches("Group", "Milling") ||
-                savedBitmap.Length != preview.Bytes.Length ||
-                Convert.ToHexStringLower(SHA256.HashData(savedBitmap)) != preview.Sha256)
+                !savedBitmap.AsSpan().SequenceEqual(preview.Bytes))
                 throw new ModelContextProtocol.McpException("CARD_READBACK_FAILED");
         }
         var restored = Nodes((object)task.Result[0], parents);
@@ -278,24 +279,24 @@ internal static class MillingWorker
                 continue;
             }
             if (file != Path.Combine(imageFolder, axis + ".osd")) throw new InvalidDataException("IMAGE_PATH");
+            var bytes = await files.Read($"Images/{axis}.osd");
+            MillingImage.Verify(image.Bytes, bytes, image.Matrix);
             if (image.EmptyAxis)
             {
                 // A metadata-only OSD has a pose but no mesh for OSDReader.Read.
-                MillingImage.Verify(image.Bytes, File.ReadAllBytes(file), image.Matrix);
                 dynamic pose = Call(Core(Model + "OSD.OSDReader"), "GetMatrixFromOSD", file);
                 for (int i = 0; i < 16; i++)
                     if (!(Math.Abs((double)pose[i / 4, i % 4] - image.Matrix[i]) <= 1e-8))
                         throw new InvalidDataException("POSE_MISMATCH");
                 continue;
             }
-            var response = await MachineTools.ReadOsd(file, null, CancellationToken.None,
-                data => MillingImage.Verify(image.Bytes, data, image.Matrix));
+            var response = await MachineTools.ReadOsdBytes(bytes, null, CancellationToken.None);
             using var mesh = JsonDocument.Parse(response);
             var saved = mesh.RootElement.GetProperty("matrixRowMajor").Deserialize<double[]>()!;
             if (saved.Length != 16 || saved.Where((x, i) => !(Math.Abs(x - image.Matrix[i]) <= 1e-8)).Any())
                 throw new InvalidDataException("POSE_MISMATCH");
         }
-        return new { id, guid, xml, imageCount = images.Count, readBack = true, editorVersion };
+        return new { id, guid, xml, imageCount = images.Count, readBack = true, editorVersion, inventory = files.Finish() };
     }
 
     // Apply only to the new mechanism. Always verify against the plan, never against a

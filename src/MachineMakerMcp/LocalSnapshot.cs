@@ -21,7 +21,7 @@ internal static class LocalSnapshot
     private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass,
         out FileStandardInfo info, int size);
 
-    internal static async Task<byte[]> Read(string path, string code, CancellationToken token)
+    internal static async Task<byte[]> Read(string path, string code, CancellationToken token, int limit = Limit)
     {
         byte[] bytes;
         try
@@ -37,7 +37,7 @@ internal static class LocalSnapshot
             if (info.NumberOfLinks != 1 || info.Directory != 0 || File.GetAttributes(stream.SafeFileHandle)
                 .HasFlag(FileAttributes.ReparsePoint)) throw new McpException(code + "_PATH");
             long length = stream.Length;
-            if (length > Limit) throw new McpException(code + "_TOO_LARGE");
+            if (length > limit) throw new McpException(code + "_TOO_LARGE");
             bytes = new byte[(int)length];
             await stream.ReadExactlyAsync(bytes, token);
             if (stream.ReadByte() != -1) throw new McpException(code + "_READ_FAILED");

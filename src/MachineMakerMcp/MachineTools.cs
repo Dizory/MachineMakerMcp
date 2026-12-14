@@ -84,29 +84,34 @@ public static class MachineTools
 
     internal static Task<string> ReadOsd(string path, string? expectedHash, CancellationToken cancellationToken,
         Action<ReadOnlySpan<byte>>? verify = null, bool verifyMetadata = false)
-        => WithOsd(path, cancellationToken, async bytes =>
+        => WithOsd(path, cancellationToken, bytes =>
+            ReadOsdBytes(bytes, expectedHash, cancellationToken, verify, verifyMetadata));
+
+    // Called under WithOsd's gate, or in the single-job worker on its bounded output snapshot.
+    internal static async Task<string> ReadOsdBytes(byte[] bytes, string? expectedHash,
+        CancellationToken cancellationToken, Action<ReadOnlySpan<byte>>? verify = null, bool verifyMetadata = false)
+    {
+        if (expectedHash != null && Convert.ToHexStringLower(SHA256.HashData(bytes)) != expectedHash)
+            throw new McpException("OSD_DIGEST_MISMATCH");
+        if (IsMetadataOnly(bytes))
         {
-            if (expectedHash != null && Convert.ToHexStringLower(SHA256.HashData(bytes)) != expectedHash)
-                throw new McpException("OSD_DIGEST_MISMATCH");
-            if (IsMetadataOnly(bytes))
-            {
-                if (verifyMetadata) verify?.Invoke(bytes);
-                throw new McpException("OSD_NO_PRIMITIVES: поток OSD содержит только метаданные без геометрии.");
-            }
-            verify?.Invoke(bytes);
-            var task = (Task)Reader.Value.Invoke(null, [bytes, cancellationToken])!;
-            await task.ConfigureAwait(false);
-            dynamic mesh = task.GetType().GetProperty("Result")!.GetValue(task)!;
-            var matrix = new double[16];
-            for (int i = 0; i < 16; i++) matrix[i] = mesh.Matrix[i / 4, i % 4];
-            return JsonSerializer.Serialize(new
-            {
-                version = (int)mesh.OGLVersion, vertices = (int)mesh.Vertices.Count,
-                normals = (int)mesh.Normals.Count, groups = (int)mesh.GroupedIndicesByColor.Count,
-                lines = (int)mesh.Lines.Count, snaps = (int)mesh.SnapObjects.Count,
-                matrixRowMajor = matrix
-            });
+            if (verifyMetadata) verify?.Invoke(bytes);
+            throw new McpException("OSD_NO_PRIMITIVES: поток OSD содержит только метаданные без геометрии.");
+        }
+        verify?.Invoke(bytes);
+        var task = (Task)Reader.Value.Invoke(null, [bytes, cancellationToken])!;
+        await task.ConfigureAwait(false);
+        dynamic mesh = task.GetType().GetProperty("Result")!.GetValue(task)!;
+        var matrix = new double[16];
+        for (int i = 0; i < 16; i++) matrix[i] = mesh.Matrix[i / 4, i % 4];
+        return JsonSerializer.Serialize(new
+        {
+            version = (int)mesh.OGLVersion, vertices = (int)mesh.Vertices.Count,
+            normals = (int)mesh.Normals.Count, groups = (int)mesh.GroupedIndicesByColor.Count,
+            lines = (int)mesh.Lines.Count, snaps = (int)mesh.SnapObjects.Count,
+            matrixRowMajor = matrix
         });
+    }
 
     internal static int NextRecord(ReadOnlySpan<byte> data, int offset)
     {
