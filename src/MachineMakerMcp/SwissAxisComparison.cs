@@ -6,7 +6,8 @@ namespace MachineMakerMcp;
 internal sealed class SwissAxisComparison
 {
     private sealed record Row(string Role, string ParentRole, string Axis, string Connection,
-        double[] DirectionInBaseAtHome, string Units, double Min, double Max, bool LimitsEnabled, string Control);
+        double[] DirectionInBaseAtHome, string Units, double Min, double Max, bool LimitsEnabled, string Control,
+        double? Home = null, double? Design = null, double? Scale = null, bool? Inverted = null);
 
     private sealed record Difference(string Role, string Field, object Expected, object? Actual);
 
@@ -21,6 +22,7 @@ internal sealed class SwissAxisComparison
         const string error = "SWISS_EXPECTED_AXES_INVALID";
         static bool Invalid(string value) => string.IsNullOrWhiteSpace(value) || value.Length > 128 ||
             value.Any(char.IsControl) || value != value.Trim();
+        static bool Finite(double? value) => value is null || double.IsFinite(value.Value);
 
         if (input.ValueKind != JsonValueKind.Array || input.GetArrayLength() is < 1 or > 256)
             throw new McpException(error);
@@ -30,7 +32,10 @@ internal sealed class SwissAxisComparison
             foreach (var item in input.EnumerateArray())
             {
                 var row = item.Deserialize<Row>(SwissTools.Input) ?? throw new JsonException();
-                if (Invalid(row.Role) || Invalid(row.ParentRole) || Invalid(row.Axis) || Invalid(row.Connection) ||
+                // Only omission skips a check. Explicit null must not silently disable it.
+                if (item.EnumerateObject().Any(p => p.Value.ValueKind == JsonValueKind.Null) ||
+                    !Finite(row.Home) || !Finite(row.Design) || !Finite(row.Scale) ||
+                    Invalid(row.Role) || Invalid(row.ParentRole) || Invalid(row.Axis) || Invalid(row.Connection) ||
                     Invalid(row.Units) || Invalid(row.Control) || !double.IsFinite(row.Min) ||
                     !double.IsFinite(row.Max) || row.Min > row.Max || row.DirectionInBaseAtHome.Length != 3 ||
                     !(Math.Abs(row.DirectionInBaseAtHome.Sum(v => v * v) - 1) <= 1e-8) ||
@@ -81,6 +86,10 @@ internal sealed class SwissAxisComparison
             Check("max", row.Max, joint.Max);
             Check("limitsEnabled", row.LimitsEnabled, joint.LimitsEnabled);
             Check("control", row.Control, joint.Control);
+            if (row.Home is double home) Check("home", home, joint.Home);
+            if (row.Design is double design) Check("design", design, joint.Design);
+            if (row.Scale is double scale) Check("scale", scale, joint.Scale);
+            if (row.Inverted is bool inverted) Check("inverted", inverted, joint.Inverted);
             var direction = joint.DirectionInBaseAtHome;
             if (direction.Length != 3 || !direction.Zip(row.DirectionInBaseAtHome).All(
                     pair => Math.Abs(pair.First - pair.Second) <= 1e-8))
