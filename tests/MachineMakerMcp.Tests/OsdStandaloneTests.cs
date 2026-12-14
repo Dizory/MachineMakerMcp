@@ -116,16 +116,17 @@ public sealed class OsdStandaloneTests
             await Call("inspect_osd_snaps", new { path = allSnaps, snapCount = 513 }, "OSD_PAGE_RANGE");
             await Call("inspect_osd_snaps", new { path = allSnaps, firstSnap = 4 }, "OSD_PAGE_RANGE");
             await Call("inspect_osd_snaps", new { path = allSnaps, sourceSha256 = digest }, "OSD_DIGEST_MISMATCH");
+            double[] deltaRowMajor = [
+                1, 0, 0, 7,
+                0, 0, -1, -11,
+                0, 1, 0, 13,
+                0, 0, 0, 1
+            ];
+            const string transformedDigest = "0ad2e3d523d0650dc7f7978508f004918bceabe8bdb0033b490582250541c9d5";
             await VerifyRigidTransform();
 
             async Task VerifyRigidTransform()
             {
-                double[] deltaRowMajor = [
-                    1, 0, 0, 7,
-                    0, 0, -1, -11,
-                    0, 1, 0, 13,
-                    0, 0, 0, 1
-                ];
                 var original = await File.ReadAllBytesAsync(allSnaps, token);
                 var movedSnaps = await Call("transform_osd", new
                 {
@@ -137,22 +138,12 @@ public sealed class OsdStandaloneTests
                 Assert.False(movedSnaps.GetProperty("requiresReview").GetBoolean());
                 string movedSnapsPath = movedSnaps.GetProperty("path").GetString()!;
                 string movedSnapsHash = movedSnaps.GetProperty("sha256").GetString()!;
-                Assert.Equal("0ad2e3d523d0650dc7f7978508f004918bceabe8bdb0033b490582250541c9d5", movedSnapsHash);
+                Assert.Equal(transformedDigest, movedSnapsHash);
                 byte[] movedBytes = await File.ReadAllBytesAsync(movedSnapsPath, token);
                 Assert.Equal(original[..171], movedBytes[..171]);
                 Assert.Equal(original[299..], movedBytes[299..]);
 
-                var placedSnaps = await Call("inspect_osd_snaps", new
-                {
-                    path = movedSnapsPath, sourceSha256 = movedSnapsHash, placed = true
-                });
-                var records = placedSnaps.GetProperty("records");
-                Assert.Equal(3, records.GetArrayLength());
-                // (18, -29, 53) rotates to (18, -53, -29) before adding the translation.
-                var geometry = records[0].GetProperty("geometry");
-                Assert.Equal(new double[] { 25, -64, -16 }, geometry.GetProperty("position").Deserialize<double[]>());
-                Assert.Equal(new double[] { 0, 0, 1 }, geometry.GetProperty("normal").Deserialize<double[]>());
-                Assert.Equal(new double[] { 0, 0, -1 }, records[0].GetProperty("readerNormal").Deserialize<double[]>());
+                await VerifyPlacedSnaps(movedSnapsPath);
 
                 var movedSc = await Call("export_osd_to_sc", new
                 {
@@ -224,6 +215,21 @@ public sealed class OsdStandaloneTests
                 {
                     path = movedScPath, sourceSha256 = movedScHash, originalPath, originalSha256 = digest, deltaRowMajor
                 }, "OSD_DIGEST_MISMATCH");
+            }
+
+            async Task VerifyPlacedSnaps(string path)
+            {
+                var placedSnaps = await Call("inspect_osd_snaps", new
+                {
+                    path, sourceSha256 = transformedDigest, placed = true
+                });
+                var records = placedSnaps.GetProperty("records");
+                Assert.Equal(3, records.GetArrayLength());
+                // (18, -29, 53) rotates to (18, -53, -29) before adding the translation.
+                var geometry = records[0].GetProperty("geometry");
+                Assert.Equal(new double[] { 25, -64, -16 }, geometry.GetProperty("position").Deserialize<double[]>());
+                Assert.Equal(new double[] { 0, 0, 1 }, geometry.GetProperty("normal").Deserialize<double[]>());
+                Assert.Equal(new double[] { 0, 0, -1 }, records[0].GetProperty("readerNormal").Deserialize<double[]>());
             }
 
             string reference = Path.Combine(folder.FullName, "tetra.osd");
@@ -325,6 +331,137 @@ public sealed class OsdStandaloneTests
             Assert.Equal("EMPTY_AXIS", package.GetProperty("entries")[1].GetProperty("status").GetString());
             var manifest = package.GetProperty("manifestPath").GetString()!;
             Assert.Equal(placed[..299], await File.ReadAllBytesAsync(Path.Combine(Path.GetDirectoryName(manifest)!, "part-0002.osd"), token));
+            await VerifyPackagePlacements();
+
+            async Task VerifyPackagePlacements()
+            {
+                const string tool = "create_osd_package";
+                byte[] originalSnaps = await File.ReadAllBytesAsync(allSnaps, token);
+                byte[] originalAxis = await File.ReadAllBytesAsync(empty, token);
+                var transformed = new { path = allSnaps, sourceSha256 = snapsDigest, deltaRowMajor };
+                var untouched = new { path = allSnaps, sourceSha256 = snapsDigest };
+                object[] items = [transformed, axis, untouched];
+                var result = await Call(tool, new { items, units = "mm", placementFrame = "node-local" });
+                string manifestPath = result.GetProperty("manifestPath").GetString()!;
+                string packageDirectory = Path.GetDirectoryName(manifestPath)!;
+                Assert.Equal(folder.FullName, Path.GetDirectoryName(packageDirectory));
+                string manifestSha256 = result.GetProperty("manifestSha256").GetString()!;
+                byte[] manifestBytes = await File.ReadAllBytesAsync(manifestPath, token);
+                Assert.Equal(OsdTools.Hash(manifestBytes), manifestSha256);
+                using var packageManifest = JsonDocument.Parse(manifestBytes);
+                var models = packageManifest.RootElement.GetProperty("models");
+                var entries = result.GetProperty("entries");
+                Assert.Equal(3, entries.GetArrayLength());
+                Assert.Equal(entries.GetArrayLength(), models.GetArrayLength());
+
+                double[][] matrices =
+                [
+                    [0,-1,0,27, 0,0,-1,-61, 1,0,0,-17, 0,0,0,1],
+                    [1,0,0,20, 0,1,0,-30, 0,0,1,50, 0,0,0,1],
+                    [0,-1,0,20, 1,0,0,-30, 0,0,1,50, 0,0,0,1]
+                ];
+                string[] targets = ["Base", "Y", "Z"];
+                var bindings = targets.Select((target, i) => new { nodeId = $"/Items/{i}", target }).ToArray();
+                for (int i = 0; i < entries.GetArrayLength(); i++)
+                {
+                    var entry = entries[i];
+                    string file = $"part-{i + 1:D4}.osd";
+                    string sourceHash = i == 1 ? axis.sourceSha256 : snapsDigest;
+                    string outputHash = i == 0 ? transformedDigest : sourceHash;
+                    Assert.Equal(bindings[i].nodeId, entry.GetProperty("nodeId").GetString());
+                    Assert.Equal(file, entry.GetProperty("file").GetString());
+                    Assert.Equal(sourceHash, entry.GetProperty("sourceSha256").GetString());
+                    Assert.Equal(outputHash, entry.GetProperty("sha256").GetString());
+                    Assert.Equal(i == 1 ? "EMPTY_AXIS" : "ok", entry.GetProperty("status").GetString());
+                    Assert.Equal(i == 1 ? 0 : 3, entry.GetProperty("snapCount").GetInt32());
+                    Assert.Equal(matrices[i], entry.GetProperty("matrixRowMajor").Deserialize<double[]>());
+                    Assert.Equal(file, models[i].GetProperty("path").GetString());
+                    Assert.Equal(outputHash, models[i].GetProperty("sha256").GetString());
+
+                    string resultPath = Path.Combine(packageDirectory, file);
+                    byte[] content = await File.ReadAllBytesAsync(resultPath, token);
+                    Assert.Equal(outputHash, OsdTools.Hash(content));
+                    if (i == 0)
+                    {
+                        Assert.Equal(originalSnaps[299..], content[299..]);
+                        await VerifyPlacedSnaps(resultPath);
+                    }
+                    else
+                        Assert.Equal(i == 1 ? originalAxis : originalSnaps, content);
+                }
+
+                var layout = new
+                {
+                    manifestSha256,
+                    nodes = new[]
+                    {
+                        new { id = "Base", parent = (string?)null },
+                        new { id = "Y", parent = (string?)"Base" },
+                        new { id = "X", parent = (string?)"Y" },
+                        new { id = "Z", parent = (string?)"Base" }
+                    },
+                    bindings
+                };
+                var preview = await Call("preview_machine_layout", new { path = manifestPath, layout });
+                var assignments = preview.GetProperty("assignments");
+                Assert.Equal(bindings.Length, assignments.GetArrayLength());
+                for (int i = 0; i < bindings.Length; i++)
+                {
+                    Assert.Equal(bindings[i].nodeId, assignments[i].GetProperty("nodeId").GetString());
+                    Assert.Equal(bindings[i].target, assignments[i].GetProperty("target").GetString());
+                    Assert.Equal(entries[i].GetProperty("file").GetString(),
+                        assignments[i].GetProperty("model").GetString());
+                }
+
+                // Declaring the frame only changes which pose plan is returned, never the OSD or manifest.
+                Assert.Equal(JsonValueKind.Null, result.GetProperty("assemblyPoses").ValueKind);
+                Assert.Equal(JsonValueKind.Null, result.GetProperty("basePoses").ValueKind);
+                var poses = result.GetProperty("poses");
+                await Call("preview_machine_placements", new { path = manifestPath, layout, poses });
+                static double[] MatrixAt(JsonElement plan, int index) =>
+                    plan.GetProperty("placements")[index].GetProperty("matrixRowMajor").Deserialize<double[]>()!;
+                for (int i = 0; i < matrices.Length; i++)
+                    Assert.Equal(matrices[i], MatrixAt(poses, i));
+                var asBase = await Call(tool, new { items, units = "mm", placementFrame = "Base" });
+                Assert.Equal(manifestSha256, asBase.GetProperty("manifestSha256").GetString());
+                Assert.Equal(JsonValueKind.Null, asBase.GetProperty("poses").ValueKind);
+                var localBase = await Call("localize_milling_poses", new
+                {
+                    path = asBase.GetProperty("manifestPath"), layout, basePoses = asBase.GetProperty("basePoses")
+                });
+                Assert.Equal(-350d, MatrixAt(localBase.GetProperty("poses"), 2)[11]);
+                Assert.Equal(matrices[0], MatrixAt(localBase.GetProperty("poses"), 0));
+                var asAssembly = await Call(tool, new { items, units = "mm", placementFrame = "assembly-zero" });
+                Assert.Equal(manifestSha256, asAssembly.GetProperty("manifestSha256").GetString());
+                Assert.Equal(JsonValueKind.Null, asAssembly.GetProperty("poses").ValueKind);
+                var localized = await Call("localize_assembly_poses", new
+                {
+                    path = asAssembly.GetProperty("manifestPath"), layout,
+                    assemblyPoses = asAssembly.GetProperty("assemblyPoses"),
+                    referencePoints = new
+                    {
+                        units = "mm", frame = "assembly-zero", spindleFace = new[] {1,2,3}, tableCenter = new[] {4,5,6}
+                    }
+                });
+                Assert.Equal(-20d, MatrixAt(localized.GetProperty("poses"), 0)[11]);
+                Assert.Equal(44d, MatrixAt(localized.GetProperty("poses"), 1)[11]);
+                Assert.Equal(47d, MatrixAt(localized.GetProperty("poses"), 2)[11]);
+                Assert.Equal(JsonValueKind.Null, package.GetProperty("poses").ValueKind);
+                var existingDirectories = Directory.GetDirectories(folder.FullName, "*", SearchOption.AllDirectories)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                double[] invalidDelta = (double[])deltaRowMajor.Clone();
+                invalidDelta[0] = 2;
+                var invalidLast = new { path = allSnaps, sourceSha256 = snapsDigest, deltaRowMajor = invalidDelta };
+                await Call(tool, new { items = new object[] { transformed, axis, invalidLast }, units = "mm" },
+                    "OSD_DELTA_MATRIX");
+                await Call(tool, new { items, placementFrame = "Base" }, "OSD_PACKAGE_UNITS");
+                await Call(tool, new { items, units = "mm", placementFrame = "wrong" }, "OSD_PACKAGE_FRAME");
+                Assert.DoesNotContain(Directory.GetDirectories(folder.FullName, "*", SearchOption.AllDirectories),
+                    directory => !existingDirectories.Contains(directory));
+                Assert.Equal(originalSnaps, await File.ReadAllBytesAsync(allSnaps, token));
+                Assert.Equal(originalAxis, await File.ReadAllBytesAsync(empty, token));
+            }
+
             string xml = Path.Combine(folder.FullName, "model.xml");
             await File.WriteAllTextAsync(xml,
                 "<Schema><X ID='X'><ImageFile DefaultValue='source.osd'/></X><Y ID='Y'><ImageFile DefaultValue='source.osd'/></Y></Schema>", token);

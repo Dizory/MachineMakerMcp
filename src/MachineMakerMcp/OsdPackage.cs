@@ -5,25 +5,34 @@ using ModelContextProtocol.Server;
 
 namespace MachineMakerMcp;
 
-public sealed record OsdPackageItem(string Path, string SourceSha256, bool AllowEmptyAxis = false);
+public sealed record OsdPackageItem(string Path, string SourceSha256, bool AllowEmptyAxis = false,
+    double[]? DeltaRowMajor = null);
 
 public static partial class OsdTools
 {
     private sealed record PackageEntry(string NodeId, string File, string Sha256, string Status,
-        double[] MatrixRowMajor);
+        double[] MatrixRowMajor, string SourceSha256, bool DeltaApplied, int SnapCount);
     private sealed record PackageNode(string Id, string? Parent, string? Name, string? Model);
 
     [McpServerTool(Name = "create_osd_package", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Скопировать до 64 локальных OSD в новый каталог и создать манифест mm.assembly/1 для preview_machine_layout. " +
-        "Порядок и повторные вхождения сохраняются. Суммарный размер до 96 МиБ.")]
+     Description("Собрать до 64 локальных OSD в новый каталог и создать манифест mm.assembly/1 для preview_machine_layout. " +
+        "Каждое вхождение можно независимо повернуть и перенести с сохранением Snap. Суммарный размер до 96 МиБ.")]
     public static Task<string> CreatePackage(
-        [Description("Массив {path,sourceSha256,allowEmptyAxis}. Для OSD оси без сетки явно задайте allowEmptyAxis=true.")]
+        [Description("Массив {path,sourceSha256,allowEmptyAxis?,deltaRowMajor?}. Для пустой оси явно задайте allowEmptyAxis=true. " +
+            "Необязательная жёсткая матрица 4×4 по строкам действует слева на исходную Matrix в единицах OSD. " +
+            "В matrixRowMajor ответа эта дельта уже учтена.")]
         OsdPackageItem[] items,
         [Description("mm, если миллиметры подтверждены, иначе unknown.")] string units = "unknown",
+        [Description("Задайте только при известных итоговых системах координат и units=mm. " +
+            "node-local возвращает poses в локальных системах назначенных узлов, Base — basePoses для localize_milling_poses, " +
+            "assembly-zero — assemblyPoses для localize_assembly_poses. Без поля план поз не формируется.")]
+        string? placementFrame = null,
         CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
     {
-        if (units is not ("mm" or "unknown"))
+        if (units is not ("mm" or "unknown") || (placementFrame != null && units != "mm"))
             throw new McpException("OSD_PACKAGE_UNITS");
+        if (placementFrame is not (null or "node-local" or "Base" or "assembly-zero"))
+            throw new McpException("OSD_PACKAGE_FRAME");
         if (items is not { Length: >= 1 and <= 64 })
             throw new McpException("OSD_PACKAGE_ITEM_COUNT");
 
@@ -40,7 +49,14 @@ public static partial class OsdTools
                 throw new McpException("OSD_PACKAGE_SIZE");
             total += bytes.Length;
 
-            var info = OsdExchange.Read(bytes, cancellationToken, out _);
+            // Every occurrence starts from its pinned source, even when the path repeats.
+            OsdExchange.Summary info;
+            if (item.DeltaRowMajor is { } delta)
+                bytes = OsdRigid.Apply(bytes, delta, cancellationToken, out info);
+            else
+                info = OsdExchange.Read(bytes, cancellationToken, out _);
+            if (placementFrame != null && !AssemblyTools.IsRigid(info.matrixRowMajor))
+                throw new McpException("OSD_SOURCE_MATRIX");
             string status;
             if (info.metadataOnly)
             {
@@ -60,10 +76,15 @@ public static partial class OsdTools
             entries[i] = new(
                 FormattableString.Invariant($"/Items/{i}"),
                 FormattableString.Invariant($"part-{i + 1:D4}.osd"),
-                info.sha256, status, info.matrixRowMajor);
+                info.sha256, status, info.matrixRowMajor, item.SourceSha256,
+                item.DeltaRowMajor != null, info.snapCount);
             copies[i] = bytes;
         }
 
+        // The frame is an explicit declaration about the output coordinates. It does not
+        // imply a machine offset or a second transformation of the model.
+        var placements = placementFrame == null ? null : entries
+            .Select(entry => new AssemblyTools.Placement(entry.NodeId, entry.MatrixRowMajor)).ToArray();
         PackageNode[] nodes =
         [
             new("", null, null, null),
@@ -101,6 +122,10 @@ public static partial class OsdTools
                 manifestSha256,
                 units,
                 entries,
+                placementFrame,
+                poses = placementFrame == "node-local" ? new { units, placements } : null,
+                basePoses = placementFrame == "Base" ? new { units, frame = placementFrame, placements } : null,
+                assemblyPoses = placementFrame == "assembly-zero" ? new { units, frame = placementFrame, placements } : null,
                 warning = "Проверьте привязки вхождений к узлам станка через preview_machine_layout.",
                 camVerified = false
             };
