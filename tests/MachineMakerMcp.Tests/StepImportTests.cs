@@ -9,6 +9,10 @@ public sealed class StepImportTests : IDisposable
     private const string PairDigest = "ba441a7c8096fdaf5e0a82a1860688ba11be547af091eb50131e10b2ef5db2e0";
     private const string PairCentimetresDigest = "a9d85e3bbdb4fc190ef883058bfea3fdd08f1b7519cc421fb61e348d92c6fa59";
     private const string PairMetresDigest = "20d1aebcb24b5ae5657fd4c8c1f5d0884e65dacff328edc54a8474dcfc1577a8";
+    private const string TwinCentimetresCD = "e088ee606236ea1990f43f3464501fc15abfb0b926cfbfed15f976d665c1341b";
+    private const string TwinCentimetresDC = "1a283b28d2d2c5eb35e860b5f292cc289e6ae455ab4133ecf381f029a7aabdc3";
+    private const string TwinMetresCD = "eaf65756e92a8ba264f21d8788e24e7488acdd56833e1ced542ca8c157268b39";
+    private const string TwinMetresDC = "cdb20163ceb01925551fb6540a75172deaa09e61ff55f5a36f17a0dfab0a04b0";
     private const string FirstModel = "0123456789abcdef0123456789abcdef.OSD";
     private const string SecondModel = "fedcba9876543210fedcba9876543210.OSD";
     private static readonly string UnrelatedDigest = new('0', 64);
@@ -103,6 +107,78 @@ public sealed class StepImportTests : IDisposable
         var otherVersion = version == "19" ? "20" : "19";
         Assert.Throws<InvalidDataException>(() => StepWorker.BuildManifest(folder.FullName, otherVersion, digest));
         Assert.Throws<InvalidDataException>(() => StepWorker.BuildManifest(folder.FullName, version, UnrelatedDigest));
+    }
+
+    [Theory]
+    [InlineData(TwinCentimetresCD, 4998, 4992)]
+    [InlineData(TwinCentimetresDC, 4998, 4992)]
+    [InlineData(TwinMetresCD, 4992, 4998)]
+    [InlineData(TwinMetresDC, 4992, 4998)]
+    public void TwinUnitVariantsRequireTheirExactPinnedLengths(string digest, int length, int otherVariantLength)
+    {
+        Assert.True(StepWorker.Supports(digest, length));
+        Assert.False(StepWorker.Supports(digest, length - 1));
+        Assert.False(StepWorker.Supports(digest, length + 1));
+        Assert.False(StepWorker.Supports(digest, otherVariantLength));
+        Assert.False(StepWorker.Supports(UnrelatedDigest, length));
+    }
+
+    [Theory]
+    [InlineData(TwinCentimetresCD, "CD", "19", 10)]
+    [InlineData(TwinCentimetresDC, "DC", "19", 10)]
+    [InlineData(TwinMetresCD, "CD", "19", 10)]
+    [InlineData(TwinMetresDC, "DC", "19", 10)]
+    [InlineData(TwinCentimetresCD, "CD", "20", 14)]
+    [InlineData(TwinCentimetresDC, "DC", "20", 14)]
+    [InlineData(TwinMetresCD, "CD", "20", 14)]
+    [InlineData(TwinMetresDC, "DC", "20", 14)]
+    public void TwinUnitVariantsKeepTheVersionTreeAndUnknownManifestUnits(
+        string digest, string occurrenceOrder, string version, int nodeCount)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var export = folder.CreateSubdirectory("export");
+        File.WriteAllText(Path.Combine(folder.FullName, "pair.step"), "Synthetic source");
+        string[] models = [FirstModel, SecondModel, new string('a', 32) + ".OSD", new string('b', 32) + ".OSD"];
+        foreach (var model in models)
+            File.WriteAllText(Path.Combine(export.FullName, model), "Synthetic model");
+
+        object c = Branch("C", models[0], models[1]);
+        object d = Branch("D", models[2], models[3]);
+        object[] branches = occurrenceOrder == "CD" ? [c, d] : [d, c];
+        var expectedModels = occurrenceOrder == "CD" ? models : new[] { models[2], models[3], models[0], models[1] };
+        var tree = Node("Assembly", "", new[] { Node("Twin", "", branches) });
+        File.WriteAllBytes(Path.Combine(export.FullName, "pair.step.JSON"), JsonSerializer.SerializeToUtf8Bytes(tree));
+
+        using var manifest = JsonDocument.Parse(StepWorker.BuildManifest(folder.FullName, version, digest));
+        var root = manifest.RootElement;
+        Assert.Equal("mm.assembly/1", root.GetProperty("schema").GetString());
+        Assert.Equal("unknown", root.GetProperty("units").GetString());
+        Assert.Equal(expectedModels, root.GetProperty("models").EnumerateArray()
+            .Select(model => model.GetProperty("path").GetString()!).ToArray());
+        var nodes = root.GetProperty("nodes");
+        Assert.Equal(nodeCount, nodes.GetArrayLength());
+        Assert.Equal(expectedModels, nodes.EnumerateArray()
+            .Where(node => node.GetProperty("model").ValueKind != JsonValueKind.Null)
+            .Select(node => node.GetProperty("model").GetString()!).ToArray());
+
+        var otherVersion = version == "19" ? "20" : "19";
+        Assert.Throws<InvalidDataException>(() => StepWorker.BuildManifest(folder.FullName, otherVersion, digest));
+        Assert.Throws<InvalidDataException>(() => StepWorker.BuildManifest(folder.FullName, "21", digest));
+        Assert.Throws<InvalidDataException>(() => StepWorker.BuildManifest(folder.FullName, version, UnrelatedDigest));
+        File.Delete(Path.Combine(export.FullName, models[3]));
+        Assert.Throws<InvalidDataException>(() => StepWorker.BuildManifest(folder.FullName, version, digest));
+
+        object Branch(string name, string first, string second) =>
+            Node(name, "", new[] { Node("Pair", "", new[] { Part("A", first), Part("B", second) }) });
+
+        object Part(string name, string model)
+        {
+            var part = Node(name, model, "");
+            return version == "19" ? part : Node(name, "", new[] { part });
+        }
+
+        static object Node(string name, string model, object items) => new { Name = name, Model = model, Items = items };
     }
 
     [Fact]

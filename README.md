@@ -102,9 +102,9 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 ## Экспериментальный импорт STEP в MM-09
 
-В ветке `integration/mm-tools-v1` инструмент `import_step_assembly(path, sourceSha256)` принимает **только пять синтетических файлов**. [Pair](https://github.com/Dizory/MachineMaker19-Research/blob/8356091490c54f771b95cc64e8c267d55696e4d9/contracts/layout/pair.step) содержит два вхождения и доступен в трёх вариантах единицы длины. [Twin CD и DC](https://github.com/Dizory/MachineMaker19-Research/blob/8356091490c54f771b95cc64e8c267d55696e4d9/contracts/layout/README.md#два-порядка-twin-через-c) содержат по четыре вхождения в разном порядке. Произвольные CAD-файлы пока не поддерживаются. Для пробы нужны Windows x64, запуск сервера через `dotnet` и одна из двух проверенных OSDMaker.dll в штатном каталоге MachineMaker под ProgramData. Проверены установки 19.11.0 и 20.4.1. Версию 20 выбирают до запуска сервера через `MM19_HOME`.
+В ветке `integration/mm-tools-v1` инструмент `import_step_assembly(path, sourceSha256)` принимает **только девять синтетических файлов**. [Pair](https://github.com/Dizory/MachineMaker19-Research/blob/8356091490c54f771b95cc64e8c267d55696e4d9/contracts/layout/pair.step) содержит два вхождения и доступен в трёх вариантах единицы длины. [Twin CD и DC](https://github.com/Dizory/MachineMaker19-Research/blob/8356091490c54f771b95cc64e8c267d55696e4d9/contracts/layout/README.md#два-порядка-twin-через-c) содержат по четыре вхождения в разном порядке. У каждого варианта доступны три масштаба. Произвольные CAD-файлы пока не поддерживаются. Для пробы нужны Windows x64, запуск сервера через `dotnet` и одна из двух проверенных OSDMaker.dll в штатном каталоге MachineMaker под ProgramData. Проверены установки 19.11.0 и 20.4.1. Версию 20 выбирают до запуска сервера через `MM19_HOME`.
 
-Для [генератора Pair](https://github.com/Dizory/MachineMaker19-Research/blob/6e21f731ff07a8f605c2f49d5af176a1b263acb4/tools/step_pair.py) подходят следующие входы. При записи используйте исходные байты, например `Path("Pair-cm.step").write_bytes(step_assembly("cm"))`.
+Для [генератора Pair и Twin](https://github.com/Dizory/MachineMaker19-Research/blob/4c04fd20ab69374e9afcd861b12b59b5a65439ae/tools/step_pair.py) подходят следующие входы. При записи используйте исходные байты, например `Path("Pair-cm.step").write_bytes(step_assembly("cm"))`.
 
 | Вызов | Байты STEP | SHA-256 |
 |---|---:|---|
@@ -112,7 +112,18 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 | `step_assembly("cm")` | 3757 | `a9d85e3bbdb4fc190ef883058bfea3fdd08f1b7519cc421fb61e348d92c6fa59` |
 | `step_assembly("m")` | 3751 | `20d1aebcb24b5ae5657fd4c8c1f5d0884e65dacff328edc54a8474dcfc1577a8` |
 
-У этих трёх образцов конвертер уже учёл масштаб в вершинах OSD и переносах. Ребро длиной 5 во входном STEP получило длину 5, 50 или 5000 соответственно. Повторно умножать координаты не нужно. Дерево и имена моделей совпадают, поэтому проверяйте хеши всех файлов. У всех пяти образцов импорт сохраняет `units=unknown`.
+Для Twin используйте `step_assembly(unit, nested=True, reverse_root=reverse)`. Перестановка меняет соответствие между путями и деталями. Для каждого нового импорта заново проверьте геометрию, назначения и хеш манифеста.
+
+| unit | Порядок | reverse | Байты STEP | SHA-256 |
+|---|---|---|---:|---|
+| `mm` | CD | `False` | 4998 | `8bae99c6ddae43a9904cf45b4a56e4a44ee44e2850f580bfe159c07ef1dff4fa` |
+| `mm` | DC | `True` | 4998 | `4c2e763240e47b81ec93aa621cd5a10544b3a0da5eac1bced3114508ffd57a54` |
+| `cm` | CD | `False` | 4998 | `e088ee606236ea1990f43f3464501fc15abfb0b926cfbfed15f976d665c1341b` |
+| `cm` | DC | `True` | 4998 | `1a283b28d2d2c5eb35e860b5f292cc289e6ae455ab4133ecf381f029a7aabdc3` |
+| `m` | CD | `False` | 4992 | `eaf65756e92a8ba264f21d8788e24e7488acdd56833e1ced542ca8c157268b39` |
+| `m` | DC | `True` | 4992 | `cdb20163ceb01925551fb6540a75172deaa09e61ff55f5a36f17a0dfab0a04b0` |
+
+Во всех девяти примерах конвертер учёл масштаб в вершинах OSD и переносах. Ребро длиной 5 во входном STEP получило длину 5, 50 или 5000 мм соответственно. Повторно умножать координаты не нужно. Импорт сохраняет `units=unknown`. Сначала измерьте геометрию, затем подтвердите миллиметры в отдельной копии.
 
 Для [исходного Pair](https://github.com/Dizory/MachineMaker19-Research/raw/8356091490c54f771b95cc64e8c267d55696e4d9/contracts/layout/pair.step) длиной 3757 байтов укажите свой абсолютный локальный путь. Сохраните исходные переводы строк.
 

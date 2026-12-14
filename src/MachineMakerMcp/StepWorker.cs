@@ -16,6 +16,11 @@ internal static class StepWorker
     private const string PairM = "20d1aebcb24b5ae5657fd4c8c1f5d0884e65dacff328edc54a8474dcfc1577a8";
     private const string TwinCD = "8bae99c6ddae43a9904cf45b4a56e4a44ee44e2850f580bfe159c07ef1dff4fa";
     private const string TwinDC = "4c2e763240e47b81ec93aa621cd5a10544b3a0da5eac1bced3114508ffd57a54";
+    private const string TwinCmCD = "e088ee606236ea1990f43f3464501fc15abfb0b926cfbfed15f976d665c1341b";
+    private const string TwinCmDC = "1a283b28d2d2c5eb35e860b5f292cc289e6ae455ab4133ecf381f029a7aabdc3";
+    private const string TwinMCD = "eaf65756e92a8ba264f21d8788e24e7488acdd56833e1ced542ca8c157268b39";
+    private const string TwinMDC = "cdb20163ceb01925551fb6540a75172deaa09e61ff55f5a36f17a0dfab0a04b0";
+    internal const int SourceLimit = 4998;
     private const int FileLimit = 4 * 1024 * 1024;
     private const int LogLimit = 65_536;
     private const uint SearchUserDirectories = 0x400;
@@ -27,26 +32,31 @@ internal static class StepWorker
         "pair.step (LogSTEP).txt", "pair (LogSTEP).txt"
     };
 
-    private static int SourceLength(string digest) => digest switch
+    private static (int Length, int Models, int Nodes19, int Nodes20) Fixture(string digest) => digest switch
     {
-        Pair or PairCm => 3757,
-        PairM => 3751,
-        TwinCD or TwinDC => 4998,
-        _ => 0
+        Pair or PairCm => (3757, 2, 4, 6),
+        PairM => (3751, 2, 4, 6),
+        TwinCD or TwinDC or TwinCmCD or TwinCmDC => (SourceLimit, 4, 10, 14),
+        TwinMCD or TwinMDC => (4992, 4, 10, 14),
+        _ => default
     };
 
-    internal static bool Supports(string digest, int length) => length > 0 && SourceLength(digest) == length;
+    internal static bool Supports(string digest, int length) => length > 0 && Fixture(digest).Length == length;
 
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
-    private static (int Models, int Nodes) Shape(string version, string digest) => (version, digest) switch
+    private static (int Models, int Nodes) Shape(string version, string digest)
     {
-        ("19", Pair or PairCm or PairM) => (2, 4),
-        ("20", Pair or PairCm or PairM) => (2, 6),
-        ("19", TwinCD or TwinDC) => (4, 10),
-        ("20", TwinCD or TwinDC) => (4, 14),
-        _ => throw new InvalidDataException()
-    };
+        var (length, models, nodes19, nodes20) = Fixture(digest);
+        if (length == 0)
+            throw new InvalidDataException();
+        return version switch
+        {
+            "19" => (models, nodes19),
+            "20" => (models, nodes20),
+            _ => throw new InvalidDataException()
+        };
+    }
 
     internal static int Run(string version, string sourceSha256)
     {
@@ -84,7 +94,7 @@ internal static class StepWorker
 
     private static string VerifySource(string job, string expectedDigest)
     {
-        int length = SourceLength(expectedDigest);
+        int length = Fixture(expectedDigest).Length;
         if (length == 0)
             throw new InvalidDataException();
         string path = LocalSnapshot.LocalPath(Path.Combine(job, "pair.step"), "STEP_PATH");

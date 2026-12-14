@@ -18,8 +18,9 @@ public static class StepTools
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     [McpServerTool(Name = "import_step_assembly", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Экспериментальный импорт только пяти контрольных STEP Pair (мм, см, м) и Twin CD/DC на проверенных " +
-        "сборках 19 и 20. Манифест и OSD временные до конца сеанса. Единицы неизвестны. Для проверки " +
+     Description("Экспериментальный импорт только девяти контрольных STEP на проверенных сборках 19 и 20. " +
+        "Поддерживаются Pair, Twin CD и Twin DC в мм, см и м. Манифест и OSD временные до конца сеанса. " +
+        "Единицы неизвестны. Для проверки " +
         "передайте manifestPath и layout.manifestSha256 в inspect_machine_layout.")]
     public static async Task<string> ImportStepAssembly(
         [Description("Абсолютный локальный путь к контрольному .step или .stp")] string path,
@@ -40,7 +41,7 @@ public static class StepTools
             try { local = LocalSnapshot.LocalPath(path, "STEP_PATH"); }
             catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
             { throw new McpException("STEP_NOT_FOUND"); }
-            var input = await LocalSnapshot.Read(local, "STEP", cancellationToken, 4998);
+            var input = await LocalSnapshot.Read(local, "STEP", cancellationToken, StepWorker.SourceLimit);
             if (Digest(input) != sourceSha256) throw new McpException("STEP_DIGEST_MISMATCH");
             if (!StepWorker.Supports(sourceSha256, input.Length)) throw new McpException("STEP_FIXTURE_REQUIRED");
             return await Import(input, sourceSha256, Installation(), cancellationToken);
