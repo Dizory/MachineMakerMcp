@@ -23,7 +23,7 @@ internal static class SwissNative
 
     internal static async Task<ReadBack> Save(string folder, string id, string guid, double initial,
         double design, double[] centerInX1Mm, double thicknessMm, SwissTools.ManualB expected, bool includeChains,
-        bool includeSpindles)
+        bool includeSpindles, string[] nodeRoles)
     {
         if (!SwissWorker.SupportedAngles(initial, design))
             throw new InvalidDataException(SwissWorker.PrecisionError);
@@ -114,6 +114,12 @@ internal static class SwissNative
         {
             AssignImage(machine.C1, "AxisC1.osd");
             AssignImage(machine.C2, "AxisC2.osd");
+        }
+        foreach (var role in nodeRoles)
+        {
+            dynamic kind = Enum.Parse(roleType, role);
+            dynamic node = role == "Base" ? machine.BaseNode : machine.GetNodeByNodeType(kind);
+            AssignImage(node, SwissImageNodes.Stem(role) + ".osd");
         }
 
         Call(swissData, "SaveSwiss2FBMachine", (object)schema, presenter);

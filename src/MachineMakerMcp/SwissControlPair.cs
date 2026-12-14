@@ -6,17 +6,21 @@ namespace MachineMakerMcp;
 internal static class SwissControlPair
 {
     // Both sides derive the same pinned control images. No user model or file path is part of this request.
-    internal sealed record SkeletonJob(JsonElement Setup, bool IncludeSpindles);
+    internal sealed record SkeletonJob(JsonElement Setup, bool IncludeSpindles, string[] NodeRoles);
 
     internal static SwissWorker.Plan Prepare(SkeletonJob request, CancellationToken token)
     {
+        SwissImageNodes.Validate(request.NodeRoles);
         var fixture = Create(request.Setup, token);
         var plan = SwissOsdDraft.Prepare(fixture, token);
-        if (!request.IncludeSpindles) return plan;
-        // The original snapshots already have their distinct test poses in the two rotary frames.
-        plan.Images.Add("AxisC1", fixture.Images[0]);
-        plan.Images.Add("AxisC2", fixture.Images[1]);
-        return plan with { IncludeSpindles = true };
+        if (request.IncludeSpindles)
+        {
+            plan.Images.Add("AxisC1", fixture.Images[0]);
+            plan.Images.Add("AxisC2", fixture.Images[1]);
+        }
+        foreach (var role in request.NodeRoles)
+            plan.Images.Add(SwissImageNodes.Stem(role), SwissImageNodes.ControlImage(role, fixture.Images[0], token));
+        return plan with { IncludeSpindles = request.IncludeSpindles, NodeRoles = request.NodeRoles };
     }
 
     internal static SwissOsdDraft.Job Create(JsonElement setup, CancellationToken token)

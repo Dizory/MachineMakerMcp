@@ -78,6 +78,59 @@ public sealed class SwissSpindleImagesTests
         }
     }
 
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("""[null]""")]
+    [InlineData("""[{"role":"Y2","path":"a.osd","frame":"node-local","units":"mm"}]""")]
+    [InlineData("""[{"role":"Y2","path":"a.osd","sourceSha256":"x","frame":"node-local","units":"mm","axis":"Y2"}]""")]
+    [InlineData("""[{"role":"Y2","role":"Y1","path":"a.osd","sourceSha256":"x","frame":"node-local","units":"mm"}]""")]
+    [InlineData("""[{"role":"Y2","path":"a.osd","sourceSha256":"x","frame":"axis-local","units":"mm"}]""")]
+    [InlineData("""[{"role":"Y2","path":"a.osd","sourceSha256":"x","frame":"node-local","units":"inch"}]""")]
+    [InlineData("""[{"role":"base","path":"a.osd","sourceSha256":"x","frame":"node-local","units":"mm"}]""")]
+    [InlineData("""[{"role":"C1","path":"a.osd","sourceSha256":"x","frame":"node-local","units":"mm"}]""")]
+    [InlineData("""[{"role":"Y2","path":"a.osd","sourceSha256":"x","frame":"node-local","units":"mm"},{"role":"Y2","path":"b.osd","sourceSha256":"x","frame":"node-local","units":"mm"}]""")]
+    public async Task RejectsInvalidNodeImages(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var error = await Assert.ThrowsAsync<McpException>(() =>
+            OsdTools.ReadSwissNodeImages(document.RootElement, default));
+        Assert.Equal("SWISS_NODE_IMAGES_INVALID", error.Message);
+    }
+
+    [Fact]
+    public async Task ReturnsNodeImageSubsetInOrdinalRoleOrder()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var folder = Directory.CreateTempSubdirectory("mm-node-image-test-");
+        string basePath = Path.Combine(folder.FullName, "base.osd");
+        string y2Path = Path.Combine(folder.FullName, "y2.osd");
+        try
+        {
+            byte[] baseImage = Osd(1, empty: false);
+            byte[] y2Image = Osd(-2, empty: true);
+            await File.WriteAllBytesAsync(basePath, baseImage);
+            await File.WriteAllBytesAsync(y2Path, y2Image);
+            var input = JsonSerializer.SerializeToElement(new object[]
+            {
+                new { role = "Y2", path = y2Path, sourceSha256 = OsdTools.Hash(y2Image),
+                    frame = "node-local", units = "mm", allowEmptyAxis = true },
+                new { role = "Base", path = basePath, sourceSha256 = OsdTools.Hash(baseImage),
+                    frame = "node-local", units = "mm" }
+            });
+
+            var images = await OsdTools.ReadSwissNodeImages(input, default);
+            Assert.Collection(images,
+                image => Check(image, "Base", baseImage, 1, "ok", 1),
+                image => Check(image, "Y2", y2Image, -2, "EMPTY_AXIS", 0));
+        }
+        finally
+        {
+            File.Delete(basePath);
+            File.Delete(y2Path);
+            folder.Delete();
+        }
+    }
+
     private static object Entry(string axis, string path, string sourceSha256, bool allowEmptyAxis = false,
         string frame = "axis-local", string units = "mm") =>
         new { axis, path, sourceSha256, frame, units, allowEmptyAxis };

@@ -18,10 +18,11 @@ public static partial class OsdTools
         [Description("Поза сборки при равных углах, frame=X1, units=mm, matrixRowMajor.")] JsonElement assemblyToX1,
         [Description("Две привязки {nodeId,branch}, одна fixed и одна rotating.")] JsonElement bindings,
         CancellationToken cancellationToken = default) => Run(cancellationToken, () =>
-            PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, false, null, null, cancellationToken));
+            PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, false, null, null, null, cancellationToken));
 
     [McpServerTool(Name = "assemble_swiss_osd_package", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Собрать временный Swiss Type A (X2 - Y) из двух частей головки и необязательной пары шпинделей. " +
+     Description("Собрать временный Swiss Type A (X2 - Y) из двух частей головки, с возможностью добавить " +
+        "модели шпинделей, основания и линейных осей. " +
         "MachineCore создаёт и читает каркас с контрольными моделями. Ваши модели размещаются отдельно в C#. " +
         "Финальный комплект XML и OSD не проверен в MachineCore, редакторе и CAM.")]
     public static Task<string> AssembleSwissOsdPackage(
@@ -36,13 +37,16 @@ public static partial class OsdTools
         [Description("Две дополнительные OSD-модели, по одной для C1 и C2. Массив объектов " +
             "{axis,path,sourceSha256,frame,units,allowEmptyAxis?}. Matrix уже в локальной системе оси, " +
             "frame=axis-local, units=mm. Для пустой оси задайте allowEmptyAxis=true.")] JsonElement? spindleImages = null,
+        [Description("Дополнительные модели для Base, X2, Y1, Y2, Z1, Z2. От 1 до 6 объектов " +
+            "{role,path,sourceSha256,frame,units,allowEmptyAxis?} с разными ролями. " +
+            "Matrix в локальной системе узла, frame=node-local, units=mm.")] JsonElement? nodeImages = null,
         CancellationToken cancellationToken = default) => Run(cancellationToken, () =>
             PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, true, expectedAxes, spindleImages,
-                cancellationToken));
+                nodeImages, cancellationToken));
 
     private static async Task<object> PublishSwissPair(string path, string manifestSha256, JsonElement setup,
         JsonElement assemblyToX1, JsonElement bindings, bool assemble, JsonElement? expectedAxes,
-        JsonElement? spindleImages, CancellationToken cancellationToken)
+        JsonElement? spindleImages, JsonElement? nodeImages, CancellationToken cancellationToken)
     {
         const string pairError = "SWISS_OSD_PAIR_REQUIRED";
         var spec = expectedAxes is { } rows ? SwissAxisComparison.Parse(rows) : null;
@@ -73,8 +77,10 @@ public static partial class OsdTools
 
         cancellationToken.ThrowIfCancellationRequested();
         SpindleImage[] spindles = spindleImages is { } input ? await ReadSpindleImages(input, cancellationToken) : [];
+        SpindleImage[] nodes = nodeImages is { } extra ? await ReadSwissNodeImages(extra, cancellationToken) : [];
+        string[] roles = nodes.Select(n => n.Axis).ToArray();
         bool includeSpindles = spindles.Length != 0;
-        var frame = assemble ? await SwissWorker.CreateSkeleton(setup, includeSpindles, cancellationToken) : null;
+        var frame = assemble ? await SwissWorker.CreateSkeleton(setup, includeSpindles, roles, cancellationToken) : null;
         var comparison = spec?.Compare(frame!.ReadBack.KinematicChains!);
         cancellationToken.ThrowIfCancellationRequested();
         var output = StepImageDirectory.Create();
@@ -96,20 +102,21 @@ public static partial class OsdTools
                 {
                     [images[0].ParentId] = copies[0], [images[1].ParentId] = copies[1]
                 };
-                foreach (var spindle in spindles)
+                foreach (var local in spindles.Concat(nodes))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    string parent = "Axis" + spindle.Axis;
-                    subfolder!.Write(parent + ".osd", spindle.Bytes, spindle.Sha256);
-                    placed.Add(parent, spindle.Bytes);
+                    string stem = SwissImageNodes.Stem(local.Axis);
+                    subfolder!.Write(stem + ".osd", local.Bytes, local.Sha256);
+                    placed.Add(stem, local.Bytes);
                 }
                 var inventory = await SwissOutput.Verify(output.Path, frame.Id, frame.Guid, frame.ReadBack.EditorVersion,
                     frame.Initial, frame.Design, frame.Center, frame.Thickness, placed, cancellationToken, frame.Holders,
-                    includeSpindles);
+                    includeSpindles, roles);
                 // Unlike the native writer, this path must not round even the last bit of Matrix.
                 if (inventory.Files.Single(f => f.Path == xml).Sha256 != frame.XmlSha256 ||
                     images.Any(image => inventory.Files.Single(f => f.Path == image.model).Sha256 != image.sha256) ||
-                    spindles.Any(s => inventory.Files.Single(f => f.Path == $"Images/Axis{s.Axis}.osd").Sha256 != s.Sha256))
+                    spindles.Concat(nodes).Any(s => inventory.Files.Single(f =>
+                        f.Path == $"Images/{SwissImageNodes.Stem(s.Axis)}.osd").Sha256 != s.Sha256))
                     throw new McpException("SWISS_ASSEMBLY_MISMATCH");
                 cancellationToken.ThrowIfCancellationRequested();
                 var result = new
@@ -126,7 +133,7 @@ public static partial class OsdTools
                     machineCoreVerified = false, editorVerified = false, camVerified = false,
                     motionChecked = false, chChecked = false
                 };
-                if (comparison == null && !includeSpindles) return result;
+                if (comparison == null && !includeSpindles && nodes.Length == 0) return result;
                 var response = JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web)!.AsObject();
                 if (comparison != null)
                     response["axisComparison"] = JsonSerializer.SerializeToNode(comparison, JsonSerializerOptions.Web);
@@ -136,6 +143,14 @@ public static partial class OsdTools
                         s.Axis, parentId = "Axis" + s.Axis, model = $"Images/Axis{s.Axis}.osd",
                         frame = "axis-local", units = "mm", sourceSha256 = s.Sha256, s.Sha256,
                         s.LocalMatrixRowMajor, s.Status, s.SnapCount
+                    }), JsonSerializerOptions.Web);
+                if (nodes.Length != 0)
+                    response["nodeImages"] = JsonSerializer.SerializeToNode(nodes.Select(n => new
+                    {
+                        role = n.Axis, parentId = n.Axis == "Base" ? "Schema" : SwissImageNodes.Stem(n.Axis),
+                        model = $"Images/{SwissImageNodes.Stem(n.Axis)}.osd",
+                        frame = "node-local", units = "mm", sourceSha256 = n.Sha256, n.Sha256,
+                        n.LocalMatrixRowMajor, n.Status, n.SnapCount
                     }), JsonSerializerOptions.Web);
                 return response;
             }

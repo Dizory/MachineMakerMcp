@@ -15,7 +15,7 @@ internal static class SwissWorker
     internal sealed record Plan(double Initial, double Design, double[] Center, double Thickness,
         SwissTools.StepLocalPart[] Parts,
         Dictionary<string, byte[]> Images, SwissTools.ManualB Setup, SwissFacetImages? Facets = null,
-        bool IncludeSpindles = false);
+        bool IncludeSpindles = false, string[]? NodeRoles = null);
     private sealed record Receipt(string Directory, string Id, string Guid, SwissNative.ReadBack ReadBack,
         MillingInventory Inventory);
     private static readonly JsonSerializerOptions Strict = new()
@@ -132,7 +132,7 @@ internal static class SwissWorker
             throw new McpException("SWISS_READBACK_FAILED");
         var inventory = await SwissOutput.Verify(result.Directory, result.Id, result.Guid, result.ReadBack.EditorVersion,
             plan.Initial, plan.Design, plan.Center, plan.Thickness, plan.Images, token, plan.Setup.Holders,
-            plan.IncludeSpindles);
+            plan.IncludeSpindles, plan.NodeRoles);
         if (inventory.Schema != result.Inventory.Schema || !inventory.Files.SequenceEqual(result.Inventory.Files))
             throw new McpException("SWISS_READBACK_FAILED");
         return result;
@@ -141,9 +141,10 @@ internal static class SwissWorker
     internal sealed record Skeleton(string Id, string Guid, byte[] Xml, string XmlSha256, SwissNative.ReadBack ReadBack,
         double Initial, double Design, double[] Center, double Thickness, SwissTools.HolderPositions Holders);
 
-    internal static Task<Skeleton> CreateSkeleton(JsonElement setup, bool includeSpindles, CancellationToken cancellationToken)
+    internal static Task<Skeleton> CreateSkeleton(JsonElement setup, bool includeSpindles, string[] nodeRoles,
+        CancellationToken cancellationToken)
     {
-        var job = new SwissControlPair.SkeletonJob(setup, includeSpindles);
+        var job = new SwissControlPair.SkeletonJob(setup, includeSpindles, nodeRoles);
         var plan = SwissControlPair.Prepare(job, cancellationToken);
         return DraftProcess.Run(true, job, TimeSpan.FromSeconds(60), cancellationToken, async (text, workspace, token) =>
         {
@@ -255,9 +256,10 @@ internal static class SwissWorker
         }
         var readBack = await SwissNative.Save(folder, id, guid, plan.Initial, plan.Design,
             plan.Center, plan.Thickness, plan.Setup, includeChains: mode is "--swiss-osd-worker" or "--swiss-skeleton-worker",
-            includeSpindles: plan.IncludeSpindles);
+            includeSpindles: plan.IncludeSpindles, nodeRoles: plan.NodeRoles ?? []);
         var inventory = await SwissOutput.Verify(folder, id, guid, readBack.EditorVersion, plan.Initial, plan.Design,
-            plan.Center, plan.Thickness, plan.Images, CancellationToken.None, plan.Setup.Holders, plan.IncludeSpindles);
+            plan.Center, plan.Thickness, plan.Images, CancellationToken.None, plan.Setup.Holders,
+            plan.IncludeSpindles, plan.NodeRoles);
         Console.WriteLine(JsonSerializer.Serialize(new Receipt(folder, id, guid, readBack, inventory)));
     }
 }
