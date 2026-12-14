@@ -10,7 +10,7 @@ internal static class ChStream
 
     internal sealed record Summary(int Version, int Mode, int Hulls, int Vertices, int Triangles);
 
-    internal static Summary Read(ReadOnlySpan<byte> data, CancellationToken token)
+    internal static Summary Read(ReadOnlySpan<byte> data, CancellationToken token, ChGeometry? geometry = null)
     {
         token.ThrowIfCancellationRequested();
         if (data.Length is < RecordsOffset or > MaxBytes || data[0] >= VersionOffset ||
@@ -50,6 +50,7 @@ internal static class ChStream
             {
                 case Command.Begin:
                     if (inHull) throw new InvalidDataException("Nested CH hull.");
+                    geometry?.Begin();
                     inHull = true;
                     hullVertices = 0;
                     hullTriangles = 0;
@@ -60,6 +61,7 @@ internal static class ChStream
                         throw new InvalidDataException("CH End requires a hull with vertices and triangles.");
                     if (maxIndex >= hullVertices)
                         throw new InvalidDataException("CH triangle index outside its hull.");
+                    geometry?.End();
                     inHull = false;
                     hulls++;
                     vertices += hullVertices;
@@ -67,9 +69,13 @@ internal static class ChStream
                     break;
                 case Command.Vertex:
                     ValidateDoubles(payload, command);
+                    geometry?.Vertex(payload);
                     hullVertices++;
                     break;
                 case Command.Matrix:
+                    ValidateDoubles(payload, command);
+                    geometry?.Matrix(payload, inHull);
+                    break;
                 case Command.Volume:
                 case Command.Center:
                     ValidateDoubles(payload, command);
@@ -84,6 +90,7 @@ internal static class ChStream
                     int c = BinaryPrimitives.ReadInt32LittleEndian(payload[8..]);
                     if (a < 0 || b < 0 || c < 0 || a == b || b == c || c == a)
                         throw new InvalidDataException("Invalid CH triangle indices.");
+                    geometry?.Triangle(a, b, c);
                     maxIndex = Math.Max(maxIndex, Math.Max(a, Math.Max(b, c)));
                     hullTriangles++;
                     break;
