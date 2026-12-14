@@ -12,9 +12,9 @@ internal static class SwissWorker
     internal sealed record Job(string SourceSha256, string ManifestSha256, byte[] Manifest,
         Dictionary<string, byte[]> Contents, JsonElement Setup, JsonElement AssemblyToX1, JsonElement Bindings,
         bool Grouped = false);
-    private sealed record Plan(double Initial, double Design, double[] Center, double Thickness,
+    internal sealed record Plan(double Initial, double Design, double[] Center, double Thickness,
         SwissTools.StepLocalPart[] Parts,
-        Dictionary<string, byte[]> Images);
+        Dictionary<string, byte[]> Images, SwissFacetImages? Facets = null);
     private sealed record Receipt(string Directory, string Id, string Guid, SwissNative.ReadBack ReadBack,
         MillingInventory Inventory);
     private static readonly JsonSerializerOptions Strict = new()
@@ -94,9 +94,17 @@ internal static class SwissWorker
         return new Plan(initial, design, center, thickness, parts, images);
     }
 
-    internal static async Task<string> Create(Job job, CancellationToken cancellationToken)
+    internal static Task<string> Create(Job job, CancellationToken token) =>
+        Write(job, Prepare(job, token), job.SourceSha256, job.ManifestSha256,
+            job.Grouped ? "mm.swiss-grouped-draft/1" : "mm.swiss-draft/1", token);
+
+    internal static Task<string> CreateFacet(SwissFacetDraft.Job job, CancellationToken token) =>
+        Write(job, SwissFacetDraft.Prepare(job, token), job.SourceSha256, job.ManifestSha256,
+            "mm.swiss-facet-draft/1", token);
+
+    private static async Task<string> Write<T>(T job, Plan plan, string sourceSha256, string manifestSha256,
+        string schema, CancellationToken cancellationToken)
     {
-        var plan = Prepare(job, cancellationToken);
         return await DraftProcess.Run(true, job, TimeSpan.FromSeconds(60), cancellationToken, async (text, workspace, token) =>
         {
             var result = JsonSerializer.Deserialize<Receipt>(text, Strict);
@@ -108,19 +116,36 @@ internal static class SwissWorker
                 plan.Initial, plan.Design, plan.Center, plan.Thickness, plan.Images, token);
             if (inventory.Schema != result.Inventory.Schema || !inventory.Files.SequenceEqual(result.Inventory.Files))
                 throw new McpException("SWISS_READBACK_FAILED");
-            return JsonSerializer.Serialize(new
+            var response = JsonSerializer.SerializeToNode(new
             {
-                schema = job.Grouped ? "mm.swiss-grouped-draft/1" : "mm.swiss-draft/1",
+                schema,
                 template = "Type A (X2 - Y)", units = "mm",
-                job.SourceSha256, job.ManifestSha256, result.Directory, temporary = true, result.Id, result.Guid,
+                sourceSha256, manifestSha256, result.Directory, temporary = true, result.Id, result.Guid,
                 xmlPath = Path.Combine(result.Directory, result.Id + ".xml"), result.ReadBack.EditorVersion,
                 restoredBlockEnabled = new
                 {
                     x1Turn = result.ReadBack.TurnBlockEnabled, bTools1 = result.ReadBack.AxialBlockEnabled
                 },
                 editorVersionStatus = "written", editorVerified = false, camVerified = false,
-                motionChecked = false, chChecked = false, inventory,
-                images = plan.Parts.Select(p =>
+                motionChecked = false, chChecked = false, inventory
+            }, JsonSerializerOptions.Web)!.AsObject();
+            if (plan.Facets is { } facets)
+            {
+                response["occurrences"] = JsonSerializer.SerializeToNode(facets.Occurrences, JsonSerializerOptions.Web);
+                response["images"] = JsonSerializer.SerializeToNode(facets.Images.Select(image =>
+                {
+                    string model = $"Images/{image.File}";
+                    return new
+                    {
+                        image.Branch, image.ParentId, model, sourceOsdSha256 = image.Sha256,
+                        inventory.Files.Single(f => f.Path == model).Sha256, image.LocalMatrixRowMajor,
+                        image.TriangleCount
+                    };
+                }), JsonSerializerOptions.Web);
+            }
+            else
+            {
+                response["images"] = JsonSerializer.SerializeToNode(plan.Parts.Select(p =>
                 {
                     string model = $"Images/{p.ParentId}.osd";
                     return new
@@ -128,19 +153,33 @@ internal static class SwissWorker
                         p.NodeId, p.Branch, p.ParentId, model, sourceOsdSha256 = p.Sha256,
                         inventory.Files.Single(f => f.Path == model).Sha256, p.LocalMatrixRowMajor
                     };
-                })
-            }, JsonSerializerOptions.Web);
+                }), JsonSerializerOptions.Web);
+            }
+            return response.ToJsonString();
         });
     }
 
-    internal static async Task Run()
+    internal static async Task Run(bool facets)
     {
         using var input = Console.OpenStandardInput();
         byte[] buffer = new byte[65537];
         int length = await input.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false);
         if (length == buffer.Length) throw new McpException("SWISS_DRAFT_PROFILE");
-        var job = JsonSerializer.Deserialize<Job>(buffer.AsSpan(0, length), Strict) ?? throw new JsonException();
-        var plan = Prepare(job, CancellationToken.None);
+        Plan plan;
+        JsonElement setup;
+        if (facets)
+        {
+            var job = JsonSerializer.Deserialize<SwissFacetDraft.Job>(buffer.AsSpan(0, length), Strict)
+                ?? throw new JsonException();
+            plan = SwissFacetDraft.Prepare(job, CancellationToken.None);
+            setup = job.Setup;
+        }
+        else
+        {
+            var job = JsonSerializer.Deserialize<Job>(buffer.AsSpan(0, length), Strict) ?? throw new JsonException();
+            plan = Prepare(job, CancellationToken.None);
+            setup = job.Setup;
+        }
         string id = "MM_" + Guid.NewGuid().ToString("N");
         string guid = Guid.NewGuid().ToString("B");
         string folder = Directory.CreateTempSubdirectory("Swiss-").FullName;
@@ -152,7 +191,7 @@ internal static class SwissWorker
             file.Write(data);
         }
         var readBack = await SwissNative.Save(folder, id, guid, plan.Initial, plan.Design,
-            plan.Center, plan.Thickness, SwissTools.CalculateManualB(job.Setup));
+            plan.Center, plan.Thickness, SwissTools.CalculateManualB(setup));
         var inventory = await SwissOutput.Verify(folder, id, guid, readBack.EditorVersion, plan.Initial, plan.Design,
             plan.Center, plan.Thickness, plan.Images, CancellationToken.None);
         Console.WriteLine(JsonSerializer.Serialize(new Receipt(folder, id, guid, readBack, inventory)));

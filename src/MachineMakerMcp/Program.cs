@@ -9,9 +9,9 @@ if (args is ["--step-worker", var version, var digest])
     return;
 }
 
-if (args is ["--swiss-worker"])
+if (args is ["--swiss-worker" or "--swiss-facet-worker"])
 {
-    try { await SwissWorker.Run(); }
+    try { await SwissWorker.Run(facets: args[0] == "--swiss-facet-worker"); }
     catch (Exception ex) when (ex is not OutOfMemoryException)
     {
         Console.Error.WriteLine(ex switch

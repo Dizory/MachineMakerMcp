@@ -385,6 +385,23 @@ public static class StepTools
                 manifestSha256, setup, assemblyToX1, bindings, cancellationToken));
     }
 
+    [McpServerTool(Name = "create_swiss_facet_draft", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("Записать временный черновик Swiss Type A (X2 - Y) через MachineCore. Только эталон " +
+        "pair-distinct.step с позой, центром и назначениями из README. Углы initial/design в градусах " +
+        "0/0, 45/0, 90/0, 45/45 или 90/90. Не проверяет работу в CAM и редакторе.")]
+    public static Task<string> CreateSwissFacetDraft(
+        [Description("Абсолютный локальный путь к эталонному pair-distinct.step, 5778 байт")] string path,
+        [Description("SHA-256 исходных байтов STEP из create_step_facet_package")] string sourceSha256,
+        [Description("Проверенный manifestSha256 из того же комплекта create_step_facet_package")] string manifestSha256,
+        [Description(SwissSetup)] JsonElement setup, [Description(SwissPose)] JsonElement assemblyToX1,
+        [Description(SwissBindings)] JsonElement bindings, CancellationToken cancellationToken = default)
+    {
+        ValidateDigest(manifestSha256, cancellationToken);
+        return WithCheckedSource(path, sourceSha256, cancellationToken, input =>
+            SwissWorker.CreateFacet(new SwissFacetDraft.Job(input, sourceSha256, manifestSha256, setup,
+                assemblyToX1, bindings), cancellationToken));
+    }
+
     [McpServerTool(Name = "preview_swiss_step_placements", ReadOnly = true, Destructive = false, Idempotent = true),
      Description("Статически разместить детали подтверждённой STEP-сборки в X1 для Swiss Type A (X2 - Y). " +
         "Возвращает матрицы и точки двух ветвей ручной B. Не создаёт станок и не проверяет движения в CAM.")]

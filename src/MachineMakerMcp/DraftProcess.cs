@@ -14,6 +14,8 @@ internal static class DraftProcess
     {
         cancellationToken.ThrowIfCancellationRequested();
         string prefix = swiss ? "SWISS" : "MILLING";
+        string mode = !swiss ? "--milling-worker" :
+            request is SwissFacetDraft.Job ? "--swiss-facet-worker" : "--swiss-worker";
         string? dotnet = Environment.ProcessPath;
         string dll = typeof(DraftProcess).Assembly.Location;
         if (dotnet == null || !Path.IsPathFullyQualified(dotnet) ||
@@ -42,7 +44,7 @@ internal static class DraftProcess
                 WorkingDirectory = AppContext.BaseDirectory, RedirectStandardInput = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
-                ArgumentList = { dll, swiss ? "--swiss-worker" : "--milling-worker" }
+                ArgumentList = { dll, mode }
             };
             foreach (var key in new[] { "TEMP", "TMP", "TMPDIR" }) start.Environment[key] = workspace.FullName;
             using var worker = Process.Start(start) ?? throw new McpException(prefix + "_WORKER_FAILED");

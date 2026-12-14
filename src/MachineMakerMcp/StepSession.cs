@@ -241,17 +241,24 @@ internal sealed class StepSession
             });
     }
 
+    internal static (SwissTools.StepLocalPlan Plan, SwissFacetImages Images) BuildSwissFacetImages(
+        StepFacets.Result geometry, string sourceSha256, string manifestSha256, JsonElement setup,
+        JsonElement assemblyToX1, JsonElement bindings, CancellationToken token)
+    {
+        var (batch, parts) = CheckedSwissBatch(geometry, sourceSha256, manifestSha256, token, collectPoints: false);
+        var plan = SwissTools.BuildStepLocalPlan(setup, assemblyToX1, bindings, parts);
+        try { return (plan, SwissFacetImages.Build(plan, batch.Files, batch.Contents, token)); }
+        catch (InvalidDataException) { throw new McpException(Invalid); }
+    }
+
     internal Task<string> CreateSwissFacetImages(StepFacets.Result geometry, string sourceSha256,
         string manifestSha256, JsonElement setup, JsonElement assemblyToX1, JsonElement bindings,
         CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (facetBatches >= 64) throw new McpException("STEP_FACET_LIMIT");
-        var (batch, parts) = CheckedSwissBatch(geometry, sourceSha256, manifestSha256, token, collectPoints: false);
-        var plan = SwissTools.BuildStepLocalPlan(setup, assemblyToX1, bindings, parts);
-        SwissFacetImages result;
-        try { result = SwissFacetImages.Build(plan, batch.Files, batch.Contents, token); }
-        catch (InvalidDataException) { throw new McpException(Invalid); }
+        var (plan, result) = BuildSwissFacetImages(geometry, sourceSha256, manifestSha256,
+            setup, assemblyToX1, bindings, token);
         var hashes = result.Images.ToDictionary(image => image.File, image => image.Sha256, StringComparer.Ordinal);
         return SaveFacets(result.Contents, hashes, 512, token, directory => new
         {
