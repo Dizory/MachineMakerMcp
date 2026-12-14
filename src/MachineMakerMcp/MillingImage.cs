@@ -23,11 +23,15 @@ internal static class MillingImage
         return (matrix, box);
     }
 
-    internal static void CheckInput(ReadOnlySpan<byte> data)
+    internal static int CheckInput(ReadOnlySpan<byte> data)
     {
-        if (Locate(data).Matrix < 0 && data.Length > 32 * 1024 * 1024 - MatrixSize)
-            throw new McpException("OSD_DRAFT_TOO_LARGE");
+        int size = data.Length + (Locate(data).Matrix < 0 ? MatrixSize : 0);
+        if (size > 32 * 1024 * 1024) throw new McpException("OSD_DRAFT_TOO_LARGE");
+        return size;
     }
+
+    internal const int MaxImages = 64;
+    internal const long MaxTotalBytes = 128L * 1024 * 1024;
 
     internal static void WriteCopy(Stream destination, ReadOnlySpan<byte> data)
     {

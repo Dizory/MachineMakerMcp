@@ -74,11 +74,11 @@ public class MillingImageTests
         const int boundary = 32 * 1024 * 1024 - 129;
         source.AsSpan(105).Fill(1);
         for (int i = 105; i + 105 <= boundary; i += 105) source[i] = 10;
-        MillingImage.CheckInput(source.AsSpan(0, boundary));
+        Assert.Equal(source.Length, MillingImage.CheckInput(source.AsSpan(0, boundary)));
         Assert.Equal("OSD_DRAFT_TOO_LARGE", Assert.Throws<McpException>(
             () => MillingImage.CheckInput(source.AsSpan(0, boundary + 1))).Message);
         Matrix().CopyTo(source, boundary);
-        MillingImage.CheckInput(source);
+        Assert.Equal(source.Length, MillingImage.CheckInput(source));
     }
 
     [Fact]

@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -155,21 +157,47 @@ public static class AssemblyTools
     private static bool IsMillingTree(LayoutNode[] nodes) =>
         nodes.All(n => n.Parent == (n.Id switch { "Base" => null, "X" => "Y", _ => "Base" }));
 
-    private static bool HasRepeatedTarget(Assignment[] assignments) =>
-        assignments.DistinctBy(a => a.Target).Count() != assignments.Length;
+    internal const string FixedDescription =
+        "Список nodeId для отдельных неподвижных деталей под повторной целью X, Y или Z. На самой оси допускается до одного прямого назначения. Для непустого списка до 64 изображений суммарно.";
+
+    private static Dictionary<string, string> FixedImages(Assignment[] assignments, string[]? fixedNodeIds)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (fixedNodeIds is not { Length: > 0 }) return result;
+        if (assignments.Length > MillingImage.MaxImages) throw new McpException("IMAGE_COUNT");
+        var targets = assignments.ToDictionary(a => a.NodeId, a => a.Target, StringComparer.Ordinal);
+        var counts = assignments.CountBy(a => a.Target).ToDictionary();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in fixedNodeIds)
+        {
+            if (id is null || !targets.TryGetValue(id, out var axis) || result.ContainsKey(id))
+                throw new McpException("FIXED_NODE");
+            if (axis == "Base" || counts[axis] < 2) throw new McpException("FIXED_TARGET");
+            var digest = SHA256.HashData(Encoding.UTF8.GetBytes(id));
+            string name = axis + "Part" + Convert.ToHexString(digest.AsSpan(0, 8));
+            if (!names.Add(name)) throw new McpException("FIXED_ID_COLLISION");
+            result.Add(id, name);
+        }
+        return result;
+    }
+
+    private static bool HasRepeatedTarget(Assignment[] assignments, Dictionary<string, string> children) =>
+        assignments.Where(a => !children.ContainsKey(a.NodeId)).DistinctBy(a => a.Target).Count()
+            != assignments.Length - children.Count;
 
     [McpServerTool(Name = "localize_milling_poses", ReadOnly = true),
      Description("Пересчитать заданные в Base статические позы сеток в локальные poses для MillMachine_3d_Z_Tool_YX_Workpiece. Читает только манифест. Не определяет позы CAD, положение движущихся осей или систему координат детали.")]
     public static async Task<string> LocalizeMillingPoses(
         [Description("Полный локальный путь к *.mm.json с units=mm")] string path,
-        [Description("Дерево Base → Y → X и Base → Z с bindings, по одному вхождению на занятую цель.")] JsonElement layout,
+        [Description("Дерево Base → Y → X и Base → Z с bindings.")] JsonElement layout,
         [Description("Объект с frame=Base, units=mm, placements [{nodeId,matrixRowMajor}]. Матрица из сетки в Base, 16 чисел по строкам. Используйте только для исходных поз в Base.")] JsonElement basePoses,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [Description(FixedDescription)] string[]? fixedNodeIds = null)
     {
         var document = await ReadManifest(path, cancellationToken);
         var (nodes, assignments) = BindLayout(document, layout);
         if (!IsMillingTree(nodes)) throw new McpException("TEMPLATE_TREE");
-        if (HasRepeatedTarget(assignments)) throw new McpException("TARGET_REUSED");
+        if (HasRepeatedTarget(assignments, FixedImages(assignments, fixedNodeIds))) throw new McpException("TARGET_REUSED");
         BasePosePlan plan;
         try { plan = basePoses.Deserialize<BasePosePlan>(Json) ?? throw new JsonException(); }
         catch (JsonException) { throw new McpException("POSE_FORMAT"); }
@@ -197,40 +225,54 @@ public static class AssemblyTools
         [Description("Объект с nodes и bindings как в preview_machine_layout.")] JsonElement layout,
         [Description("Объект с units=mm и placements как в preview_machine_placements.")] JsonElement poses,
         CancellationToken cancellationToken,
-        [Description("Оси X, Y, Z, для которых допустим исправный OSD без сетки. По умолчанию список пуст.")] string[]? allowEmptyAxes = null)
+        [Description("Оси X, Y, Z, для которых допустим исправный OSD без сетки только в прямом назначении.")] string[]? allowEmptyAxes = null,
+        [Description(FixedDescription)] string[]? fixedNodeIds = null)
     {
         var document = await ReadManifest(path, cancellationToken);
         var (nodes, assignments) = BindLayout(document, layout);
         var matrices = BindPoses(document, assignments, poses);
+        var children = FixedImages(assignments, fixedNodeIds);
         var allowed = new HashSet<string>(StringComparer.Ordinal);
         foreach (var axis in allowEmptyAxes ?? [])
-            if (axis is not ("X" or "Y" or "Z") || !allowed.Add(axis) || !assignments.Any(a => a.Target == axis))
+            if (axis is not ("X" or "Y" or "Z") || !allowed.Add(axis)
+                || !assignments.Any(a => a.Target == axis && !children.ContainsKey(a.NodeId)))
                 throw new McpException("EMPTY_AXIS_TARGET");
-        var (models, _) = await InspectModels(path, document, cancellationToken, MillingImage.CheckInput, allowed.Count > 0);
+        bool AllowsEmpty(Assignment a) => allowed.Contains(a.Target) && !children.ContainsKey(a.NodeId);
+        var sizes = new Dictionary<string, int>(StringComparer.Ordinal);
+        var (models, _) = await InspectModels(path, document, cancellationToken,
+            (model, bytes) => sizes[model] = MillingImage.CheckInput(bytes), allowed.Count > 0 || children.Count > 0);
         var byPath = models.ToDictionary(m => m.Path, StringComparer.Ordinal);
         static bool Empty(ModelResult model) => model.Status == "OSD_NO_PRIMITIVES" ||
             model.Status == "ok" && model.Mesh is { } mesh && mesh.GetProperty("vertices").GetInt32() == 0;
         var hashes = document.Models.ToDictionary(m => m.Path, m => m.Sha256, StringComparer.Ordinal);
         var blockers = new List<string>();
         if (!IsMillingTree(nodes)) blockers.Add("TEMPLATE_TREE");
-        if (HasRepeatedTarget(assignments)) blockers.Add("TARGET_REUSED");
+        if (HasRepeatedTarget(assignments, children)) blockers.Add("TARGET_REUSED");
         if (document.Diagnostics.Length > 0) blockers.Add("SOURCE_DIAGNOSTICS");
         if (models.Any(m => m.Ch == "error")) blockers.Add("CH_ERROR");
         if (models.Any(m => m.Status is not ("ok" or "OSD_NO_PRIMITIVES"))) blockers.Add("MODEL_UNAVAILABLE");
         if (models.Any(m => m.Status == "ok" && m.Mesh is null) ||
-            assignments.Any(a => Empty(byPath[a.Model]) && !allowed.Contains(a.Target)))
+            assignments.Any(a => Empty(byPath[a.Model]) && !AllowsEmpty(a)))
             blockers.Add("EMPTY_MESH");
+        if (children.Count > 0 && assignments.Sum(a => (long)sizes.GetValueOrDefault(a.Model)) > MillingImage.MaxTotalBytes)
+            blockers.Add("IMAGE_BYTES");
+        object ExportRow(Assignment a)
+        {
+            string? fixedId = children.GetValueOrDefault(a.NodeId);
+            string image = $"Images/{fixedId ?? a.Target}.osd";
+            var matrixRowMajor = matrices[a.NodeId];
+            var sha256 = hashes[a.Model];
+            var model = byPath[a.Model];
+            string status = AllowsEmpty(a) && Empty(model) ? "EMPTY_AXIS" : model.Status;
+            if (children.Count == 0)
+                return new { a.NodeId, a.Model, a.Target, matrixRowMajor, sha256, status, model.Ch, image };
+            return new { a.NodeId, a.Model, a.Target, matrixRowMajor, sha256, status, model.Ch, image, fixedId };
+        }
         return JsonSerializer.Serialize(new
         {
             schema = "mm.milling-export-check/1", template = MillingResources.Template,
             inputsAccepted = blockers.Count == 0, blockers, document.Units, nodes,
-            assignments = assignments.Select(a => new
-            {
-                a.NodeId, a.Model, a.Target, matrixRowMajor = matrices[a.NodeId],
-                sha256 = hashes[a.Model], status = allowed.Contains(a.Target) && Empty(byPath[a.Model])
-                    ? "EMPTY_AXIS" : byPath[a.Model].Status, byPath[a.Model].Ch,
-                image = $"Images/{a.Target}.osd"
-            }),
+            assignments = assignments.Select(ExportRow),
             document.Diagnostics, chChecked = false, kinematicsChecked = false
         }, Json);
     }
@@ -293,7 +335,7 @@ public static class AssemblyTools
 
     private static async Task<(List<ModelResult> Models, bool Complete)> InspectModels(
         string path, Manifest document, CancellationToken cancellationToken,
-        Action<ReadOnlySpan<byte>>? verify = null, bool verifyMetadata = false)
+        Action<string, ReadOnlySpan<byte>>? verify = null, bool verifyMetadata = false)
     {
         var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
 
@@ -310,7 +352,8 @@ public static class AssemblyTools
                 else
                 {
                     var absolute = LocalFile(folder, model.Path);
-                    var response = await MachineTools.ReadOsd(absolute, model.Sha256, cancellationToken, verify, verifyMetadata);
+                    var response = await MachineTools.ReadOsd(absolute, model.Sha256, cancellationToken,
+                        verify == null ? null : bytes => verify(model.Path, bytes), verifyMetadata);
                     mesh = JsonSerializer.Deserialize<JsonElement>(response);
                     status = "ok";
                 }
