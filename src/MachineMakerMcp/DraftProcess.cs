@@ -61,6 +61,7 @@ internal static class DraftProcess
                         or "SWISS_READBACK_FAILED" ? error : "SWISS_WORKER_FAILED");
                 if (worker.ExitCode != 0)
                     throw new McpException(MillingCard.IsError(error) || MillingWorker.IsReferenceError(error) ||
+                        MillingCollisionPairs.IsError(error) ||
                         error is EditorBuild.Error or MillingInventory.Error or "MILLING_INPUT_REJECTED" or "OSD_DIGEST_MISMATCH"
                         or "LAYOUT_FORMAT" or "LAYOUT_MANIFEST_MISMATCH"
                         or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH" or "OSD_CONTENT_MISMATCH"

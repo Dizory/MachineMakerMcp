@@ -11,6 +11,17 @@ public sealed class AssemblyDraftTests : IDisposable
     private string ManifestPath => Path.Combine(folder.FullName, "assembly.mm.json");
 
     [Fact]
+    public async Task PassesCollisionPairsToTheDraftWriter()
+    {
+        var digest = await WriteManifest();
+        var pairs = JsonSerializer.SerializeToElement(new[] { new { node1 = "AxisZ", node2 = "AxisZ" } });
+        var error = await Assert.ThrowsAsync<McpException>(() =>
+            AssemblyDraftTools.CreateMillingDraftFromAssembly(ManifestPath, Layout(digest), Points(), Poses(),
+                default, collisionPairs: pairs));
+        Assert.Equal("COLLISION_PAIR_SAME_NODE", error.Message);
+    }
+
+    [Fact]
     public async Task RequiresManifestPin()
     {
         await WriteManifest();

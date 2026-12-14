@@ -20,7 +20,8 @@ public static class AssemblyDraftTools
         [Description(AssemblyTools.FixedDescription)] string[]? fixedNodeIds = null,
         [Description("Оси с намеренно пустыми OSD, как в check_milling_export. Например, [\"Y\"].")] string[]? allowEmptyAxes = null,
         [Description(MillingCard.Description)] JsonElement? card = null,
-        RequestContext<CallToolRequestParams>? context = null)
+        RequestContext<CallToolRequestParams>? context = null,
+        [Description(MillingCollisionPairs.Description)] JsonElement? collisionPairs = null)
     {
         if (layout.ValueKind != JsonValueKind.Object || !layout.TryGetProperty("manifestSha256", out _))
             throw new McpException("LAYOUT_PIN_REQUIRED");
@@ -30,6 +31,7 @@ public static class AssemblyDraftTools
         using var result = JsonDocument.Parse(localized);
         return await MillingTools.CreateMillingDraft(path, layout, result.RootElement.GetProperty("poses"),
             cancellationToken, allowEmptyAxes: allowEmptyAxes, fixedNodeIds: fixedNodeIds, card: card,
-            context: context, referencePoints: referencePoints, assemblyPoses: assemblyPoses);
+            context: context, referencePoints: referencePoints, assemblyPoses: assemblyPoses,
+            collisionPairs: collisionPairs);
     }
 }

@@ -39,6 +39,7 @@ if (args is ["--milling-worker"])
         {
             ModelContextProtocol.McpException e when MillingCard.IsError(e.Message) => e.Message,
             InvalidDataException e when MillingWorker.IsReferenceError(e.Message) => e.Message,
+            InvalidDataException e when MillingCollisionPairs.IsError(e.Message) => e.Message,
             InvalidDataException e when e.Message is "MILLING_INPUT_REJECTED" or "OSD_DIGEST_MISMATCH"
                 or "LAYOUT_FORMAT" or EditorBuild.Error or MillingInventory.Error
                 or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH"
@@ -62,7 +63,8 @@ builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.Services.AddMcpServer(options =>
 {
     options.ServerInstructions = "Для автономной справки вызовите mm_knowledge_list(). Найдите точное совпадение " +
-        "кода диагностики в codes или выберите тему по ID или заголовку. Передайте её ID в mm_knowledge(id).";
+        "кода диагностики в codes или выберите тему по ID или заголовку. Передайте её ID в mm_knowledge(id). " +
+        "Перед выбором пары для исключения из контроля столкновений откройте тему machine.collision_pairs.";
 }).WithStdioServerTransport().WithToolsFromAssembly();
 using var host = builder.Build();
 if (args is ["--self-test"])
