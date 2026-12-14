@@ -78,6 +78,7 @@ public sealed class SwissContactTests : IDisposable
         // (22.5,-11.25,32.75). About the pivot its Y/Z offsets go from (14,-5) to (5,14).
         EqualValues([22.5,-30.25,52.75], Place(fixedToX1, 10, 0, 0));
         EqualValues([22.5,-20.25,51.75], Place(rotatingToX1, 10, 0, 0));
+        AssertInconclusiveSeparation(head.GetProperty("surfaceSeparation"));
 
         var (missingPath, missingDigest) = WriteOsdOnlyAudit(Xml.Replace("x.osd", "missing.osd")
             .Replace("""<InitialValue DefaultValue="0"/>""",
@@ -87,6 +88,7 @@ public sealed class SwissContactTests : IDisposable
         Assert.Equal(JsonValueKind.Null, missing.GetProperty("fixedToX1").ValueKind);
         Assert.Equal(JsonValueKind.Null, missing.GetProperty("fixedSnaps").ValueKind);
         Assert.Equal(JsonValueKind.Null, missing.GetProperty("fixedBoundsMm").ValueKind);
+        Assert.Equal(JsonValueKind.Null, missing.GetProperty("surfaceSeparation").ValueKind);
         Assert.Equal(15, missing.GetProperty("initialDeg").GetDouble());
         Assert.Equal(90, missing.GetProperty("designDeg").GetDouble());
         Assert.Equal(0, missing.GetProperty("effectiveDeg").GetDouble());
@@ -99,6 +101,46 @@ public sealed class SwissContactTests : IDisposable
                 matrix[4] * x + matrix[5] * y + matrix[6] * z + matrix[7],
                 matrix[8] * x + matrix[9] * y + matrix[10] * z + matrix[11]
             ];
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(52, 15)]
+    public async Task ReportsLargestSwissSurfaceProjectionGap(double effectiveDeg, double designDeg)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var xml = Xml.Replace("</AxisBPos>", FormattableString.Invariant(
+            $"<DesignTimeValue DefaultValue=\"{designDeg}\"/></AxisBPos>"));
+        var (path, digest) = WriteOsdOnlyAudit(xml);
+        var audit = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            ["AxisX1", "AxisB"], swissHeadDeg: effectiveDeg + designDeg));
+        var separation = audit.GetProperty("swissHead").GetProperty("surfaceSeparation");
+
+        double radians = effectiveDeg * Math.PI / 180;
+        double sin = Math.Sin(radians), cos = Math.Cos(radians);
+        Assert.Equal("separated", separation.GetProperty("status").GetString());
+        Assert.Equal(15 * cos - 5 * sin - 5, separation.GetProperty("gapMm").GetDouble(), 8);
+        EqualValues([0, sin, -cos], separation.GetProperty("normalInX1").Deserialize<double[]>()!);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1e-10)]
+    public async Task SurfaceProjectionIsInconclusiveAtOrWithinToleranceOfContact(double belowTouchRadians)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml);
+        double angle = (2 * Math.Atan(0.5) - belowTouchRadians) * 180 / Math.PI;
+        var audit = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            ["AxisX1", "AxisB"], swissHeadDeg: angle));
+        AssertInconclusiveSeparation(audit.GetProperty("swissHead").GetProperty("surfaceSeparation"));
+    }
+
+    private static void AssertInconclusiveSeparation(JsonElement separation)
+    {
+        Assert.Equal("inconclusive", separation.GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, separation.GetProperty("gapMm").ValueKind);
+        Assert.Equal(JsonValueKind.Null, separation.GetProperty("normalInX1").ValueKind);
     }
 
     [Theory]
@@ -148,6 +190,25 @@ public sealed class SwissContactTests : IDisposable
         var head = audit.GetProperty("swissHead");
         EqualBounds(head.GetProperty("fixedBoundsMm"), [12.5,-30.25,52.75], [22.5,-20.25,62.75]);
         EqualBounds(head.GetProperty("rotatingBoundsMm"), [65.25,-55.5,15.25], [75.25,-45.5,25.25]);
+        var separation = head.GetProperty("surfaceSeparation");
+        Assert.Equal(42.75, separation.GetProperty("gapMm").GetDouble(), 8);
+        EqualValues([1,0,0], separation.GetProperty("normalInX1").Deserialize<double[]>()!);
+    }
+
+    [Fact]
+    public async Task DegenerateMovingImageHasNoSeparationEvenWithVertexBounds()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml);
+        var image = Path.Combine(root.FullName, "b.osd");
+        var data = File.ReadAllBytes(image);
+        OsdExchange.Read(data, default, out int offset);
+        data.AsSpan(offset + 1, 12 * sizeof(double)).Clear();
+        File.WriteAllBytes(image, data);
+        var audit = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            ["AxisX1", "AxisB"], swissHeadDeg: 0));
+        Assert.Equal("no_surface", audit.GetProperty("links")[1].GetProperty("osd").GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, audit.GetProperty("swissHead").GetProperty("surfaceSeparation").ValueKind);
     }
 
     private static void EqualBounds(JsonElement bounds, double[] min, double[] max)
@@ -267,6 +328,7 @@ public sealed class SwissContactTests : IDisposable
         Assert.Equal(JsonValueKind.Null, head.GetProperty("fixedToX1").ValueKind);
         Assert.Equal(JsonValueKind.Null, head.GetProperty("fixedSnaps").ValueKind);
         Assert.Equal(JsonValueKind.Null, head.GetProperty("fixedBoundsMm").ValueKind);
+        Assert.Equal(JsonValueKind.Null, head.GetProperty("surfaceSeparation").ValueKind);
         Assert.Equal(16, head.GetProperty("rotatingToX1").GetArrayLength());
     }
 

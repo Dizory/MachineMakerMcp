@@ -24,8 +24,8 @@ public static partial class OsdTools
         [Description("От 1 до 512 разных ID прямых родителей ImageFile. При отсутствии ID укажите имя элемента, например AxisX1 и AxisB.")]
         string[] requiredBodies,
         [Description("Для Swiss Type A можно указать угол ручной B от 0 до 90°. " +
-            "Вернёт в swissHead позы, габариты поверхностей AxisX1 и AxisB и первые восемь привязок каждой в X1 " +
-            "по XML и OSD, без расчёта столкновений.")]
+            "Вернёт в swissHead позы, габариты и до восьми привязок каждой поверхности в X1. " +
+            "surfaceSeparation показывает зазор проекций AxisX1 и AxisB, если он найден. Без расчёта столкновений.")]
         double? swissHeadDeg = null, CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
     {
         if (requiredBodies is not { Length: > 0 and <= LinksCountLimit } ||
@@ -38,7 +38,7 @@ public static partial class OsdTools
         var occurrences = ParseLinks(xml, cancellationToken);
         ContactSetup? setup = null;
         SwissTools.ContactFrame? frame = null;
-        OsdExchange.SurfaceBounds? fixedBounds = null, rotatingBounds = null;
+        SwissSurfaceProjections? surfaces = null;
         ILookup<string, OsdExchange.SurfaceBounds>? projections = null;
         if (swissHeadDeg is double angle)
         {
@@ -48,12 +48,13 @@ public static partial class OsdTools
                 throw new McpException("SWISS_CONTACT_LAYOUT");
             setup = ContactSettings(xml);
             frame = SwissTools.HeadFrame(setup, angle);
-            fixedBounds = new(frame.First);
-            rotatingBounds = new(frame.Second);
+            surfaces = new(frame);
             // Either part may reference a shared file, even one first seen on another node.
             projections = occurrences.Where(l => l.ParentId is "AxisX1" or "AxisB")
-                .ToLookup(l => RelativeModel(l.Reference ?? "", ".osd") ?? "",
-                    l => l.ParentId == "AxisX1" ? fixedBounds : rotatingBounds, StringComparer.OrdinalIgnoreCase);
+                .SelectMany(l => l.ParentId == "AxisX1" ? surfaces.Fixed : surfaces.Rotating,
+                    (l, bounds) => (l.Reference, bounds))
+                .ToLookup(p => RelativeModel(p.Reference ?? "", ".osd") ?? "",
+                    p => p.bounds, StringComparer.OrdinalIgnoreCase);
         }
         var reader = new LinkReader(folder, cancellationToken, audit: true, projections);
         var links = new List<MachineLink>(occurrences.Count);
@@ -101,7 +102,7 @@ public static partial class OsdTools
             }).ToArray(),
             branchActivityChecked = false, shapeMatchChecked = false, motionChecked = false, collisionsChecked = false
         };
-        if (setup is null || frame is null) return audit;
+        if (setup is null || frame is null || surfaces is null) return audit;
 
         // Use the matrices from the exact OSD snapshots reported above. A missing surface has no pose.
         var fixedImage = byParent["AxisX1"].Single().Osd;
@@ -117,8 +118,9 @@ public static partial class OsdTools
             frame = "X1", units = "mm", setup.InitialDeg, setup.DesignDeg, setup.CenterInX1Mm,
             angleDeg = frame.Angle, effectiveDeg = frame.Effective,
             fixedToX1, rotatingToX1,
-            fixedBoundsMm = fixedToX1 is null ? null : fixedBounds!.Limits,
-            rotatingBoundsMm = rotatingToX1 is null ? null : rotatingBounds!.Limits,
+            fixedBoundsMm = fixedToX1 is null ? null : surfaces.Fixed[0].Limits,
+            rotatingBoundsMm = rotatingToX1 is null ? null : surfaces.Rotating[0].Limits,
+            surfaceSeparation = surfaces.Measure(fixedToX1, rotatingToX1),
             fixedSnaps = Preview(fixedImage, fixedToX1), rotatingSnaps = Preview(movingImage, rotatingToX1)
         }, JsonSerializerOptions.Web);
         return response;
