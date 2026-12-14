@@ -9,13 +9,15 @@ internal static class OsdExchange
     private const int Start = 105, MatrixSize = 1 + 16 * sizeof(double);
     private const double BoundsTolerance = 0.001;
 
-    private sealed record Summary(string sha256, string payloadSha256, double[] matrixRowMajor,
+    internal sealed record Summary(string sha256, string payloadSha256, double[] matrixRowMajor,
         bool metadataOnly, int surfaceVertices, int snapCount, double[]? min, double[]? max);
 
     internal static string Compare(byte[] before, byte[] after, CancellationToken token)
     {
         var first = Read(before, token, out int a);
         var second = Read(after, token, out int b);
+        var sourceOrder = OsdSurfaceOrder.Measure(before, a, first.matrixRowMajor, token);
+        var resultOrder = OsdSurfaceOrder.Measure(after, b, second.matrixRowMajor, token);
         bool sameBytes = before.AsSpan().SequenceEqual(after);
         double? maxBoundsDelta = null;
         bool? boundsMatch = null;
@@ -50,13 +52,17 @@ internal static class OsdExchange
             boundsTolerance = BoundsTolerance, frame = "osd-placed", units = "unknown",
             boundsMatch,
             maxBoundsDelta,
+            beforeSurface = sourceOrder,
+            afterSurface = resultOrder,
+            sameOrderedSurfaceF32 = sourceOrder.OrderedSha256 == null || resultOrder.OrderedSha256 == null
+                ? (bool?)null : sourceOrder.OrderedSha256 == resultOrder.OrderedSha256,
             emptyPreserved = first.metadataOnly && second.metadataOnly && sameBytes,
             snapCountChanged = first.snapCount != second.snapCount,
             topologyChecked = false
-        });
+        }, JsonSerializerOptions.Web);
     }
 
-    private static Summary Read(ReadOnlySpan<byte> data, CancellationToken token, out int matrixOffset)
+    internal static Summary Read(ReadOnlySpan<byte> data, CancellationToken token, out int matrixOffset)
     {
         token.ThrowIfCancellationRequested();
         if (data.Length < Start + MatrixSize || !HasSupportedHeader(data[..100]))

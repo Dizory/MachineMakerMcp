@@ -64,7 +64,11 @@ builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.Services.AddMcpServer(options =>
 {
     options.ServerInstructions = "Для автономной справки вызовите mm_knowledge_list(). Найдите точное совпадение " +
-        "кода диагностики в codes или выберите тему по ID или заголовку. Передайте её ID в mm_knowledge(id).";
+        "кода диагностики в codes или выберите тему по ID или заголовку. Передайте её ID в mm_knowledge(id). " +
+        "Для автономной работы с OSD начните с inspect_osd_mesh. Используйте translate_osd для переноса, " +
+        "export_osd_to_sc и import_sc_to_osd для сетки без плагинов. При возврате неизменённой геометрии " +
+        "передавайте originalPath и originalSha256 для сохранения исходных привязок. Для оси без геометрии " +
+        "используйте create_osd_package с явным allowEmptyAxis, без конвертации.";
 }).WithStdioServerTransport().WithToolsFromAssembly();
 using var host = builder.Build();
 if (args is ["--self-test"])

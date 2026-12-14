@@ -168,9 +168,9 @@ public static class MachineTools
     }
 
     [McpServerTool(Name = "compare_osd_placement", ReadOnly = true, Destructive = false, Idempotent = true),
-     Description("Сравнить два OSD 2.00 до и после обмена с SolidCraft. Проверить SHA-256, " +
-        "начальную Matrix, поток после Matrix, число привязок Snap и границы поверхности с учётом Matrix. " +
-        "Схема станка не применяется. Совпадение границ не гарантирует совпадения формы.")]
+     Description("Сравнить два OSD 2.00 без внешнего ПО. Проверить SHA-256, Matrix, поток, число Snap, " +
+        "границы и упорядоченные вершины треугольников после Matrix и округления до float32. " +
+        "Иной порядок треугольников может описывать ту же форму. Схема станка не применяется.")]
     public static async Task<string> CompareOsdPlacement(
         [Description("Локальный путь к исходному OSD")] string beforePath,
         [Description("SHA-256 всех исходных байтов, 64 строчные шестнадцатеричные цифры")] string beforeSha256,
@@ -181,8 +181,8 @@ public static class MachineTools
         await Gate.WaitAsync(cancellationToken);
         try
         {
-            var before = await Snapshot(beforePath, beforeSha256);
-            var after = await Snapshot(afterPath, afterSha256);
+            var before = await OsdTools.Snapshot(beforePath, beforeSha256, cancellationToken);
+            var after = await OsdTools.Snapshot(afterPath, afterSha256, cancellationToken);
             return OsdExchange.Compare(before, after, cancellationToken);
         }
         catch (InvalidDataException) { throw new McpException("OSD_INVALID"); }
@@ -191,18 +191,5 @@ public static class MachineTools
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         { throw new McpException("OSD_READ_FAILED"); }
         finally { Gate.Release(); }
-
-        async Task<byte[]> Snapshot(string path, string digest)
-        {
-            if (digest is not { Length: 64 } || !digest.All(char.IsAsciiHexDigitLower))
-                throw new McpException("OSD_DIGEST_FORMAT");
-            if (string.IsNullOrEmpty(path) || !path.EndsWith(".osd", StringComparison.OrdinalIgnoreCase))
-                throw new McpException("OSD_PATH");
-            var local = LocalSnapshot.LocalPath(path, "OSD_PATH");
-            var data = await LocalSnapshot.Read(local, "OSD", cancellationToken, 32 * 1024 * 1024);
-            if (Convert.ToHexStringLower(SHA256.HashData(data)) != digest)
-                throw new McpException("OSD_DIGEST_MISMATCH");
-            return data;
-        }
     }
 }
