@@ -172,7 +172,7 @@ public static class AssemblyTools
             blockers.Add("EMPTY_MESH");
         return JsonSerializer.Serialize(new
         {
-            schema = "mm.milling-export-check/1", template = "MillMachine_3d_Z_Tool_YX_Workpiece",
+            schema = "mm.milling-export-check/1", template = MillingResources.Template,
             inputsAccepted = blockers.Count == 0, blockers, document.Units, nodes,
             assignments = assignments.Select(a => new
             {

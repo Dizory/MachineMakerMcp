@@ -10,6 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="MachineMakerMcp.Tests" />
     <!-- Explicitly approved files only. See knowledge/NOTICE.md. -->
     <EmbeddedResource Include="knowledge/assembly.exchange.json" LogicalName="knowledge.assembly.exchange.json" />
     <EmbeddedResource Include="knowledge/cldata.axis_matching.json" LogicalName="knowledge.cldata.axis_matching.json" />
