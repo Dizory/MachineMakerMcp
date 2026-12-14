@@ -11,6 +11,8 @@ public sealed class SwissOutputTests : IDisposable
     private const string Editor = "19.0.0.5";
     private const int Matrix = 105;
     private const int MatrixEnd = Matrix + 129;
+    private const string BaseImage = """<ImageFile DefaultValue="Images\Base.osd"/>""";
+    private const string Z2Image = """<ImageFile DefaultValue="Images\AxisZ2.osd"/>""";
     private const string SpindleBranches = """
         <AxisZ1>
           <AxisC1><ImageFile DefaultValue="Images\AxisC1.osd"/><MainSpindle/></AxisC1>
@@ -56,6 +58,39 @@ public sealed class SwissOutputTests : IDisposable
 
         Assert.Equal(["Images/AxisB.osd", "Images/AxisC1.osd", "Images/AxisC2.osd", "Images/AxisX1.osd",
             Id + ".xml"], result.Files.Select(row => row.Path));
+    }
+
+    [Fact]
+    public async Task ReturnsBaseAndZ2ImagesInOrdinalOrder()
+    {
+        var images = WriteFiles(XmlWithBaseAndZ2(), additionalStems: ["Base", "AxisZ2"]);
+
+        var result = await Verify(images, nodeRoles: ["Base", "Z2"]);
+
+        Assert.Equal(["Images/AxisB.osd", "Images/AxisX1.osd", "Images/AxisZ2.osd", "Images/Base.osd",
+            Id + ".xml"], result.Files.Select(row => row.Path));
+    }
+
+    [Fact]
+    public async Task RejectsDuplicateAdditionalRoles()
+    {
+        var images = WriteFiles(XmlWithBaseAndZ2(), additionalStems: ["Base", "AxisZ2"]);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images, nodeRoles: ["Base", "Z2", "Base"]));
+    }
+
+    [Theory]
+    [InlineData(BaseImage, """<ImageFile DefaultValue="Images\AxisZ2.osd"/>""")]
+    [InlineData(BaseImage, """<Extra><ImageFile DefaultValue="Images\Base.osd"/></Extra>""")]
+    [InlineData(BaseImage, BaseImage + "<Matrix/>")]
+    [InlineData(Z2Image, Z2Image + "<Matrix/>")]
+    [InlineData("</AxisZ2>", "</AxisZ2><AxisZ2/>")]
+    public async Task RejectsInvalidAdditionalImageXml(string oldValue, string newValue)
+    {
+        string xml = XmlWithBaseAndZ2().Replace(oldValue, newValue, StringComparison.Ordinal);
+        var images = WriteFiles(xml, additionalStems: ["Base", "AxisZ2"]);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images, nodeRoles: ["Base", "Z2"]));
     }
 
     [Fact]
@@ -347,14 +382,15 @@ public sealed class SwissOutputTests : IDisposable
 
     private Task<MillingInventory> Verify(IReadOnlyDictionary<string, byte[]> images, double design = 0,
         double initial = 45, (double X, double Y, double Z)? center = null, double thickness = 10,
-        SwissTools.HolderPositions? holders = null, bool includeSpindles = false)
+        SwissTools.HolderPositions? holders = null, bool includeSpindles = false, string[]? nodeRoles = null)
     {
         var (x, y, z) = center ?? (12.5, -25.25, 37.75);
         return SwissOutput.Verify(folder.FullName, Id, Guid, Editor, initial, design, [x, y, z],
-            thickness, images, CancellationToken.None, holders, includeSpindles);
+            thickness, images, CancellationToken.None, holders, includeSpindles, nodeRoles);
     }
 
-    private Dictionary<string, byte[]> WriteFiles(string xml, bool includeSpindles = false)
+    private Dictionary<string, byte[]> WriteFiles(string xml, bool includeSpindles = false,
+        string[]? additionalStems = null)
     {
         folder.CreateSubdirectory("Images");
         File.WriteAllText(Path.Combine(folder.FullName, Id + ".xml"), xml);
@@ -364,6 +400,8 @@ public sealed class SwissOutputTests : IDisposable
             images.Add("AxisC1", Image(29));
             images.Add("AxisC2", Image(-13));
         }
+        foreach (string stem in additionalStems ?? [])
+            images.Add(stem, Image(7));
         foreach (var (axis, bytes) in images)
             File.WriteAllBytes(Path.Combine(folder.FullName, "Images", axis + ".osd"), bytes);
         return images;
@@ -383,6 +421,9 @@ public sealed class SwissOutputTests : IDisposable
     }
 
     private static string DesignNode(string value) => $"""<DesignTimeValue DefaultValue="{value}"/>""";
+
+    private static string XmlWithBaseAndZ2() =>
+        Xml("", spindleBranches: $"{BaseImage}<AxisX2><AxisZ2>{Z2Image}</AxisZ2></AxisX2>");
 
     private static string DimensionNode(string field, string value) => $"""<{field} DefaultValue="{value}"/>""";
 

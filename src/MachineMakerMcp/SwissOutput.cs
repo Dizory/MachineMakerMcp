@@ -15,11 +15,14 @@ internal static class SwissOutput
     internal static async Task<MillingInventory> Verify(string folder, string id, string guid, string editorVersion,
         double initial, double design, double[] centerInX1Mm, double thicknessMm,
         IReadOnlyDictionary<string, byte[]> images, CancellationToken token, SwissTools.HolderPositions? holders = null,
-        bool includeSpindles = false)
+        bool includeSpindles = false, string[]? nodeRoles = null)
     {
         token.ThrowIfCancellationRequested();
         holders ??= SwissTools.HolderPositions.Default;
+        string[] roles = nodeRoles is null ? [] : [.. nodeRoles];
+        if (roles.Length > 0) SwissImageNodes.Validate(roles);
         string[] axes = includeSpindles ? ["AxisB", "AxisC1", "AxisC2", "AxisX1"] : ["AxisB", "AxisX1"];
+        string[] stems = [.. axes, .. roles.Select(SwissImageNodes.Stem)];
         if (id is null || !Regex.IsMatch(id, @"\AMM_[0-9a-f]{32}\z") ||
             !Guid.TryParseExact(guid, "B", out var value) || value == Guid.Empty ||
             (guid.Length != 38 || guid[0] != '{' || guid[^1] != '}') ||
@@ -28,12 +31,12 @@ internal static class SwissOutput
             !centerInX1Mm.All(double.IsFinite) || !double.IsFinite(thicknessMm) || thicknessMm <= 0 ||
             holders.Lathe7 is not { Length: 3 } || !holders.Lathe7.All(double.IsFinite) ||
             holders.Axial11 is not { Length: 3 } || !holders.Axial11.All(double.IsFinite) ||
-            images is null || images.Count != axes.Length ||
-            !images.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(axes))
+            images is null || images.Count != stems.Length ||
+            !images.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(stems))
             throw new InvalidDataException(Error);
 
         string xml = id + ".xml";
-        string[] imageFiles = axes.Select(axis => axis + ".osd").ToArray();
+        string[] imageFiles = stems.Select(stem => stem + ".osd").Order(StringComparer.Ordinal).ToArray();
         string[] paths = [.. imageFiles.Select(file => "Images/" + file), xml];
         var entries = new MillingInventory.Entry[paths.Length];
         try
@@ -49,7 +52,7 @@ internal static class SwissOutput
                     isXml ? MillingInventory.SmallLimit : MillingInventory.ImageLimit);
                 if (isXml)
                     VerifyXml(saved, id, guid, editorVersion, initial, design, centerInX1Mm, thicknessMm, holders,
-                        includeSpindles);
+                        includeSpindles, roles, imageFiles.Length);
                 else VerifyImage(images[path[7..^4]], saved, token);
                 entries[i] = new(path, saved.Length, Convert.ToHexStringLower(SHA256.HashData(saved)));
             }
@@ -94,7 +97,7 @@ internal static class SwissOutput
 
     private static void VerifyXml(byte[] bytes, string id, string guid, string editorVersion,
         double initial, double design, double[] centerInX1Mm, double thicknessMm, SwissTools.HolderPositions holders,
-        bool includeSpindles)
+        bool includeSpindles, string[] nodeRoles, int imageCount)
     {
         using var buffer = new MemoryStream(bytes, writable: false);
         using var reader = XmlReader.Create(buffer, new XmlReaderSettings
@@ -126,7 +129,7 @@ internal static class SwissOutput
             throw new InvalidDataException(Error);
         var x1 = Single(Single(schema, "AxisY1"), "AxisX1");
         var b = Single(x1, "AxisB");
-        if (root.SelectNodes(".//*[local-name()='ImageFile']")!.Count != (includeSpindles ? 4 : 2) ||
+        if (root.SelectNodes(".//*[local-name()='ImageFile']")!.Count != imageCount ||
             Default(x1, "ImageFile") != @"Images\AxisX1.osd" || Default(b, "ImageFile") != @"Images\AxisB.osd")
             throw new InvalidDataException(Error);
         if (includeSpindles)
@@ -138,6 +141,18 @@ internal static class SwissOutput
                 throw new InvalidDataException(Error);
             Single(c1, "MainSpindle");
             Single(c2, "SubSpindle");
+        }
+        foreach (string role in nodeRoles)
+        {
+            var node = schema;
+            string path = SwissImageNodes.XmlPath(role);
+            if (path.Length > 0)
+                foreach (string component in path.Split('/'))
+                    node = Single(node, component);
+            string stem = SwissImageNodes.Stem(role);
+            if (Default(node, "ImageFile") != $@"Images\{stem}.osd" ||
+                node.SelectSingleNode("*[local-name()='Matrix']") is not null)
+                throw new InvalidDataException(Error);
         }
 
         var dimensions = Single(machine, "MachineDimensions");
