@@ -211,6 +211,80 @@ public sealed class SwissContactTests : IDisposable
         Assert.Equal(JsonValueKind.Null, audit.GetProperty("swissHead").GetProperty("surfaceSeparation").ValueKind);
     }
 
+    [Theory]
+    [InlineData(90, -20.5, 28.5, -1, 0)]
+    [InlineData(0, -34.5, 33, 0, -1)]
+    public async Task AuditsBothHolderMatricesInX1(double angle, double y, double z, double negativeCos, double sin)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var report = await AuditSwiss(SwissPairWithHolders(), angle);
+        var head = report.GetProperty("swissHead");
+        Assert.Equal("X1", head.GetProperty("frame").GetString());
+        var holders = head.GetProperty("holders");
+        EqualValues([0, 0, 1, 21.5, -1, 0, 0, -6.25, 0, -1, 0, 8.75, 0, 0, 0, 1],
+            holders.GetProperty("lathe7").Deserialize<double[]>()!);
+        EqualValues([0, -1, 0, 9.5, negativeCos, 0, sin, y, -sin, 0, negativeCos, z, 0, 0, 0, 1],
+            holders.GetProperty("axial11").Deserialize<double[]>()!);
+    }
+
+    [Theory]
+    [InlineData("<N DefaultValue=\"7\"/><Enabled DefaultValue=\"True\"/>",
+        "<N DefaultValue=\"7\"/><Enabled DefaultValue=\"False\"/>")]
+    [InlineData("<N DefaultValue=\"7\"/>", "<N DefaultValue=\"7\"/><N DefaultValue=\"7\"/>")]
+    [InlineData("<Z DefaultValue=\"8.75\"/>", "")]
+    [InlineData("<N DefaultValue=\"11\"/>", "<N DefaultValue=\"12\"/>")]
+    [InlineData("<Y DefaultValue=\"4,75\"/>", "<Y DefaultValue=\"bad\"/>")]
+    [InlineData("<MainAxialTools/>", "<OtherAxialTools/>")]
+    [InlineData("<ODTurnTools/>", "<ODTurnTools><Matrix/></ODTurnTools>")]
+    [InlineData("<Tool2><Enabled DefaultValue=\"False\"/>", "<Tool2><Enabled DefaultValue=\"True\"/>")]
+    [InlineData("<X DefaultValue=\"-3\"/>", "<X DefaultValue=\"NaN\"/>")]
+    [InlineData("<X DefaultValue=\"-3\"/>", "<X DefaultValue=\"1e309\"/>")]
+    [InlineData("<OffsetX DefaultValue=\"0\"/>", "<OffsetX DefaultValue=\"0.1\"/>")]
+    public async Task UnsupportedHolderSetupLeavesSurfaceAuditIntact(string original, string replacement)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var invalid = await AuditSwiss(SwissPairWithHolders().Replace(original, replacement), 0);
+        var legacy = await AuditSwiss(SwissDesignAtNinety, 0);
+        Assert.False(invalid.GetProperty("complete").GetBoolean());
+        Assert.Equal(legacy.GetProperty("swissHead").GetRawText(), invalid.GetProperty("swissHead").GetRawText());
+        var head = invalid.GetProperty("swissHead");
+        Assert.Equal(JsonValueKind.Array, head.GetProperty("fixedBoundsMm").ValueKind);
+        Assert.Equal(JsonValueKind.Array, head.GetProperty("rotatingBoundsMm").ValueKind);
+        Assert.Equal(JsonValueKind.Null, head.GetProperty("holders").ValueKind);
+    }
+
+    private static string SwissPairWithHolders()
+    {
+        const string neutral = """
+            <OffsetX DefaultValue="0"/><OffsetY DefaultValue="0"/><OffsetZ DefaultValue="0"/>
+            <Step DefaultValue="0"/>
+            """;
+        string disabled = string.Concat(Enumerable.Range(2, 8).Select(i =>
+            $"""<Tool{i}><Enabled DefaultValue="False"/></Tool{i}>"""));
+        return SwissDesignAtNinety.Replace("<AxisB>", """
+            <ODTools><ODTurnToolsBlock><ODTurnTools/></ODTurnToolsBlock></ODTools>
+            <AxisB><AxialBlock><AxialBlockNode><MainAxialTools/></AxialBlockNode></AxialBlock>
+            """)
+            .Replace("<AxialTools>", $"""
+                <LatheTools>{neutral}<Tool1><N DefaultValue="7"/><Enabled DefaultValue="True"/>
+                  <X DefaultValue="21,5"/><Y DefaultValue="-6.25"/><Z DefaultValue="8.75"/>
+                </Tool1>{disabled}</LatheTools>
+                <AxialTools>{neutral}<StepY DefaultValue="0"/><Tool1><N DefaultValue="11"/><Enabled DefaultValue="True"/>
+                  <X DefaultValue="-3"/><Y DefaultValue="4,75"/><Z DefaultValue="-9.25"/>
+                </Tool1>{disabled}
+                """);
+    }
+
+    private static string SwissDesignAtNinety => Xml.Replace("</AxisBPos>",
+        """<DesignTimeValue DefaultValue="90"/></AxisBPos>""");
+
+    private async Task<JsonElement> AuditSwiss(string xml, double angle)
+    {
+        var (path, digest) = WriteOsdOnlyAudit(xml);
+        return JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(
+            path, digest, ["AxisX1", "AxisB"], swissHeadDeg: angle));
+    }
+
     private static void EqualBounds(JsonElement bounds, double[] min, double[] max)
     {
         Assert.Equal(2, bounds.GetArrayLength());

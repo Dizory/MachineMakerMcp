@@ -7,7 +7,9 @@ public static partial class SwissTools
     internal sealed record ContactPose(double? AngleDeg, double? EffectiveDeg, double[] FirstToFrame,
         double[] SecondToFrame, string Status, double ProjectionMm, int FirstHull, int SecondHull,
         int PairsTested, int PairsSeparatedByBounds);
-    internal sealed record ContactFrame(double[] First, double[] Second, double? Angle = null, double? Effective = null);
+    internal sealed record HolderFrames(double[] Lathe7, double[] Axial11);
+    internal sealed record ContactFrame(double[] First, double[] Second, double? Angle = null, double? Effective = null,
+        HolderFrames? Holders = null);
 
     private sealed record ContactPart(HullContact.PreparedHull Prepared, double[] Min, double[] Max)
     {
@@ -37,8 +39,21 @@ public static partial class SwissTools
 
     internal static ContactFrame HeadFrame(OsdTools.ContactSetup setup, double angle)
     {
-        var manual = CalculateManualB(new Setup(angle, setup.DesignDeg, setup.CenterInX1Mm,
-            setup.ThicknessMm), HolderPositions.Default);
+        var input = new Setup(angle, setup.DesignDeg, setup.CenterInX1Mm, setup.ThicknessMm);
+        if (setup.Holders is { } holders)
+        {
+            try
+            {
+                var placed = CalculateManualB(input, holders);
+                return new(placed.FixedTransform, placed.AxisB, angle, placed.EffectiveDeg,
+                    new(placed.Lathe7, placed.Axial11));
+            }
+            catch (McpException ex) when (ex.Message == "SWISS_B_RANGE")
+            {
+                // An overflowing tool offset must not prevent the original surface audit.
+            }
+        }
+        var manual = CalculateManualB(input, HolderPositions.Default);
         return new(manual.FixedTransform, manual.AxisB, angle, manual.EffectiveDeg);
     }
 

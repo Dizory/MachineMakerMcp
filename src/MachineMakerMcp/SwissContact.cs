@@ -93,10 +93,11 @@ public static partial class OsdTools
         return (await Load(first, fixedBody), await Load(second, rotatingBody));
     }
 
-    internal sealed record ContactSetup(double InitialDeg, double DesignDeg, double[] CenterInX1Mm, double ThicknessMm);
+    internal sealed record ContactSetup(double InitialDeg, double DesignDeg, double[] CenterInX1Mm, double ThicknessMm,
+        SwissTools.HolderPositions? Holders = null);
 
     // ParseLinks already checked the depth and the number of images before this bounded XML read.
-    private static ContactSetup ContactSettings(byte[] xml)
+    private static ContactSetup ContactSettings(byte[] xml, bool readHolders = false)
     {
         const string error = "SWISS_CONTACT_LAYOUT";
         static XElement One(XElement parent, string name) =>
@@ -154,6 +155,7 @@ public static partial class OsdTools
         double design = joint.Element("DesignTimeValue") == null ? 0 : Number(joint, "DesignTimeValue");
         if (initial is < 0 or > 90 || design is < 0 or > 90) throw new McpException(error);
         return new(initial, design, [Number(axis, "CenterX"), Number(axis, "CenterY"), Number(axis, "CenterZ")],
-            Number(One(dimensions, "AxialTools"), "Thickness"));
+            Number(One(dimensions, "AxialTools"), "Thickness"),
+            readHolders ? ReadSwissHolders(dimensions, x1, b) : null);
     }
 }
