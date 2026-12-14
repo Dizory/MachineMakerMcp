@@ -387,8 +387,8 @@ public static class StepTools
 
     [McpServerTool(Name = "create_swiss_facet_draft", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Записать временный черновик Swiss Type A (X2 - Y) через MachineCore. Только эталон " +
-        "pair-distinct.step с позой, центром и назначениями из README. Оба угла от 0 до 90° включительно " +
-        "должны точно сохраняться в Single и XML. Не проверяет работу в CAM и редакторе.")]
+        "pair-distinct.step с позой и назначениями из README. Центр B в X1 и положительная толщина в мм " +
+        "должны точно сохраняться в XML, оба угла от 0 до 90° в Single и XML. Без проверки в CAM и редакторе.")]
     public static Task<string> CreateSwissFacetDraft(
         [Description("Абсолютный локальный путь к эталонному pair-distinct.step, 5778 байт")] string path,
         [Description("SHA-256 исходных байтов STEP из create_step_facet_package")] string sourceSha256,

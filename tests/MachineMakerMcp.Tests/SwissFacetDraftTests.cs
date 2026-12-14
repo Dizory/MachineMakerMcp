@@ -72,6 +72,51 @@ public sealed class SwissFacetDraftTests
         Assert.Equal("SWISS_DRAFT_PROFILE", error.Message);
     }
 
+    [Theory]
+    [InlineData(12.5, -25.25, 37.75, 5, 8, -4)]
+    [InlineData(-4.5, 6.25, -8.75, -41.5, -23.5, 13)]
+    [InlineData(8.5, -17.25, 32.75, 0, 0, 0)]
+    [InlineData(-0.1, 0.2, 0.3, -32.45, -17.45, 8.6)]
+    public void PivotChangesOnlyTheCheckedTranslation(double cx, double cy, double cz,
+        double x, double y, double z)
+    {
+        double[] center = [cx, cy, cz];
+        byte[] image = RotatingImage(x, y, z);
+        byte[] original = image.ToArray();
+        Assert.True(SwissFacetDraft.MatchesAxisB(image, center));
+        Assert.Equal(original, image);
+        Assert.False(SwissFacetDraft.MatchesAxisB(image, [cx + 1, cy, cz]));
+        Assert.False(SwissFacetDraft.MatchesAxisB(image.AsSpan(1), center));
+        foreach (int offset in new[] { 0, 113, 145, 202, 210, 218, 225, 226, 300, 655 })
+        {
+            image[offset] ^= 0x80;
+            Assert.False(SwissFacetDraft.MatchesAxisB(image, center));
+            image[offset] ^= 0x80;
+        }
+    }
+
+    [Fact]
+    public void ExtremeCenterCannotEraseNeutralOffset()
+    {
+        var image = RotatingImage(-32.75, -17.25, -1e30);
+        var error = Assert.Throws<McpException>(() => SwissFacetDraft.MatchesAxisB(image, [1e30, 0, 0]));
+        Assert.Equal("SWISS_DIMENSION_PRECISION", error.Message);
+    }
+
+    private static byte[] RotatingImage(double x, double y, double z)
+    {
+        // The two tetrahedra on B in pair-distinct, in STEP occurrence order.
+        double[] a = [-14, 9, 44], b = [-21, 9, 44], c = [-14, 14, 44], d = [-14, 9, 55];
+        double[] e = [52, 1, 22], f = [52, 11, 22], g = [38, 1, 22], h = [52, 1, 44];
+        static StepFacets.Triangle Face(params double[][] vertices) => new(0, [], vertices);
+        byte[] left = StepFacetImage.Encode(new([73], 0, 0,
+            [Face(a, b, c), Face(a, c, d), Face(a, d, b), Face(c, b, d)]), default);
+        byte[] right = StepFacetImage.Encode(new([186], 0, 0,
+            [Face(f, g, h), Face(e, f, h), Face(e, g, f), Face(e, h, g)]), default);
+        return StepFacetImage.Combine([left, right],
+            [-0.0, -0.0, -1, x, 1, 0, 0, y, 0, -1, 0, z, 0, 0, 0, 1], default);
+    }
+
     private static SwissFacetDraft.Job CreateJob(byte[] source, string digest) =>
         new(source, digest, ManifestSha256,
             JsonSerializer.SerializeToElement(new

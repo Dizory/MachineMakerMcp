@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
 using ModelContextProtocol;
@@ -41,8 +42,7 @@ internal static class SwissFacetDraft
         double thickness = job.Setup.GetProperty("thicknessMm").GetDouble();
         double[] center = job.Setup.GetProperty("centerInX1Mm").EnumerateArray().Select(value => value.GetDouble()).ToArray();
         double[] assembly = [0, -1, 0, 8.5, 1, 0, 0, -17.25, 0, 0, 1, 32.75, 0, 0, 0, 1];
-        if (thickness != 10 || !center.AsSpan().SequenceEqual([12.5, -25.25, 37.75]) ||
-            plan.Placements is not
+        if (plan.Placements is not
             [
                 { NodeId: "/Items/0", Branch: "fixed" } fixedPart,
                 { NodeId: "/Items/1", Branch: "rotating" },
@@ -50,12 +50,41 @@ internal static class SwissFacetDraft
             ] || !fixedPart.LocalMatrixRowMajor.AsSpan().SequenceEqual(assembly) ||
             facets.Contents.Count != 2 ||
             !facets.Contents.TryGetValue("AxisX1.osd", out var x1) || x1.Length != 448 || Digest(x1) != X1Pin ||
-            !facets.Contents.TryGetValue("AxisB.osd", out var b) || b.Length != 656 || Digest(b) != BPin)
+            !facets.Contents.TryGetValue("AxisB.osd", out var b) || !MatchesAxisB(b, center))
             throw new McpException(ProfileError);
         if (!SwissWorker.SupportedAngles(initial, design)) throw new McpException(SwissWorker.PrecisionError);
+        if (!SwissWorker.SupportedDimensions(center, thickness))
+            throw new McpException(SwissWorker.DimensionPrecisionError);
 
         return new(initial, design, center, thickness, plan.Placements,
             new Dictionary<string, byte[]>(StringComparer.Ordinal) { ["AxisX1"] = x1, ["AxisB"] = b }, facets);
+    }
+
+    internal static bool MatchesAxisB(ReadOnlySpan<byte> image, ReadOnlySpan<double> center)
+    {
+        if (image.Length != 656 || center.Length != 3) return false;
+        // The inverse neutral B maps (X,Y,Z) to (-Z,Y,X) after subtracting the center.
+        // Only the translation column of this pinned OSD may vary. Check the signs of zeros too.
+        const int offset = 106 + 12 * sizeof(double);
+        double x = center[2] - 32.75, y = -17.25 - center[1], z = 8.5 - center[0];
+        Span<byte> expected = stackalloc byte[24];
+        BinaryPrimitives.WriteDoubleLittleEndian(expected, x);
+        BinaryPrimitives.WriteDoubleLittleEndian(expected[8..], y);
+        BinaryPrimitives.WriteDoubleLittleEndian(expected[16..], z);
+        if (!image.Slice(offset, expected.Length).SequenceEqual(expected)) return false;
+
+        // Use the original reference translation for the digest only. Never change the output.
+        byte[] reference = image.ToArray();
+        BinaryPrimitives.WriteDoubleLittleEndian(reference.AsSpan(offset), 5);
+        BinaryPrimitives.WriteDoubleLittleEndian(reference.AsSpan(offset + 8), 8);
+        BinaryPrimitives.WriteDoubleLittleEndian(reference.AsSpan(offset + 16), -4);
+        if (Digest(reference) != BPin) return false;
+
+        // A very remote pivot can erase the assembly offset even if XML preserves the pivot.
+        if (!(Math.Abs(center[0] + z - 8.5) <= 1e-8 && Math.Abs(center[1] + y + 17.25) <= 1e-8 &&
+              Math.Abs(center[2] - x - 32.75) <= 1e-8))
+            throw new McpException(SwissWorker.DimensionPrecisionError);
+        return true;
     }
 
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
