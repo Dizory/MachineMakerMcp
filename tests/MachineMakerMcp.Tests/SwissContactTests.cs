@@ -1,0 +1,332 @@
+using System.Text.Json;
+using ModelContextProtocol;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+
+namespace MachineMakerMcp.Tests;
+
+public sealed class SwissContactTests : IDisposable
+{
+    private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("mm-swiss-contact-");
+    private const string Xml = """
+        <SCCollection>
+          <SCType Type="SwissLathe2ChannelTemplate" Enabled="True">
+            <MachineDimensions>
+              <BAxis><Enabled DefaultValue="True"/><CenterX DefaultValue="12.5"/>
+                <CenterY DefaultValue="-25.25"/><CenterZ DefaultValue="37.75"/></BAxis>
+              <AxialTools><Thickness DefaultValue="10"/></AxialTools>
+            </MachineDimensions>
+            <MachineStateParameters><AxisBPos>
+              <AxisControl DefaultValue="Manual"/><Min DefaultValue="0"/><Max DefaultValue="90"/>
+              <InitialValue DefaultValue="0"/>
+            </AxisBPos></MachineStateParameters>
+            <Schema><SCType ID="MechanismType" DefaultValue="SwissType2FBMachine"/>
+              <AxisY1><AxisX1>
+                <ImageFile DefaultValue="x.osd" CHFileName="x.ch"/>
+                <AxisB><ImageFile DefaultValue="b.osd" CHFileName="b.ch"/></AxisB>
+              </AxisX1></AxisY1>
+            </Schema>
+          </SCType>
+        </SCCollection>
+        """;
+
+    private static readonly OsdMesh Cube = new(
+        [[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,10],[10,0,10],[10,10,10],[0,10,10]],
+        [[0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],
+         [1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]]);
+
+    // In X1 relative to the pivot: fixed Y=-5..5, Z=15..25. At zero, B Y=14..24,
+    // Z=-5..5. A quarter turn maps (Y,Z) to (-Z,Y), leaving a 9 mm overlap on Z.
+    private static readonly double[] X = [1,0,0,12.5, 0,1,0,-30.25, 0,0,1,52.75, 0,0,0,1];
+    private static readonly double[] B = [0,0,-1,5, 0,1,0,14, 1,0,0,0, 0,0,0,1];
+
+    [Fact]
+    public async Task ReproducesGoodwaySw20WithLocalChMakerCopy()
+    {
+        var path = Environment.GetEnvironmentVariable("MM_TEST_GOODWAY_XML");
+        if (!OperatingSystem.IsWindows() || string.IsNullOrEmpty(path)) return;
+        var digest = OsdTools.Hash(await File.ReadAllBytesAsync(path));
+        var audit = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            ["Schema", "AxisX1", "AxisY1", "AxisZ1", "AxisX2", "AxisZ2", "AxisC2"]));
+        Assert.True(audit.GetProperty("complete").GetBoolean());
+        var links = audit.GetProperty("links").EnumerateArray().ToArray();
+        Assert.Equal(24, links.Length);
+        ChPairBody Body(string id, double x, double y, double z1, double z2)
+        {
+            var link = Assert.Single(links, item => item.GetProperty("parentId").GetString() == id);
+            Assert.Equal(0, link.GetProperty("ch").GetProperty("hullData").GetProperty("mode").GetInt32());
+            double[] Pose(double z) => [1,0,0,x, 0,1,0,y, 0,0,1,z, 0,0,0,1];
+            return new(id, link.GetProperty("osd").GetProperty("sha256").GetString()!,
+                link.GetProperty("ch").GetProperty("sha256").GetString()!, Pose(z1), Pose(z2));
+        }
+
+        var first = Body("AxisX1", 20, -137, 0, 0);
+        var second = Body("AxisC2", 0, 0, -182, -47);
+        var result = JsonSerializer.Deserialize<JsonElement>(await OsdTools.CheckChPair(path, digest, first, second));
+        Assert.True(result.GetProperty("matches").GetBoolean());
+        var separation = result.GetProperty("separation");
+        var overlap = result.GetProperty("overlap");
+        Assert.InRange(separation.GetProperty("projectionMm").GetDouble(), 74.4, 74.6);
+        Assert.True(overlap.GetProperty("projectionMm").GetDouble() < -0.001);
+        Assert.True(overlap.GetProperty("pairsTested").GetInt32() > 0);
+        var pairs = result.GetProperty("firstHullCount").GetInt32() * result.GetProperty("secondHullCount").GetInt32();
+        foreach (var pose in new[] { separation, overlap })
+            Assert.Equal(pairs, pose.GetProperty("pairsTested").GetInt32() +
+                pose.GetProperty("pairsSeparatedByBounds").GetInt32());
+    }
+
+    [Fact]
+    public async Task RechecksBothToolsAfterStaleChOverStdio()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = timeout.Token;
+        var fixedBody = Write("x", X);
+        var rotating = Write("b", B);
+        var path = Path.Combine(root.FullName, "test.xml");
+        await File.WriteAllTextAsync(path, Xml, token);
+        var digest = OsdTools.Hash(await File.ReadAllBytesAsync(path, token));
+        var server = Environment.GetEnvironmentVariable("MM_TEST_SERVER") ?? typeof(OsdTools).Assembly.Location;
+        await using var client = await McpClient.CreateAsync(new StdioClientTransport(new()
+        {
+            Name = "Contact tests", Command = "dotnet", Arguments = [server], WorkingDirectory = root.FullName
+        }), cancellationToken: token);
+        var tools = await client.ListToolsAsync(cancellationToken: token);
+        foreach (var name in new[] { "check_swiss_ch_pair", "check_ch_pair" })
+            Assert.True(Assert.Single(tools, item => item.Name == name).ProtocolTool.Annotations?.ReadOnlyHint);
+
+        async Task<JsonElement> Call(string tool, Dictionary<string, object?> args, string? error = null)
+        {
+            args["path"] = path;
+            args["sourceSha256"] = digest;
+            var response = await client.CallToolAsync(tool, args, cancellationToken: token);
+            var text = Assert.Single(response.Content.OfType<TextContentBlock>()).Text!;
+            Assert.True((response.IsError == true) == (error != null), text);
+            if (error == null) return JsonSerializer.Deserialize<JsonElement>(text);
+            Assert.Contains(error, text);
+            return default;
+        }
+
+        var swiss = new Dictionary<string, object?>
+        {
+            ["fixedBody"] = fixedBody, ["rotatingBody"] = rotating, ["separatedDeg"] = 0, ["overlapDeg"] = 90
+        };
+        var ch = Path.Combine(root.FullName, "b.ch");
+        var bytes = await File.ReadAllBytesAsync(ch, token);
+        await File.WriteAllBytesAsync(ch, [.. bytes, 0], token);
+        await Call("check_swiss_ch_pair", swiss, "SWISS_CONTACT_DIGEST_MISMATCH");
+        await File.WriteAllBytesAsync(ch, bytes, token);
+        var result = await Call("check_swiss_ch_pair", swiss);
+        Assert.True(result.GetProperty("matches").GetBoolean());
+        ChPairBody Body(string id, SwissBodyHashes hashes, string transform) => new(id, hashes.OsdSha256,
+            hashes.ChSha256, result.GetProperty("separation").GetProperty(transform).Deserialize<double[]>()!,
+            result.GetProperty("overlap").GetProperty(transform).Deserialize<double[]>()!);
+        var generic = await Call("check_ch_pair", new()
+        {
+            ["firstBody"] = Body("AxisX1", fixedBody, "firstToFrame"),
+            ["secondBody"] = Body("AxisB", rotating, "secondToFrame")
+        });
+        Assert.True(generic.GetProperty("matches").GetBoolean());
+        foreach (string pose in new[] { "separation", "overlap" })
+            Assert.Equal(result.GetProperty(pose).GetProperty("projectionMm").GetDouble(),
+                generic.GetProperty(pose).GetProperty("projectionMm").GetDouble(), 8);
+    }
+
+    [Fact]
+    public async Task ComparesPinnedPairAtTwoAnglesWithoutApplyingImageMatrixTwice()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var fixedBody = Write("x", X);
+        var rotating = Write("b", B);
+        var result = JsonSerializer.Deserialize<JsonElement>(await Check(fixedBody, rotating));
+        Assert.True(result.GetProperty("matches").GetBoolean());
+        Assert.False(result.GetProperty("motionChecked").GetBoolean());
+        Assert.False(result.GetProperty("camVerified").GetBoolean());
+        Assert.False(result.GetProperty("shapeMatchChecked").GetBoolean());
+        Assert.Equal(10, result.GetProperty("separation").GetProperty("projectionMm").GetDouble(), 8);
+        Assert.Equal(-9, result.GetProperty("overlap").GetProperty("projectionMm").GetDouble(), 8);
+        var withSpindles = Xml.Replace("<AxisY1>", """
+            <AxisZ1><AxisC1><ImageFile DefaultValue="c1.osd"/></AxisC1></AxisZ1>
+            <AxisX2><AxisZ2><AxisC2><ImageFile DefaultValue="c2.osd"/></AxisC2></AxisZ2></AxisX2>
+            <AxisY1>
+            """);
+        Assert.True(JsonSerializer.Deserialize<JsonElement>(await Check(fixedBody, rotating, xml: withSpindles))
+            .GetProperty("matches").GetBoolean());
+        var reversed = JsonSerializer.Deserialize<JsonElement>(await Check(fixedBody, rotating, 90, 0));
+        Assert.False(reversed.GetProperty("matches").GetBoolean());
+        var changed = JsonSerializer.Deserialize<JsonElement>(await Check(fixedBody, rotating, xml:
+            Xml.Replace("</AxisBPos>", """<DesignTimeValue DefaultValue="90"/></AxisBPos>""")));
+        Assert.Equal(0, changed.GetProperty("overlap").GetProperty("effectiveDeg").GetDouble());
+        Assert.False(changed.GetProperty("matches").GetBoolean());
+    }
+
+    [Fact]
+    public async Task UsesTwoExplicitBasePosesForNodesOutsideTheManualBProfile()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var a = Write("x", X);
+        var b = Write("b", B);
+        var path = Path.Combine(root.FullName, "machine.xml");
+        const string xml = """
+            <Schema><AxisX1><ImageFile DefaultValue="x.osd" CHFileName="x.ch"/></AxisX1>
+              <SCType ID="AxisC2"><ImageFile DefaultValue="b.osd" CHFileName="b.ch"/></SCType></Schema>
+            """;
+        File.WriteAllText(path, xml);
+        string digest = OsdTools.Hash(File.ReadAllBytes(path));
+        double[] identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+        var first = new ChPairBody("AxisX1", a.OsdSha256, a.ChSha256, identity, identity);
+        var second = new ChPairBody("AxisC2", b.OsdSha256, b.ChSha256,
+            [0,0,1,12.5, 0,1,0,-25.25, -1,0,0,37.75, 0,0,0,1],
+            [0,0,1,12.5, 1,0,0,-25.25, 0,1,0,37.75, 0,0,0,1]);
+        var report = JsonSerializer.Deserialize<JsonElement>(await OsdTools.CheckChPair(path, digest, first, second));
+        Assert.Equal("mm.ch-pair/1", report.GetProperty("schema").GetString());
+        Assert.True(report.GetProperty("matches").GetBoolean());
+        Assert.False(report.GetProperty("posesChecked").GetBoolean());
+        Assert.Equal(10, report.GetProperty("separation").GetProperty("projectionMm").GetDouble(), 8);
+        Assert.Equal(-9, report.GetProperty("overlap").GetProperty("projectionMm").GetDouble(), 8);
+        await Reject("CH_PAIR_INPUT", () => OsdTools.CheckChPair(path, digest, first, first));
+        await Reject("CH_PAIR_INPUT", () => OsdTools.CheckChPair(path, digest, first, second with { OverlapToBase = [] }));
+        await Reject("CH_PAIR_MISSING_LINK", () => OsdTools.CheckChPair(path, digest, first, second with { NodeId = "C2" }));
+        File.WriteAllText(path, xml.Replace("</Schema>", "<AxisX1><ImageFile/></AxisX1></Schema>"));
+        await Reject("OSD_DIGEST_MISMATCH", () => OsdTools.CheckChPair(path, digest, first, second));
+        await Reject("CH_PAIR_AMBIGUOUS_LINK", () => OsdTools.CheckChPair(path,
+            OsdTools.Hash(File.ReadAllBytes(path)), first, second));
+    }
+
+    [Fact]
+    public async Task SharedFilesUseSeparatePlacementsAndIndependentPins()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var pin = Write("x", X);
+        string path = Path.Combine(root.FullName, "shared.xml");
+        File.WriteAllText(path, """
+            <Schema><A><ImageFile DefaultValue="x.osd" CHFileName="x.ch"/></A>
+            <B><ImageFile DefaultValue="X.OSD" CHFileName="X.CH"/></B></Schema>
+            """);
+        string digest = OsdTools.Hash(File.ReadAllBytes(path));
+        double[] pose = [1,0,0,1e15, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+        var first = new ChPairBody("A", pin.OsdSha256, pin.ChSha256, pose, pose);
+        var second = first with { NodeId = "B", SeparatedToBase = [.. pose] };
+        second.SeparatedToBase[3] += 12;
+        var report = JsonSerializer.Deserialize<JsonElement>(await OsdTools.CheckChPair(path, digest, first, second));
+        Assert.True(report.GetProperty("matches").GetBoolean());
+        Assert.Equal(2, report.GetProperty("separation").GetProperty("projectionMm").GetDouble(), 8);
+        await Reject("SWISS_CONTACT_DIGEST_MISMATCH", () => OsdTools.CheckChPair(path, digest,
+            first, second with { ChSha256 = new string('0', 64) }));
+    }
+
+    [Fact]
+    public void RequiresOneMatchingMatrixPerHullAndRejectsOversizedCollections()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        Write("x", X);
+        var ch = File.ReadAllBytes(Path.Combine(root.FullName, "x.ch"));
+        var header = ch[..105];
+        var matrix = ch[105..234];
+        var geometry = ch[234..];
+        void Invalid(string code, byte[] input) => Assert.Equal(code, Assert.Throws<McpException>(
+            () => ChGeometry.Decode(input, X, default)).Message);
+        Invalid("CH_MATRIX_ORDER", [.. header, .. geometry]);
+        Invalid("CH_MATRIX_ORDER", [.. header, .. matrix, .. matrix, .. geometry]);
+        Invalid("CH_MATRIX_ORDER", [.. ch, .. matrix]);
+        Invalid("CH_MATRIX_ORDER", [.. ch, .. geometry]);
+        Invalid("CH_INVALID", ch[..^1]);
+        Assert.Equal(2, ChGeometry.Decode([.. ch, .. matrix, .. geometry], X, default).Length);
+        Invalid("CH_CONTACT_LIMIT", [.. header, .. Enumerable.Repeat(ch[105..], 257).SelectMany(h => h)]);
+    }
+
+    [Fact]
+    public async Task TouchingAtTheSecondPoseIsNotAnOverlap()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var x = Write("x", X);
+        double[] pose = [.. B];
+        pose[7] = 5; // Rotated Z ends at 15 relative to the pivot, where the fixed cube begins.
+        var rotating = Write("b", pose);
+        var result = JsonSerializer.Deserialize<JsonElement>(await Check(x, rotating));
+        Assert.Equal("separated", result.GetProperty("separation").GetProperty("status").GetString());
+        Assert.Equal("within_tolerance", result.GetProperty("overlap").GetProperty("status").GetString());
+        Assert.False(result.GetProperty("matches").GetBoolean());
+    }
+
+    [Fact]
+    public async Task ChecksEachDigestEvenWhenFileNamesStayTheSame()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var x = Write("x", X);
+        var b = Write("b", B);
+        string stale = new('0', 64);
+        await Reject("SWISS_CONTACT_DIGEST_MISMATCH", () => Check(x with { OsdSha256 = stale }, b));
+        await Reject("SWISS_CONTACT_DIGEST_MISMATCH", () => Check(x with { ChSha256 = stale }, b));
+        await Reject("SWISS_CONTACT_DIGEST_MISMATCH", () => Check(x, b with { OsdSha256 = stale }));
+        await Reject("SWISS_CONTACT_DIGEST_MISMATCH", () => Check(x, b with { ChSha256 = stale }));
+        await Reject("SWISS_CONTACT_DIGEST_FORMAT", () => Check(x, b with { ChSha256 = "stale" }));
+        File.Copy(Path.Combine(root.FullName, "x.ch"), Path.Combine(root.FullName, "b.ch"), true);
+        await Reject("CH_MATRIX_MISMATCH", () => Check(x, b with { ChSha256 = x.ChSha256 }));
+    }
+
+    [Theory]
+    [InlineData("Manual", "Auto", "SWISS_CONTACT_LAYOUT")]
+    [InlineData("SwissType2FBMachine", "Other", "SWISS_CONTACT_LAYOUT")]
+    [InlineData("<AxisB>", "<AxisB><ImageFile/>", "SWISS_CONTACT_LAYOUT")]
+    [InlineData("b.ch", "x.ch", "SWISS_CONTACT_PATH")]
+    [InlineData("b.ch", "../x.ch", "SWISS_CONTACT_PATH")]
+    public async Task RejectsWrongProfileOrLinks(string before, string after, string code)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var x = Write("x", X);
+        var b = Write("b", B);
+        await Reject(code, () => Check(x, b, xml: Xml.Replace(before, after)));
+    }
+
+    [Theory]
+    [InlineData(0, 0, 0.001)]
+    [InlineData(0, 91, 0.001)]
+    [InlineData(double.NaN, 90, 0.001)]
+    [InlineData(0, 90, 0)]
+    public Task RejectsBadPositionsBeforeOpeningFiles(double start, double end, double tolerance) =>
+        Reject("SWISS_CONTACT_RANGE", () => OsdTools.CheckSwissChPair("", "", null!, null!, start, end, tolerance));
+
+    private static async Task Reject(string code, Func<Task<string>> call) =>
+        Assert.Equal(code, (await Assert.ThrowsAsync<McpException>(call)).Message);
+
+    private Task<string> Check(SwissBodyHashes x, SwissBodyHashes b, double first = 0, double second = 90,
+        string xml = Xml)
+    {
+        var path = Path.Combine(root.FullName, "test.xml");
+        File.WriteAllText(path, xml);
+        return OsdTools.CheckSwissChPair(path, OsdTools.Hash(File.ReadAllBytes(path)), x, b, first, second);
+    }
+
+    private SwissBodyHashes Write(string name, double[] matrix)
+    {
+        byte[] image = OsdMeshWriter.Encode(Cube, matrix, "SprutCAM", [1,1,1], default);
+        File.WriteAllBytes(Path.Combine(root.FullName, name + ".osd"), image);
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        writer.Write("SprutCAM: CH stream file (version 1.00)");
+        buffer.Position = 101;
+        writer.Write(1);
+        writer.Write((byte)1);
+        for (int col = 0; col < 4; col++)
+        for (int row = 0; row < 4; row++) writer.Write(matrix[4 * row + col]);
+        writer.Write((byte)0);
+        foreach (var point in Cube.Vertices)
+        {
+            writer.Write((byte)3);
+            for (int i = 0; i < 12; i += 4)
+                writer.Write(matrix[i] * point[0] + matrix[i+1] * point[1] + matrix[i+2] * point[2] + matrix[i+3]);
+        }
+        foreach (var face in Cube.Triangles)
+        {
+            writer.Write((byte)5);
+            foreach (int i in face) writer.Write(i);
+        }
+        writer.Write((byte)2);
+        byte[] ch = buffer.ToArray();
+        File.WriteAllBytes(Path.Combine(root.FullName, name + ".ch"), ch);
+        return new(OsdTools.Hash(image), OsdTools.Hash(ch));
+    }
+
+    public void Dispose() => root.Delete(true);
+}
