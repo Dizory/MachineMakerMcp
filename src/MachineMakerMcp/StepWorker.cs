@@ -43,6 +43,8 @@ internal static class StepWorker
 
     internal static bool Supports(string digest, int length) => length > 0 && Fixture(digest).Length == length;
 
+    internal static bool IsMillimeterTwin(string digest) => digest is TwinCD or TwinDC;
+
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     private static (int Models, int Nodes) Shape(string version, string digest)

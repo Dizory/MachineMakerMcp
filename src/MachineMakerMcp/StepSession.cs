@@ -141,11 +141,11 @@ internal sealed class StepSession
     }
 
     internal async Task<string> CreateSwissDraft(string path, string manifestSha256, JsonElement setup,
-        JsonElement assemblyToX1, JsonElement bindings, CancellationToken token)
+        JsonElement assemblyToX1, JsonElement bindings, CancellationToken token, bool grouped = false)
     {
         var input = await ReadImport(path, manifestSha256, token, confirmed: true);
         var job = new SwissWorker.Job(input.SourceSha256, manifestSha256, input.Raw, input.Contents,
-            setup, assemblyToX1, bindings);
+            setup, assemblyToX1, bindings, grouped);
         return await SwissWorker.Create(job, token);
     }
 

@@ -276,6 +276,23 @@ public static class StepTools
         finally { Gate.Release(); }
     }
 
+    [McpServerTool(Name = "create_swiss_grouped_draft", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("Создать временный черновик Swiss Type A из подтверждённого Twin CD или DC в мм. " +
+        "Укажите две детали fixed и две rotating. На каждой половине две детали объединяются в один OSD " +
+        "с общей локальной матрицей, без отдельных дочерних узлов. В images четыре вхождения и два пути. " +
+        "Углы и размеры должны точно сохраняться, как в create_swiss_step_draft. " +
+        "Проверка через MachineCore, без проверки в редакторе и CAM, без движений и CH.")]
+    public static async Task<string> CreateSwissGroupedDraft(
+        [Description(ConfirmedPath)] string path, [Description(ConfirmedPin)] string manifestSha256,
+        [Description(SwissSetup)] JsonElement setup, [Description(SwissPose)] JsonElement assemblyToX1,
+        [Description(SwissBindings)] JsonElement bindings, CancellationToken cancellationToken = default)
+    {
+        await Gate.WaitAsync(cancellationToken);
+        try { return await Session.CreateSwissDraft(path, manifestSha256, setup, assemblyToX1, bindings,
+            cancellationToken, grouped: true); }
+        finally { Gate.Release(); }
+    }
+
     internal static async Task EndSession()
     {
         await Gate.WaitAsync();

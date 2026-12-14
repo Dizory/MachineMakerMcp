@@ -10,7 +10,8 @@ internal static class SwissWorker
 {
     // Transport the exact confirmed snapshots. The child never opens an input path from the job.
     internal sealed record Job(string SourceSha256, string ManifestSha256, byte[] Manifest,
-        Dictionary<string, byte[]> Contents, JsonElement Setup, JsonElement AssemblyToX1, JsonElement Bindings);
+        Dictionary<string, byte[]> Contents, JsonElement Setup, JsonElement AssemblyToX1, JsonElement Bindings,
+        bool Grouped = false);
     private sealed record Plan(double Initial, double Design, double[] Center, double Thickness,
         SwissTools.StepLocalPart[] Parts,
         Dictionary<string, byte[]> Images);
@@ -59,10 +60,12 @@ internal static class SwissWorker
     private static Plan Prepare(Job job, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (job.SourceSha256 != StepWorker.Pair) throw new McpException("SWISS_DRAFT_PROFILE");
+        if (job.Grouped ? !StepWorker.IsMillimeterTwin(job.SourceSha256) : job.SourceSha256 != StepWorker.Pair)
+            throw new McpException("SWISS_DRAFT_PROFILE");
+        int perAxis = job.Grouped ? 2 : 1;
         if (Digest(job.Manifest) != job.ManifestSha256) throw new McpException("STEP_MANIFEST_MISMATCH");
         var doc = AssemblyTools.CheckStepManifest(job.Manifest, confirmed: true);
-        if (doc.Diagnostics != 0 || doc.Images.Count != 2 || job.Contents.Count != 2)
+        if (doc.Diagnostics != 0 || doc.Images.Count != 2 * perAxis || job.Contents.Count != 2 * perAxis)
             throw new McpException("SWISS_DRAFT_PROFILE");
         foreach (var (name, hash) in doc.Images)
             if (!job.Contents.TryGetValue(name, out var raw) || raw is not { Length: 536 or 3587 } || Digest(raw) != hash)
@@ -77,10 +80,17 @@ internal static class SwissWorker
         double thickness = job.Setup.GetProperty("thicknessMm").GetDouble();
         double[] center = job.Setup.GetProperty("centerInX1Mm").EnumerateArray().Select(v => v.GetDouble()).ToArray();
         if (!SupportedDimensions(center, thickness)) throw new McpException(DimensionPrecisionError);
-        if (parts.Length != 2 || parts[0].ParentId == parts[1].ParentId)
+        if (parts.Length != 2 * perAxis || parts.Count(p => p.ParentId == "AxisX1") != perAxis ||
+            parts.Count(p => p.ParentId == "AxisB") != perAxis)
             throw new McpException("SWISS_DRAFT_PROFILE");
-        var images = parts.ToDictionary(p => p.ParentId,
-            p => StepImage.Place(job.Contents[p.Model], p.LocalMatrixRowMajor), StringComparer.Ordinal);
+        // The Swiss template saves one ImageFile per built-in axis. Preserve occurrence
+        // order within the two sections of each output, regardless of binding order.
+        var images = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var group in parts.GroupBy(p => p.ParentId))
+        {
+            var placed = group.Select(p => StepImage.Place(job.Contents[p.Model], p.LocalMatrixRowMajor)).ToArray();
+            images.Add(group.Key, job.Grouped ? SwissGroupedImage.Combine(placed[0], placed[1]) : placed[0]);
+        }
         return new Plan(initial, design, center, thickness, parts, images);
     }
 
@@ -100,7 +110,8 @@ internal static class SwissWorker
                 throw new McpException("SWISS_READBACK_FAILED");
             return JsonSerializer.Serialize(new
             {
-                schema = "mm.swiss-draft/1", template = "Type A (X2 - Y)", units = "mm",
+                schema = job.Grouped ? "mm.swiss-grouped-draft/1" : "mm.swiss-draft/1",
+                template = "Type A (X2 - Y)", units = "mm",
                 job.SourceSha256, job.ManifestSha256, result.Directory, temporary = true, result.Id, result.Guid,
                 xmlPath = Path.Combine(result.Directory, result.Id + ".xml"), result.ReadBack.EditorVersion,
                 restoredBlockEnabled = new
