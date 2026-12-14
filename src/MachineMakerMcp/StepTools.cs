@@ -209,21 +209,39 @@ public static class StepTools
         finally { Gate.Release(); }
     }
 
+    private const string ConfirmedPath = "Точный manifestPath из confirm_step_units в этом сеансе.";
+    private const string ConfirmedPin = "Новый manifestSha256 из того же подтверждения.";
+    private const string SwissSetup = "Как в preview_swiss_manual_b. initialDeg и designDeg от 0 до 90°, три координаты " +
+        "centerInX1Mm и положительная толщина thicknessMm.";
+    private const string SwissPose = "Общая поза сборки при равных углах. Объект с frame=X1, units=mm и жёсткой матрицей " +
+        "matrixRowMajor из 16 чисел по строкам. Исходные размещения уже учтены в вершинах OSD.";
+    private const string SwissBindings = "Массив объектов с nodeId и branch (fixed или rotating). " +
+        "Назначьте каждое вхождение ровно один раз.";
+
     [McpServerTool(Name = "preview_swiss_step_placements", ReadOnly = true, Destructive = false, Idempotent = true),
      Description("Статически разместить детали подтверждённой STEP-сборки в X1 для Swiss Type A (X2 - Y). " +
         "Возвращает матрицы и точки двух ветвей ручной B. Не создаёт станок и не проверяет движения в CAM.")]
-    public static async Task<string> PreviewSwissStepPlacements(
-        [Description("Точный manifestPath из confirm_step_units в этом сеансе.")] string path,
-        [Description("Новый manifestSha256 из того же подтверждения.")] string manifestSha256,
-        [Description("Как в preview_swiss_manual_b. initialDeg и designDeg от 0 до 90°, три координаты " +
-            "centerInX1Mm и положительная толщина thicknessMm.")] JsonElement setup,
-        [Description("Общая поза сборки при равных углах. Объект с frame=X1, units=mm и жёсткой матрицей " +
-            "matrixRowMajor из 16 чисел по строкам. Исходные размещения уже учтены в вершинах OSD.")] JsonElement assemblyToX1,
-        [Description("Массив объектов с nodeId и branch (fixed или rotating). Назначьте каждое вхождение ровно один раз.")]
-        JsonElement bindings, CancellationToken cancellationToken = default)
+    public static Task<string> PreviewSwissStepPlacements(
+        [Description(ConfirmedPath)] string path, [Description(ConfirmedPin)] string manifestSha256,
+        [Description(SwissSetup)] JsonElement setup, [Description(SwissPose)] JsonElement assemblyToX1,
+        [Description(SwissBindings)] JsonElement bindings, CancellationToken cancellationToken = default)
+        => PlaceSwiss(path, manifestSha256, setup, assemblyToX1, bindings, cancellationToken, localize: false);
+
+    [McpServerTool(Name = "localize_swiss_step_placements", ReadOnly = true, Destructive = false, Idempotent = true),
+     Description("Вычислить локальные позы деталей подтверждённой STEP-сборки относительно AxisX1 и AxisB " +
+        "для Swiss Type A (X2 - Y). Для перехода в X1 умножьте локальную позу слева на матрицу родителя. " +
+        "Файлы не создаются. Движения в CAM не проверяются.")]
+    public static Task<string> LocalizeSwissStepPlacements(
+        [Description(ConfirmedPath)] string path, [Description(ConfirmedPin)] string manifestSha256,
+        [Description(SwissSetup)] JsonElement setup, [Description(SwissPose)] JsonElement assemblyToX1,
+        [Description(SwissBindings)] JsonElement bindings, CancellationToken cancellationToken = default)
+        => PlaceSwiss(path, manifestSha256, setup, assemblyToX1, bindings, cancellationToken, localize: true);
+
+    private static async Task<string> PlaceSwiss(string path, string manifestSha256, JsonElement setup,
+        JsonElement assemblyToX1, JsonElement bindings, CancellationToken cancellationToken, bool localize)
     {
         await Gate.WaitAsync(cancellationToken);
-        try { return await Session.PreviewSwiss(path, manifestSha256, setup, assemblyToX1, bindings, cancellationToken); }
+        try { return await Session.PlaceSwiss(path, manifestSha256, setup, assemblyToX1, bindings, cancellationToken, localize); }
         finally { Gate.Release(); }
     }
 

@@ -100,6 +100,76 @@ public static class SwissTools
         string sourceSha256, string manifestSha256, StepPart[] parts)
     {
         var result = CalculateManualB(setup);
+        var (matrix, branches) = ReadStepPlacements(assemblyToX1, bindings, parts);
+        double[] rotatingMatrix = branches.ContainsValue("rotating")
+            ? ApplyRotation(result.RotatingTransform, matrix)
+            : matrix;
+        var placements = parts.Select(part =>
+        {
+            string branch = branches[part.NodeId];
+            double[] placedMatrix = branch == "rotating" ? rotatingMatrix : matrix;
+            return new
+            {
+                nodeId = part.NodeId, model = part.Model, sha256 = part.Sha256, branch,
+                matrixRowMajor = placedMatrix,
+                points = part.Points.Select(point => TransformPoint(placedMatrix, point)).ToArray()
+            };
+        }).ToArray();
+
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.swiss-step-placements/1", template = "Type A (X2 - Y)", frame = "X1", units = "mm",
+            sourceSha256, manifestSha256, effectiveDeg = result.EffectiveDeg, placements,
+            camVerified = false, motionChecked = false, chChecked = false
+        });
+    }
+
+    internal static string LocalizeStep(JsonElement setup, JsonElement assemblyToX1, JsonElement bindings,
+        string sourceSha256, string manifestSha256, StepPart[] parts)
+    {
+        var result = CalculateManualB(setup);
+        var (matrix, branches) = ReadStepPlacements(assemblyToX1, bindings, parts);
+        double[] rotatingLocal = matrix;
+        if (branches.ContainsValue("rotating"))
+        {
+            var axisB = result.AxisB;
+            // The inverse of the zero-angle AxisB maps X1 coordinates to (-Z, Y, X)
+            // after subtracting the B center. The center is the same at every angle.
+            rotatingLocal =
+            [
+                -matrix[8], -matrix[9], -matrix[10], axisB[11] - matrix[11],
+                 matrix[4],  matrix[5],  matrix[6],  matrix[7] - axisB[7],
+                 matrix[0],  matrix[1],  matrix[2],  matrix[3] - axisB[3],
+                 0,          0,          0,          1
+            ];
+            if (!rotatingLocal.All(double.IsFinite)) throw new McpException("POSE_MATRIX");
+            _ = ApplyRotation(axisB, rotatingLocal);
+        }
+
+        var placements = parts.Select(part =>
+        {
+            string branch = branches[part.NodeId];
+            bool rotating = branch == "rotating";
+            return new
+            {
+                nodeId = part.NodeId, model = part.Model, sha256 = part.Sha256, branch,
+                parentId = rotating ? "AxisB" : "AxisX1",
+                parentToX1RowMajor = rotating ? result.AxisB : result.FixedTransform,
+                localMatrixRowMajor = rotating ? rotatingLocal : matrix
+            };
+        }).ToArray();
+
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.swiss-step-local/1", template = "Type A (X2 - Y)", units = "mm",
+            sourceSha256, manifestSha256, effectiveDeg = result.EffectiveDeg, placements,
+            camVerified = false, motionChecked = false, chChecked = false
+        });
+    }
+
+    private static (double[] Matrix, Dictionary<string, string> Branches) ReadStepPlacements(
+        JsonElement assemblyToX1, JsonElement bindings, StepPart[] parts)
+    {
         if (assemblyToX1.ValueKind != JsonValueKind.Object || bindings.ValueKind != JsonValueKind.Array)
             throw new McpException("POSE_FORMAT");
 
@@ -125,27 +195,7 @@ public static class SwissTools
             if (binding.Branch is not ("fixed" or "rotating")) throw new McpException("SWISS_B_BRANCH");
         }
         if (branches.Count == 0 || branches.Count != parts.Length) throw new McpException("POSE_INCOMPLETE");
-
-        double[] rotatingMatrix = branches.ContainsValue("rotating")
-            ? ApplyRotation(result.RotatingTransform, pose.MatrixRowMajor)
-            : pose.MatrixRowMajor;
-        var placements = parts.Select(part =>
-        {
-            string branch = branches[part.NodeId];
-            double[] matrix = branch == "rotating" ? rotatingMatrix : pose.MatrixRowMajor;
-            return new
-            {
-                nodeId = part.NodeId, model = part.Model, sha256 = part.Sha256, branch,
-                matrixRowMajor = matrix, points = part.Points.Select(point => TransformPoint(matrix, point)).ToArray()
-            };
-        }).ToArray();
-
-        return JsonSerializer.Serialize(new
-        {
-            schema = "mm.swiss-step-placements/1", template = "Type A (X2 - Y)", frame = "X1", units = "mm",
-            sourceSha256, manifestSha256, effectiveDeg = result.EffectiveDeg, placements,
-            camVerified = false, motionChecked = false, chChecked = false
-        });
+        return (pose.MatrixRowMajor, branches);
     }
 
     private static double[] TransformPoint(double[] matrix, double[] point)

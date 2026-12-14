@@ -199,8 +199,10 @@ public sealed class StepConfirmationTests : IAsyncLifetime
         }
     }
 
-    [Fact]
-    public async Task SwissPreviewRequiresTheConfirmedSnapshotInTheSameSession()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SwissPlacementRequiresTheConfirmedSnapshotInTheSameSession(bool localize)
     {
         if (!OperatingSystem.IsWindows()) return;
 
@@ -209,10 +211,10 @@ public sealed class StepConfirmationTests : IAsyncLifetime
         var path = confirmation.RootElement.GetProperty("manifestPath").GetString()!;
         var pin = confirmation.RootElement.GetProperty("manifestSha256").GetString()!;
 
-        static async Task Expect(StepSession owner, string file, string hash, string code)
+        async Task Expect(StepSession owner, string file, string hash, string code)
         {
             var failure = await Assert.ThrowsAsync<McpException>(() =>
-                owner.PreviewSwiss(file, hash, default, default, default, CancellationToken.None));
+                owner.PlaceSwiss(file, hash, default, default, default, CancellationToken.None, localize));
             Assert.Equal(code, failure.Message);
         }
 

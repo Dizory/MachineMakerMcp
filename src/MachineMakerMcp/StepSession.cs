@@ -124,13 +124,15 @@ internal sealed class StepSession
         });
     }
 
-    internal async Task<string> PreviewSwiss(string path, string manifestSha256, JsonElement setup,
-        JsonElement assemblyToX1, JsonElement bindings, CancellationToken token)
+    internal async Task<string> PlaceSwiss(string path, string manifestSha256, JsonElement setup,
+        JsonElement assemblyToX1, JsonElement bindings, CancellationToken token, bool localize)
     {
         var input = await ReadImport(path, manifestSha256, token, confirmed: true);
         var parts = Measure(input, token).Select(p =>
             new SwissTools.StepPart(p.NodeId, p.Model, p.Sha256, p.Geometry.Points)).ToArray();
-        return SwissTools.PreviewStep(setup, assemblyToX1, bindings, input.SourceSha256, manifestSha256, parts);
+        return localize
+            ? SwissTools.LocalizeStep(setup, assemblyToX1, bindings, input.SourceSha256, manifestSha256, parts)
+            : SwissTools.PreviewStep(setup, assemblyToX1, bindings, input.SourceSha256, manifestSha256, parts);
     }
 
     internal async Task<string> Confirm(string path, string manifestSha256, string units, CancellationToken token)
