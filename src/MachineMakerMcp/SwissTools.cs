@@ -28,7 +28,11 @@ public static partial class SwissTools
         internal double EffectiveDeg => Setup.EffectiveDeg;
     }
     internal sealed record StepLocalPart(string NodeId, string Model, string Sha256, string Branch,
-        string ParentId, double[] ParentToX1RowMajor, double[] LocalMatrixRowMajor);
+        string ParentId, double[] ParentToX1RowMajor, double[] LocalMatrixRowMajor)
+    {
+        // Keep the original placed pose for OSD point selection, before conversion to branch-local coordinates.
+        internal double[]? OsdToX1 { get; init; }
+    }
     internal static readonly JsonSerializerOptions Input = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -229,7 +233,7 @@ public static partial class SwissTools
                 throw new McpException("POSE_MATRIX");
 
             return new StepLocalPart(part.NodeId, part.Model, part.Sha256, branch,
-                rotating ? "AxisB" : "AxisX1", parent, local);
+                rotating ? "AxisB" : "AxisX1", parent, local) { OsdToX1 = placed };
         }).ToArray();
 
         return new StepLocalPlan(result, placements);

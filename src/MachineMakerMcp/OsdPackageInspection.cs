@@ -69,7 +69,7 @@ public static partial class OsdTools
         var extra = new Dictionary<string, Dictionary<int, OsdSnaps.Sample?>>(StringComparer.Ordinal);
         foreach (var pick in selectedSnaps ?? [])
         {
-            if (pick.Index < OsdSnaps.DefaultPreviewLimit) continue;
+            if (pick.Index < 0 || (sampleSnaps && pick.Index < OsdSnaps.DefaultPreviewLimit)) continue;
             var file = document.Nodes.FirstOrDefault(n => n.Id == pick.NodeId)?.Model;
             if (file is null) continue;
             if (!extra.TryGetValue(file, out var points)) extra[file] = points = [];

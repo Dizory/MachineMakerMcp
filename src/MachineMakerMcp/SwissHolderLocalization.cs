@@ -26,13 +26,13 @@ public static partial class SwissTools
         HolderPoints requested;
         try { requested = points.Deserialize<HolderPoints>(Input) ?? throw new JsonException(); }
         catch (JsonException) { throw new McpException(HolderFormat); }
-        return JsonSerializer.Serialize(LocalizeHolderPoints(p, basis, requested), JsonSerializerOptions.Web);
+        return JsonSerializer.Serialize(LocalizeHolderPoints(p, basis, requested, out _), JsonSerializerOptions.Web);
     }
 
-    internal static object LocalizeHolderPoints(JsonElement setup, HolderPoints points)
+    internal static object LocalizeHolderPoints(JsonElement setup, HolderPoints points, out HolderPositions? roundedCandidate)
     {
         var (p, basis) = ReadHolderLocalizationSetup(setup);
-        return LocalizeHolderPoints(p, basis, points);
+        return LocalizeHolderPoints(p, basis, points, out roundedCandidate);
     }
 
     private static (Setup Parameters, ManualB Basis) ReadHolderLocalizationSetup(JsonElement setup)
@@ -43,7 +43,7 @@ public static partial class SwissTools
         return (p, CalculateManualB(p, new HolderPositions([0, 0, 0], [0, 0, 0])));
     }
 
-    private static object LocalizeHolderPoints(Setup p, ManualB basis, HolderPoints requested)
+    private static object LocalizeHolderPoints(Setup p, ManualB basis, HolderPoints requested, out HolderPositions? roundedCandidate)
     {
         if (requested is not { Frame: "X1", Units: "mm", Lathe7.Length: 3, Axial11.Length: 3 })
             throw new McpException(HolderFormat);
@@ -53,10 +53,12 @@ public static partial class SwissTools
         var exact = Reconstruct(positions);
         var rounded = new HolderPositions(positions.Lathe7.Select(SwissWorker.HolderXmlValue).ToArray(),
             positions.Axial11.Select(SwissWorker.HolderXmlValue).ToArray());
+        roundedCandidate = null;
         object? xmlCandidate = null;
         if (SwissWorker.SupportedHolders(rounded))
         {
             var candidate = Reconstruct(rounded);
+            roundedCandidate = rounded;
             xmlCandidate = new
             {
                 holderPositionsMm = rounded, reconstructedInX1Mm = candidate.Points, deltaInX1Mm = candidate.Delta,

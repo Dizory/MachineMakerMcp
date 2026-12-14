@@ -44,9 +44,12 @@ public static partial class OsdTools
         CancellationToken cancellationToken = default,
         [Description(GroupDescription)] bool groupByBranch = false,
         [Description(RebaseDescription)] bool rebaseTranslations = false,
-        [Description(RebaseOrientationsDescription)] bool rebaseOrientations = false) => Run(cancellationToken, () =>
+        [Description(RebaseOrientationsDescription)] bool rebaseOrientations = false,
+        [Description(HolderSnapDescription + " В imageSnaps указаны индексы в выходных OSD. " +
+            "Проверьте отклонения xmlCandidate перед использованием предложенного setup.")]
+        JsonElement? holderSnaps = null) => Run(cancellationToken, () =>
             PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, false, null, null, null,
-                cancellationToken, groupByBranch, rebaseTranslations, rebaseOrientations));
+                cancellationToken, groupByBranch, rebaseTranslations, rebaseOrientations, holderSnaps));
 
     [McpServerTool(Name = "assemble_swiss_osd_package", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Собрать временный Swiss Type A (X2 - Y) из двух частей головки, с возможностью добавить " +
@@ -81,7 +84,7 @@ public static partial class OsdTools
     private static async Task<object> PublishSwissPair(string path, string manifestSha256, JsonElement setup,
         JsonElement assemblyToX1, JsonElement bindings, bool assemble, JsonElement? expectedAxes,
         JsonElement? spindleImages, JsonElement? nodeImages, CancellationToken cancellationToken, bool groupByBranch,
-        bool rebaseTranslations, bool rebaseOrientations)
+        bool rebaseTranslations, bool rebaseOrientations, JsonElement? holderSnaps = null)
     {
         const string pairError = "SWISS_OSD_PAIR_REQUIRED";
         if ((rebaseTranslations || rebaseOrientations) && !groupByBranch)
@@ -89,8 +92,9 @@ public static partial class OsdTools
         if (rebaseOrientations && !rebaseTranslations)
             throw new McpException("SWISS_OSD_TRANSLATIONS_REQUIRED");
         var spec = expectedAxes is { } rows ? SwissAxisComparison.Parse(rows) : null;
+        var selection = ReadHolderSnaps(holderSnaps, setup);
         var (_, document, models) = await ReadPackage(path, manifestSha256, "assembly-zero",
-            cancellationToken, keepSnapshots: true);
+            cancellationToken, keepSnapshots: true, selectedSnaps: selection?.Picks);
         var parts = document.Nodes.Where(n => n.Model != null).Select(n =>
             new SwissTools.StepPart(n.Id, n.Model!, models[n.Model!].Info.sha256, [])).ToArray();
         if (parts.Length < 2 || !groupByBranch && parts.Length != 2) throw new McpException(pairError);
@@ -100,6 +104,9 @@ public static partial class OsdTools
         // GroupBy preserves first occurrence and member order, including repeated source paths.
         var groups = plan.Placements.GroupBy(p => p.ParentId).ToArray();
         if (groups.Length != 2) throw new McpException(pairError);
+        var holders = selection is null ? null : ResolveHolderSnaps(setup, selection, plan.Placements.Select(p =>
+            new HolderOccurrence(p.NodeId, p.Branch, p.ParentId, models[p.Model], p.OsdToX1!)),
+            includeImageMapping: true);
         var copies = new byte[groups.Length][];
         var images = groups.Select((group, index) =>
         {
@@ -220,13 +227,17 @@ public static partial class OsdTools
                     }), JsonSerializerOptions.Web);
                 return response;
             }
-            return new
+            var imageResult = new
             {
                 schema = groupByBranch ? "mm.swiss-osd-images/2" : "mm.swiss-osd-images/1",
                 template = "Type A (X2 - Y)", units = "mm",
                 manifestSha256, directory = output.Path, temporary = true, images, document.Diagnostics,
                 machineCoreVerified = false, camVerified = false, motionChecked = false, chChecked = false
             };
+            if (holders is null) return imageResult;
+            var withHolders = JsonSerializer.SerializeToNode(imageResult, JsonSerializerOptions.Web)!.AsObject();
+            withHolders["holderSelection"] = JsonSerializer.SerializeToNode(holders, JsonSerializerOptions.Web);
+            return withHolders;
         }
         catch
         {

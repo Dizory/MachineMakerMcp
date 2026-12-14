@@ -159,6 +159,81 @@ public sealed class SwissOsdImageTests
     }
 
     [Fact]
+    public async Task MapsHolderSnapsAcrossRepeatedBranchMembersWithoutChangingImageDigests()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        byte[] member = GroupMember(SourcePose);
+        byte[] line = new byte[1 + 9 * sizeof(double)];
+        line[0] = 9;
+        BinaryPrimitives.WriteDoubleLittleEndian(line.AsSpan(1 + 3 * sizeof(double)), 1);
+        BinaryPrimitives.WriteDoubleLittleEndian(line.AsSpan(1 + 8 * sizeof(double)), 1);
+        using var package = new Package(count: 3,
+            sharedModel: [.. member[..^PointSnapSize], .. line, .. member[^PointSnapSize..]]);
+        JsonElement bindings = Bindings("fixed", 3);
+        var holderSnaps = HolderSnaps(Extra, 1, Rotating, 1);
+        using var baseline = await Create(package, bindings, 90, groupByBranch: true);
+        using var output = await Create(package, bindings, 90, groupByBranch: true, holderSnaps: holderSnaps);
+        var (setup, assemblyToX1) = Inputs(90, 0, false);
+        using var preview = JsonDocument.Parse(await OsdTools.PreviewSwissOsdPackage(package.ManifestPath,
+            package.Pin, setup, assemblyToX1, bindings, holderSnaps: holderSnaps));
+
+        Assert.False(baseline.Root.TryGetProperty("holderSelection", out _));
+        foreach (string model in new[] { "AxisX1.osd", "AxisB.osd" })
+            Assert.Equal(Digest(File.ReadAllBytes(Path.Combine(baseline.Directory, model))),
+                Digest(File.ReadAllBytes(Path.Combine(output.Directory, model))));
+        JsonElement selection = output.Root.GetProperty("holderSelection");
+        JsonElement previewSelection = preview.RootElement.GetProperty("holderSelection");
+        foreach (string field in new[] { "holderSnaps", "points", "localization" })
+            Assert.True(JsonElement.DeepEquals(previewSelection.GetProperty(field), selection.GetProperty(field)), field);
+
+        var expectedImageSnaps = JsonSerializer.SerializeToElement(new
+        {
+            lathe7 = new { parentId = "AxisX1", index = 3 },
+            axial11 = new { parentId = "AxisB", index = 1 }
+        });
+        Assert.True(JsonElement.DeepEquals(expectedImageSnaps, selection.GetProperty("imageSnaps")));
+        JsonElement selectedSetup = selection.GetProperty("setup");
+        foreach (JsonProperty property in setup.EnumerateObject())
+            Assert.True(JsonElement.DeepEquals(property.Value, selectedSetup.GetProperty(property.Name)), property.Name);
+        Assert.True(JsonElement.DeepEquals(
+            previewSelection.GetProperty("localization").GetProperty("xmlCandidate").GetProperty("holderPositionsMm"),
+            selectedSetup.GetProperty("holderPositionsMm")));
+    }
+
+    [Fact]
+    public async Task OmitsHolderSetupWhenThePointCannotBeStoredInXml()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var member = GroupMember(SourcePose);
+        BinaryPrimitives.WriteDoubleLittleEndian(member.AsSpan(member.Length - PointSnapSize + 1), 1e40);
+        using var package = new Package(sharedModel: member);
+        using var output = await Create(package, Bindings("fixed"), holderSnaps: HolderSnaps(Fixed, 0, Rotating, 0));
+        var selection = output.Root.GetProperty("holderSelection");
+        Assert.Equal(JsonValueKind.Null, selection.GetProperty("setup").ValueKind);
+        Assert.Equal(JsonValueKind.Null, selection.GetProperty("localization").GetProperty("xmlCandidate").ValueKind);
+        Assert.Equal(0, selection.GetProperty("imageSnaps").GetProperty("lathe7").GetProperty("index").GetInt32());
+    }
+
+    [Fact]
+    public async Task RejectsHolderSnapFromTheWrongBranch()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var package = new Package();
+        var error = await Assert.ThrowsAsync<McpException>(async () =>
+        {
+            using var output = await Create(package, Bindings("fixed"), holderSnaps: HolderSnaps(Rotating, 0, Fixed, 0));
+        });
+        Assert.Equal("SWISS_HOLDER_SNAP_SOURCE", error.Message);
+    }
+
+    private static JsonElement HolderSnaps(string latheNode, int latheIndex, string axialNode, int axialIndex) =>
+        JsonSerializer.SerializeToElement(new
+        {
+            lathe7 = new { nodeId = latheNode, index = latheIndex },
+            axial11 = new { nodeId = axialNode, index = axialIndex }
+        });
+
+    [Fact]
     public void RepeatedUnboxedMembersKeepDuplicatesAndRespectTheOutputLimit()
     {
         byte[] mesh = MeshWithSnap([[0,0,0], [1,0,0], [0,1,0]], SourcePose, [1,0,0], 1);
@@ -623,7 +698,15 @@ public sealed class SwissOsdImageTests
 
     private static async Task<Output> Create(Package package, JsonElement bindings,
         int initial = 0, int design = 0, bool groupByBranch = false, bool rebaseTranslations = false,
-        bool identityAssembly = false)
+        bool identityAssembly = false, JsonElement? holderSnaps = null)
+    {
+        var (setup, assemblyToX1) = Inputs(initial, design, identityAssembly);
+        return new Output(await OsdTools.CreateSwissOsdImages(package.ManifestPath, package.Pin,
+            setup, assemblyToX1, bindings, groupByBranch: groupByBranch, rebaseTranslations: rebaseTranslations,
+            holderSnaps: holderSnaps));
+    }
+
+    private static (JsonElement Setup, JsonElement AssemblyToX1) Inputs(int initial, int design, bool identityAssembly)
     {
         var setup = JsonSerializer.SerializeToElement(new
         {
@@ -639,8 +722,7 @@ public sealed class SwissOsdImageTests
             matrixRowMajor = identityAssembly ? new[] { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }
                 : new[] { 0,-1,0,10, 1,0,0,20, 0,0,1,30, 0,0,0,1 }
         });
-        return new Output(await OsdTools.CreateSwissOsdImages(package.ManifestPath, package.Pin,
-            setup, assemblyToX1, bindings, groupByBranch: groupByBranch, rebaseTranslations: rebaseTranslations));
+        return (setup, assemblyToX1);
     }
 
     private static JsonElement Bindings(string secondBranch, int count = 2)
@@ -715,9 +797,9 @@ public sealed class SwissOsdImageTests
         public byte[] Triangle { get; } = SyntheticOsd(TriangleWithSnap());
         public byte[] Metadata { get; } = SyntheticOsd([5, 0]);
 
-        public Package(int count = 2, bool metadataOnly = false)
+        public Package(int count = 2, bool metadataOnly = false, byte[]? sharedModel = null)
         {
-            File.WriteAllBytes(ModelPath, Triangle);
+            File.WriteAllBytes(ModelPath, sharedModel ?? Triangle);
             if (metadataOnly) File.WriteAllBytes(Path.Combine(directory.FullName, "metadata.osd"), Metadata);
             Node[] occurrences =
             [

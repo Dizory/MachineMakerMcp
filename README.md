@@ -842,7 +842,14 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 ### Локальные OSD для двух частей головки
 
-`create_swiss_osd_images(path, manifestSha256, setup, assemblyToX1, bindings, groupByBranch?, rebaseTranslations?, rebaseOrientations?)` принимает те же основные параметры, что и предварительный расчёт. По умолчанию в пакете в мм должны быть два вхождения с моделью, одно `fixed` и одно `rotating`. Один файл может использоваться дважды. При вложенных узлах Matrix каждого файла по-прежнему задаёт позу в общей системе сборки при равных углах.
+`create_swiss_osd_images(path, manifestSha256, setup, assemblyToX1, bindings, groupByBranch?, rebaseTranslations?, rebaseOrientations?, holderSnaps?)` принимает те же основные параметры, что и предварительный расчёт. По умолчанию в пакете в мм должны быть два вхождения с моделью, одно `fixed` и одно `rotating`. Один файл может использоваться дважды. При вложенных узлах Matrix каждого файла по-прежнему задаёт позу в общей системе сборки при равных углах.
+
+Чтобы сразу получить номера выбранных точек в готовых файлах, добавьте `holderSnaps` из предыдущего примера к `imageArguments`. В ответе появится `holderSelection`. Поля `holderSnaps`, `points` и `localization` совпадают с предпросмотром. Выбор точек не меняет байты изображений.
+
+* `imageSnaps.lathe7` и `imageSnaps.axial11` содержат `parentId` и номер `index` в итоговом OSD с нуля. К исходному индексу прибавляется число всех Snap предшествующих вхождений той же ветви в порядке манифеста. Повторные вхождения одного файла учитываются отдельно. В примере обе записи 0 переходят в записи 8, для №7 в `AxisX1.osd`, для №11 в `AxisB.osd`.
+* `setup` внутри `holderSelection` содержит исходные параметры и округлённые `holderPositionsMm` из `localization.xmlCandidate`. При отсутствии кандидата `setup` равен `null`. Проверьте `localization.xmlCandidate.deltaInX1Mm` по своему допуску. Если результат подходит, передайте этот `setup` в `preview_swiss_manual_b` или замените им поле `setup` в исходных `assemblyArguments` перед отдельным вызовом `assemble_swiss_osd_package`. Поле `holderSnaps` в сборку не передавайте.
+
+Для проверки через `inspect_osd_snaps` используйте SHA-256 соответствующего выходного файла, `firstSnap=index`, `snapCount=1` и `placed=true`. Точка неподвижной части уже выражена в X1. Точку поворотной части переведите из B в X1 матрицей `axisB` из `preview_swiss_manual_b` ровно один раз.
 
 В `directory` остаются `AxisX1.osd` и `AxisB.osd`. Их можно забрать после завершения сеанса MCP. Порядок `images` совпадает с порядком вхождений в манифесте. Поза уже записана в Matrix каждой копии. Для неподвижной части она задана в X1, для поворотной в системе B при равных углах. Дополнительный поворот по текущему углу B не нужен.
 
