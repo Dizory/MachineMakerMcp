@@ -1,6 +1,8 @@
 using System.ComponentModel;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 namespace MachineMakerMcp;
@@ -11,8 +13,13 @@ public static partial class OsdTools
      Description("Подготовить встроенный пример Swiss Type A с ручной B в новом временном каталоге. " +
         "Передайте previewArguments в preview_swiss_osd_package, imageArguments в create_swiss_osd_images. " +
         "Отдельно для сборки с MachineMaker доступны assemblyArguments для assemble_swiss_osd_package. " +
-        "Подготовка не создаёт XML и не запускает CAM.")]
-    public static Task<string> PrepareSwissControlExample(CancellationToken cancellationToken = default) =>
+        "При заданных measurements только сравнить координаты контрольного примера без записи файлов. " +
+        "Оба режима работают без запуска CAM.")]
+    public static Task<string> PrepareSwissControlExample(CancellationToken cancellationToken = default,
+        [Description("Измерения в Base для контрольной головки. Объект с frame=Base, units=mm, manifestSha256 и steps. " +
+            "В каждом шаге x1Mm, y1Mm, bDeg и points с тройками F0, F1, F3, R5. " +
+            "Порядок (X1, Y1, B) — (0,0,45.25), (25.5,0,45.25), (25.5,32,45.25), (25.5,32,52).")]
+        JsonElement? measurements = null, RequestContext<CallToolRequestParams>? context = null) =>
         Run(cancellationToken, () =>
         {
             // The pinned request authenticates the manifest and eight extra models. The manifest pins the four cubes.
@@ -32,6 +39,16 @@ public static partial class OsdTools
 
             var assembly = JsonNode.Parse(Resource("assemble.json", requestHash))!.AsObject();
             var manifestSha256 = assembly["manifestSha256"]!.GetValue<string>();
+            var input = AssemblyTools.Argument(nameof(measurements), measurements, context);
+            if (input.ValueKind != JsonValueKind.Undefined)
+            {
+                const string referenceHash = "060f6482dbc424eefe6ac4f7f7ba72b5dddec455754ba194e5a7cec36ff79025";
+                using var reference = JsonDocument.Parse(Resource("type-a-head-checkpoints.json", referenceHash));
+                if (reference.RootElement.GetProperty("manifestSha256").GetString() != manifestSha256)
+                    throw new McpException(error);
+                return Task.FromResult(SwissHeadMeasurements.Compare(input, reference.RootElement));
+            }
+
             var manifest = Resource("head." + manifestName, manifestSha256);
             var models = AssemblyTools.ParsePinnedManifest(manifest, manifestSha256).Models;
             if (models.Length != 4 || assembly["path"]!.GetValue<string>() != "{{ROOT}}/head/" + manifestName)

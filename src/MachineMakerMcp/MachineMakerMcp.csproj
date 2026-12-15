@@ -32,6 +32,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="examples/type-a-control/assemble.json" LogicalName="swiss-control.assemble.json" />
+    <EmbeddedResource Include="examples/type-a-control/type-a-head-checkpoints.json" LogicalName="swiss-control.type-a-head-checkpoints.json" />
     <EmbeddedResource Include="examples/type-a-control/head/assembly.mm.json" LogicalName="swiss-control.head.assembly.mm.json" />
     <EmbeddedResource Include="examples/type-a-control/head/part-0001.osd" LogicalName="swiss-control.head.part-0001.osd" />
     <EmbeddedResource Include="examples/type-a-control/head/part-0002.osd" LogicalName="swiss-control.head.part-0002.osd" />
