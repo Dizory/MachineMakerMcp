@@ -142,6 +142,36 @@ public sealed class SwissOutputTests : IDisposable
     }
 
     [Theory]
+    [InlineData("<AxisB>", "<AxisB><Scale DefaultValue='-1'/>")]
+    [InlineData("<AxisB>", "<AxisB><SCType ID='Direction'/>")]
+    [InlineData("<AxisB>", "<AxisB><Matrix/>")]
+    [InlineData("<AxisB>", "<AxisB><Point/>")]
+    [InlineData("<AxisB>", "<AxisB><DesignTimeAxisValue DefaultValue='45'/>")]
+    [InlineData("<AxisB>", "<AxisB><AxisType DefaultValue='Linear'/>")]
+    [InlineData("<AxisB>", "<AxisB><SCType ID='ParameterName' DefaultValue='AxisC2Pos'/>")]
+    [InlineData("<AxisB>", "<AxisB><Scale DefaultValue='1'/><SCType ID='Scale' DefaultValue='1'/>")]
+    [InlineData("<AxisB>", "<AxisB ID='AxisX1'>")]
+    [InlineData("<AxisX1>", "<AxisX1 ID='AxisB'>")]
+    [InlineData("<AxisB>", "<AxisB ID=''>")]
+    public async Task RejectsChangedManualBDeclaration(string original, string replacement)
+    {
+        var images = WriteFiles(Xml("").Replace(original, replacement, StringComparison.Ordinal));
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images));
+        Assert.Equal("SWISS_OUTPUT_INVALID", error.Message);
+    }
+
+    [Theory]
+    [InlineData("<SCType ID='Scale' DefaultValue='1.0'/>")]
+    [InlineData("<Scale ID='Scale' DefaultValue='1'/>")]
+    public async Task AcceptsExplicitManualBDefaults(string scale)
+    {
+        var xml = Xml("").Replace("<AxisX1>", "<AxisX1 ID='AxisX1'>")
+            .Replace("<AxisB>", $"<AxisB ID='AxisB'>{scale}" +
+                "<AxisType DefaultValue='Rotary'/><ParameterName DefaultValue='AxisBPos'/>");
+        await Verify(WriteFiles(xml));
+    }
+
+    [Theory]
     [InlineData(30, 0, "30", "0")]
     [InlineData(0, 90, "0", "90")]
     [InlineData(90, 45, "90", "45")]

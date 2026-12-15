@@ -941,6 +941,34 @@ public sealed class SwissContactTests : IDisposable
         await Reject("SWISS_CONTACT_LAYOUT", () => Check(x, b, xml: xml));
     }
 
+    [Theory]
+    [InlineData("<AxisX1>", "<AxisX1 ID='AxisB'>")]
+    [InlineData("<AxisB>", "<AxisB ID='AxisX1'>")]
+    [InlineData("<AxisB>", "<AxisB><Scale DefaultValue='-1'/>")]
+    [InlineData("<AxisB>", "<AxisB><Scale ID='Direction' DefaultValue='1'/>")]
+    [InlineData("<AxisB>", "<AxisB><AxisType DefaultValue='Rotary'/><AxisType DefaultValue='Rotary'/>")]
+    [InlineData("<AxisB>", "<AxisB><SCType ID='ParameterName' DefaultValue='AxisBPos'/><SCType ID='ParameterName' DefaultValue='AxisBPos'/>")]
+    public async Task RejectsConflictingSwissAxisDeclarationsInPoseAudit(string original, string replacement)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml.Replace(original, replacement));
+        await Reject("SWISS_CONTACT_LAYOUT",
+            () => OsdTools.AuditMachineFiles(path, digest, ["AxisX1", "AxisB"], swissHeadDeg: 90));
+    }
+
+    [Fact]
+    public async Task AcceptsExplicitSwissAxisDefaultsInPoseAudit()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var xml = Xml.Replace("<AxisX1>", "<AxisX1 ID='AxisX1'>")
+            .Replace("<AxisB>", "<AxisB ID='AxisB'><SCType ID='Scale' DefaultValue='1.0'/>" +
+                "<AxisType DefaultValue='Rotary'/><ParameterName DefaultValue='AxisBPos'/>");
+        var (path, digest) = WriteOsdOnlyAudit(xml);
+        var audit = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(path, digest,
+            ["AxisX1", "AxisB"], swissHeadDeg: 90));
+        Assert.Equal(JsonValueKind.Object, audit.GetProperty("swissHead").ValueKind);
+    }
+
     [Fact]
     public async Task AcceptsExplicitSwissAxisDefaults()
     {

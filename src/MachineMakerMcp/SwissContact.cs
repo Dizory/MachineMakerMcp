@@ -121,25 +121,7 @@ public static partial class OsdTools
         var schema = One(machine, "Schema");
         var x1 = One(One(schema, "AxisY1"), "AxisX1");
         var b = One(x1, "AxisB");
-        // HeadFrame assumes the inherited SwissTemplate joint. A reversed Scale, for
-        // example, would swing the head the other way in both preview and CH checks.
-        XElement? Override(string name) => b.Elements()
-            .Where(n => n.Name.LocalName == name || (string?)n.Attribute("ID") == name)
-            .Take(2).ToArray() switch
-            {
-                [] => null,
-                [var node] => node,
-                _ => throw new McpException(error)
-            };
-        if (Override("Matrix") != null || Override("Direction") != null ||
-            Override("Point") != null || Override("DesignTimeAxisValue") != null ||
-            Override("AxisType") is { } kind && (string?)kind.Attribute("DefaultValue") != "Rotary" ||
-            Override("ParameterName") is { } parameter && (string?)parameter.Attribute("DefaultValue") != "AxisBPos" ||
-            Override("Scale") is { } scale && (!double.TryParse((string?)scale.Attribute("DefaultValue"),
-                NumberStyles.Float, CultureInfo.InvariantCulture, out var factor) || factor != 1))
-            throw new McpException(error);
-        if ((string?)x1.Attribute("ID") is not (null or "AxisX1") ||
-            (string?)b.Attribute("ID") is not (null or "AxisB"))
+        if (!SwissAxisBDeclaration.Matches(x1, b))
             throw new McpException(error);
         _ = One(x1, "ImageFile");
         _ = One(b, "ImageFile");

@@ -129,7 +129,8 @@ internal static class SwissOutput
             throw new InvalidDataException(Error);
         var x1 = Single(Single(schema, "AxisY1"), "AxisX1");
         var b = Single(x1, "AxisB");
-        if (root.SelectNodes(".//*[local-name()='ImageFile']")!.Count != imageCount ||
+        if (!SwissAxisBDeclaration.Matches(x1, b) ||
+            root.SelectNodes(".//*[local-name()='ImageFile']")!.Count != imageCount ||
             Default(x1, "ImageFile") != @"Images\AxisX1.osd" || Default(b, "ImageFile") != @"Images\AxisB.osd")
             throw new InvalidDataException(Error);
         if (includeSpindles)
