@@ -10,14 +10,15 @@ public static partial class OsdTools
         double? InitialValue = null)
     {
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-        public bool ReversedLimits => Status == "ok" && Min > Max;
+        public bool ReversedLimits => Min > Max;
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool ExplicitlyDisabled { get; init; }
     }
 
     // Direct declarations in the saved Type A XML, independent of ImageFile and inherited joint settings.
-    internal static XmlAxisParameter[] ReadSwissAxisParameters(XElement machine, bool requireLinearSettings = false)
+    internal static XmlAxisParameter[] ReadSwissAxisParameters(XElement machine, bool requireLinearSettings = false,
+        bool standalone = false)
     {
         string[] axes = ["X1", "Y1", "Z1", "C1", "X2", "Y2", "Z2", "C2", "B"];
         var state = Direct(machine, "MachineStateParameters", out var conflict);
@@ -34,6 +35,8 @@ public static partial class OsdTools
             // These declarations say nothing about enforcement of travel limits.
             var flag = axis switch
             {
+                "B" when standalone && dimensions != null && Direct(dimensions, "BAxis", out _) is { } b =>
+                    Direct(b, "Enabled", out _),
                 "Y2" when dimensions != null => Direct(dimensions, "Y2Axis", out _),
                 "X1" or "Y1" or "X2" or "Z1" or "Z2" when block != null => Direct(block, "Enabled", out _),
                 _ => null
@@ -51,13 +54,17 @@ public static partial class OsdTools
                 ? values with { ExplicitlyDisabled = true } : values;
         }
 
-        static XmlAxisParameter ReadNumbers(XElement? block, string axis)
+        XmlAxisParameter ReadNumbers(XElement? block, string axis)
         {
             if (block is null) return new(axis, "missing");
             var min = Direct(block, "Min", out var minConflict);
             var max = Direct(block, "Max", out var maxConflict);
             var initial = Direct(block, "InitialValue", out var initialConflict);
             if (minConflict || maxConflict || initialConflict) return new(axis, "ambiguous");
+            // Stock schemas may inherit the initial position. Do not invent a zero Home.
+            if (standalone && initial is null && min != null && max != null)
+                return Number(min, out var from) && Number(max, out var to)
+                    ? new(axis, "limits_only", from, to) : new(axis, "invalid");
             if (min is null || max is null || initial is null) return new(axis, "incomplete");
             if (!Number(min, out var low) || !Number(max, out var high) || !Number(initial, out var home))
                 return new(axis, "invalid");
