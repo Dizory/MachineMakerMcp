@@ -9,7 +9,7 @@ namespace MachineMakerMcp;
 // spindle roles and submachines must not be re-declared as generic TMachineAxis nodes.
 internal static class KinematicSwiss
 {
-    private static readonly string[] Addresses = ["X1", "Y1", "Z1", "C1", "X2", "Y2", "Z2", "C2", "B"];
+    private static readonly string[] AxisRoles = ["X1", "Y1", "Z1", "C1", "X2", "Y2", "Z2", "C2", "B"];
     private static readonly Dictionary<string, int> Groups = new()
     {
         ["LatheTools"] = 9, ["ODDriveTools"] = 9, ["AxialTools"] = 9, ["CounterTools"] = 9, ["SubTools"] = 5
@@ -20,10 +20,27 @@ internal static class KinematicSwiss
 
     internal static KinematicPlan Build(JsonElement definition, string id, Guid guid, out KinematicTree tree)
     {
-        var fields = KinematicTree.Fields(definition, "definition", "name", "swiss", "images", "toolChange", "collisionPairs");
+        var fields = KinematicTree.Fields(definition, "definition", "name", "swiss", "images", "toolChange", "collisionPairs", "floorCS", "leads", "drawingDimensions", "visual");
         string name = KinematicTree.ReadText(fields["name"], "name");
-        var swiss = KinematicTree.Fields(fields["swiss"], "swiss", "maxD", "maxZ", "axes", "bCenter", "thickness", "tools");
-        var axes = KinematicTree.Fields(swiss["axes"], "swiss.axes", Addresses);
+        var swiss = KinematicTree.Fields(fields["swiss"], "swiss", "maxD", "maxZ", "axes", "bCenter", "thickness", "tools", "layout");
+        string layout = KinematicTree.ReadText(swiss["layout"], "swiss.layout", "A");
+        if (layout is not ("A" or "B" or "C" or "D" or "JSL"))
+            throw new McpException("KINEMATIC_SWISS_LAYOUT: expected A, B, C, D or JSL");
+        // JSL keeps the inherited element names and mounting order, but swaps
+        // the names and addresses of the two physical slides on channel 1.
+        string Address(string role) => (layout, role) switch
+        {
+            ("JSL", "X1") => "Y1",
+            ("JSL", "Y1") => "X1",
+            _ => role
+        };
+        double[]? LayoutDirection(string role) => (layout, role) switch
+        {
+            ("JSL", "Y1") or ("B" or "D" or "JSL", "X2") => [1,0,0],
+            ("JSL", "X1") or ("C" or "D", "Y2") => [0,1,0],
+            _ => null
+        };
+        var axes = KinematicTree.Fields(swiss["axes"], "swiss.axes", AxisRoles);
         bool Has(string key) => axes[key].ValueKind != JsonValueKind.Undefined;
         double Positive(string key)
         {
@@ -31,8 +48,9 @@ internal static class KinematicSwiss
             return value > 0 ? value : throw new McpException("KINEMATIC_SWISS_DIMENSION: " + key);
         }
         var state = new XElement("MachineStateParameters");
-        foreach (var address in Addresses)
+        foreach (var role in AxisRoles)
         {
+            string address = Address(role);
             if (!Has(address) && address is "B" or "Y2") continue;
             var options = KinematicTree.Fields(axes[address], "swiss.axes." + address,
                 "min", "max", "home", "design", "control", "increment", "hasBrake");
@@ -42,7 +60,7 @@ internal static class KinematicSwiss
             double min = Read("min"), max = Read("max"), home = Read("home", 0);
             if (min > max || home < min || home > max)
                 throw new McpException("KINEMATIC_SWISS_LIMITS: " + address);
-            var axis = new XElement("Axis" + address + "Pos", Value("Address", address),
+            var axis = new XElement("Axis" + role + "Pos", Value("Address", address),
                 Value("Min", min), Value("Max", max), Value("InitialValue", home), Value("DesignTimeValue", Read("design", 0)));
             if (options["control"].ValueKind != JsonValueKind.Undefined)
                 axis.Add(Value("AxisControl", KinematicTree.ReadText(options["control"], address + ".control") switch
@@ -78,6 +96,14 @@ internal static class KinematicSwiss
             Has("Y2") ? new XElement("AxisY2") : null,
             new XElement("AxisX2", new XElement("AxisZ2", new XElement("AxisC2"))));
         var targets = schema.DescendantsAndSelf().ToDictionary(n => n.Name.LocalName);
+        foreach (var axis in schema.Descendants().ToArray())
+        {
+            string role = axis.Name.LocalName[4..];
+            string address = Address(role);
+            if (address != role) axis.SetAttributeValue("Caption", address);
+            if (LayoutDirection(role) is { } direction)
+                axis.AddFirst(new XElement("Direction", "XYZ".Select((key, index) => Value(key.ToString(), direction[index]))));
+        }
         XElement Meta(string key, string value) => new("SCType", new XAttribute("ID", key),
             new XAttribute("Type", "String"), new XAttribute("Enabled", "False"), new XAttribute("DefaultValue", value));
         schema.AddFirst(Meta("MechanismFamily", "CNCMachine"), Meta("MechanismType", "SwissType2FBMachine"),
@@ -106,6 +132,10 @@ internal static class KinematicSwiss
         if (fields["toolChange"].ValueKind == JsonValueKind.Undefined)
             throw new McpException("KINEMATIC_SWISS_TOOL_CHANGE_REQUIRED");
         ToolChange(machine, fields["toolChange"]);
+        KinematicFloor.Apply(machine, fields["floorCS"]);
+        KinematicLeads.Apply(machine, fields["leads"]);
+        KinematicDrawing.Apply(schema, fields["drawingDimensions"]);
+        KinematicVisual.Apply(machine, fields["visual"], targets.Values.ToArray());
         KinematicCollisions.Apply(machine, definition);
         tree = new KinematicTree(name, "Swiss", targets.Values.Select(Node).ToArray()) { NativeSwiss = true };
         KinematicNode Node(XElement element)
@@ -113,22 +143,23 @@ internal static class KinematicSwiss
             string key = element.Name.LocalName;
             if (key == "Schema")
                 return new(key, null, "base", [0,0,0], [0,0,1], null, 0,0,0,0,"CNC",0,0,bindings.GetValueOrDefault(key));
-            string address = key[4..];
+            string role = key[4..];
+            string address = Address(role);
             var axis = state.Element(key + "Pos")!;
             double Read(string property) => (double)axis.Element(property)!.Attribute("DefaultValue")!;
-            double[] direction = address switch
+            double[] direction = LayoutDirection(role) ?? (role switch
             {
                 "X1" or "Y2" or "B" => [1,0,0],
                 "Y1" or "X2" => [0,1,0],
                 "Z1" or "Z2" => [0,0,-1],
                 _ => [0,0,1]
-            };
+            });
             double[] center = address == "B" ? "XYZ".Select(c => (double)b.Element("Center" + c)!.Attribute("DefaultValue")!).ToArray() : [0,0,0];
             string control = (string?)axis.Element("AxisControl")?.Attribute("DefaultValue") ?? "Continues";
             return new(key, element.Parent!.Name.LocalName, address is "C1" or "C2" or "B" ? "rotary" : "linear",
                 center, direction, address, Read("Min"), Read("Max"), Read("InitialValue"), Read("DesignTimeValue"),
                 control == "Continues" ? "CNC" : control, address.EndsWith('2') ? 1 : 0, 0, bindings.GetValueOrDefault(key))
-            { Scale = address == "C2" ? -1 : 1, Priority = Array.IndexOf(Addresses, address) + 1 };
+            { Scale = address == "C2" ? -1 : 1, Priority = Array.IndexOf(AxisRoles, role) + 1 };
         }
         var doc = new XDocument(new XElement("SCCollection", new XAttribute("ID", ""), machine));
         return new(doc, name, "Swiss", type, "LatheMilling", targets.Count, state.Elements().Count(), bindings, new());

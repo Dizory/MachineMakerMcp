@@ -85,6 +85,8 @@ public static partial class OsdTools
                     "caption" => ["op", "id", "value"],
                     "value" => ["op", "path", "value"],
                     "image" => ["op", "id", "enabled"],
+                    "visibility" => ["op", "id", "holder"],
+                    "clone" => ["op", "id", "count", "center"],
                     _ => throw Error("unknown op " + op)
                 };
                 var f = KinematicTree.Fields(edit, "edits." + op, keys);
@@ -110,6 +112,7 @@ public static partial class OsdTools
                 {
                     var item = Node(Text("id"));
                     if (item == schema) throw Error("use definition.name for the machine caption");
+                    KinematicDrawing.RenameNode(schema, item, Text("value"));
                     item.SetAttributeValue("Caption", Text("value"));
                     continue;
                 }
@@ -125,6 +128,15 @@ public static partial class OsdTools
                 }
 
                 var node = Node(Text("id"));
+                if (op == "visibility")
+                {
+                    if (node != schema && TemplateXmlType(node) is not ("TMachineNode" or "TMachineAxis" or "TToolAxisX" or "TToolAxisY" or "TToolAxisZ"))
+                        throw Error("visibility requires a base, frame or axis");
+                    var holder = f["holder"].ValueKind == JsonValueKind.Null ? null : Node(Text("holder"));
+                    if (holder != null && !KinematicApplications.IsHolder(holder)) throw Error("expected a tool holder");
+                    KinematicApplications.Link(node, holder == null ? null : Id(holder));
+                    continue;
+                }
                 if (op == "image")
                 {
                     if (node != schema && TemplateXmlType(node) is not ("TMachineNode" or "TMachineAxis" or "TToolAxisX" or "TToolAxisY" or "TToolAxisZ"))
@@ -144,6 +156,14 @@ public static partial class OsdTools
                 var branch = WithFrame(node);
                 if (driveNodes.Contains(branch) || op == "remove" && branch.Descendants().Any(driveNodes.Contains))
                     throw Error("set the drive geometry in edits.add.nodes");
+                if (op == "clone")
+                {
+                    if (branch.Parent == null || branch.Parent != schema && !IsBranchElement(branch.Parent))
+                        throw Error("missing clone parent");
+                    foreach (var e in branch.Ancestors().TakeWhile(n => n != machine)) affectedParents.Add(Id(e));
+                    KinematicClones.Apply(schema, branch, f, removed);
+                    continue;
+                }
                 if (op == "axis") EditAxis(node, f);
                 else if (op == "move")
                 {
@@ -173,6 +193,8 @@ public static partial class OsdTools
                         TemplateBool(f["subtree"], "edits.remove.subtree") == "True";
                     if (!subtree && branch.Descendants().Any(n => IsBranchElement(n) && n != node))
                         throw Error("removing children requires subtree=true");
+                    foreach (var target in branch.DescendantsAndSelf().Where(IsBranchElement))
+                        KinematicDrawing.RenameNode(schema, target, null);
                     Remove(branch);
                 }
             }
@@ -298,6 +320,7 @@ public static partial class OsdTools
 
         internal void Validate(JsonElement definition)
         {
+            if (TemplateXmlType(machine) == "AbstractMachine") KinematicApplications.ValidateLinks(schema);
             foreach (var (axis, original) in driveParameters)
                 if (axis.Parent != state || !XNode.DeepEquals(axis, original))
                     throw Error("set the drive parameters in edits.add.nodes");

@@ -121,7 +121,7 @@ public static partial class OsdTools
     {
         if (entries.ValueKind == JsonValueKind.Undefined) return;
         foreach (var (node, fields) in TemplateItems(schema, entries, "holders",
-                     "number", "channel", "holderType", "inverseRotationDirection"))
+                     "number", "channel", "holderType", "inverseRotationDirection", "applications"))
         {
             string? type = TemplateXmlType(node);
             bool tool = type is "TToolHolderNode" or "TMillToolHolder" or "TCutter6DToolHolder" or "TLatheCutterHolder";
@@ -130,6 +130,8 @@ public static partial class OsdTools
             if (!tool && (fields["number"].ValueKind != JsonValueKind.Undefined ||
                 fields["channel"].ValueKind != JsonValueKind.Undefined))
                 throw new McpException("KINEMATIC_TEMPLATE_HOLDER: " + KinematicCollisions.Id(node));
+            if (KinematicApplications.Parse(fields["applications"], type) is { } applications)
+                KinematicApplications.Write(node, applications);
             UpdateTemplateInt(node, fields["number"], "ToolNumber", 1, allowNew: true);
             UpdateTemplateInt(node, fields["channel"], "Channel", 0, allowNew: true);
             if (fields["holderType"].ValueKind != JsonValueKind.Undefined)

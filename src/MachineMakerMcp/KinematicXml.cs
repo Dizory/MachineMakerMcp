@@ -7,7 +7,7 @@ namespace MachineMakerMcp;
 // local Z. Carry the change of basis into the next joint AND the local OSD, once.
 internal static class KinematicXml
 {
-    internal static string Group(KinematicTree tree) => tree.Group == "Milling" ? "Milling" : "LatheMilling";
+    internal static string Group(KinematicTree tree) => tree.Group is "Milling" or "Robot" or "WireEDM" ? tree.Group : "LatheMilling";
 
     internal static double[] Basis(KinematicNode node)
     {
@@ -172,7 +172,10 @@ internal static class KinematicXml
                     {
                         "Milling" => "MillTool", "Turning" => "LatheCutter", _ => "Both"
                     };
-                    if (node.HolderClass == "TToolHolderNode") current.Add(new XElement("SupportedToolTypes",
+                    if (node.Applications != null) KinematicApplications.Write(current, node.Applications);
+                    else if (tree.Group == "WireEDM" && node.HolderClass == "TToolHolderNode" && node.ToolType == null)
+                        KinematicApplications.Write(current, ["Wire"]);
+                    else if (node.HolderClass == "TToolHolderNode") current.Add(new XElement("SupportedToolTypes",
                         Value("MillTool", (tools != "LatheCutter").ToString()),
                         Value("LatheCutter", (tools != "MillTool").ToString())));
                 }
@@ -180,11 +183,17 @@ internal static class KinematicXml
             if (node.Image != null)
                 current.Add(Value("ImageFile", $@"Images\{node.Id}.osd"),
                     new XElement("VisualProperties", new XAttribute("Use3DModelColors", "True"), Value("Visible", "True")));
+            if (node.VisibleWithTool is { } visibleWith) KinematicApplications.Link(current, visibleWith);
         }
         KinematicDimensions.Append(machine, tree.Dimensions);
         KinematicSubmachines.Append(machine, tree, definition);
         KinematicCollisions.Apply(machine, definition, tree);
         tree.Equipment.Apply(elements, guid);
+        if (definition.TryGetProperty("drawingDimensions", out var drawing)) KinematicDrawing.Apply(schema, drawing);
+        if (definition.TryGetProperty("visual", out var visual)) KinematicVisual.Apply(machine, visual);
+        if (definition.TryGetProperty("leads", out var leads)) KinematicLeads.Apply(machine, leads);
+        if (definition.TryGetProperty("floorCS", out var floor)) KinematicFloor.Apply(machine, floor);
+        if (definition.TryGetProperty("assembly", out var assembly)) KinematicAssembly.Apply(machine, assembly);
         if (definition.TryGetProperty("toolChange", out var change))
             KinematicSettings.ToolChange(machine, change, tree);
         return new XDocument(new XElement("SCCollection", new XAttribute("ID", ""), machine));

@@ -62,6 +62,7 @@ internal static partial class KinematicTemplateEditor
             machine.Elements("Schema").Count() != 1 || machine.Elements("MachineStateParameters").Count() != 1)
             throw new McpException(Error);
 
+        KinematicApplications.ValidateLinks(machine.Element("Schema")!);
         // These are packaged logical names. The isolated reader has no OSD or CH files.
         foreach (var e in root.Descendants())
         {
@@ -103,6 +104,11 @@ internal static partial class KinematicTemplateEditor
 
             foreach (var a in e.Attributes())
             {
+                if (KinematicFloor.IsActivation(e, a)) continue;
+                if (a.Name == "DefaultValue" && key is "LineColor" or "TextColor" &&
+                    Type(e) == "String" && e.Parent?.Parent is { } drawing && Id(drawing) == "DrawingDimensions" &&
+                    Regex.IsMatch(a.Value, @"\A#[0-9A-Fa-f]{6}\z")) continue;
+                if (a.Name == "VisToolHolderID" && e.Ancestors().Contains(machine.Element("Schema")!)) continue;
                 if ((a.Name == "ClickThrough" && e.Name == "VisualProperties" ||
                      a.Name == "IsMachineEnclosure" && Type(e) == "TMachineNode") &&
                     bool.TryParse(a.Value, out _)) continue;

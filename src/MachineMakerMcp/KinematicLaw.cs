@@ -12,9 +12,10 @@ internal sealed class KinematicLaw
     private readonly double _frequency;
     private readonly double _phase;
     private readonly double _offset;
+    private readonly KinematicExpression? _expression;
 
     internal JsonElement Definition { get; }
-    internal bool IsSine => _points.Length == 0 && _coefficients.Length == 0;
+    internal bool IsSine => _expression == null && _points.Length == 0 && _coefficients.Length == 0;
     internal double Frequency => _frequency;
     internal double Amplitude => _amplitude;
     internal bool IsTable => _points.Length != 0;
@@ -36,6 +37,7 @@ internal sealed class KinematicLaw
     internal double CurvatureBound(double min, double max)
     {
         ValidateInterval(min, max);
+        if (_expression != null) return _expression.Bounds(min, max).Curvature;
         if (IsSine)
             return CheckedValue(MaxSlope(min, max) * (Math.Abs(_frequency) * (Math.PI / 180)));
         // The caller partitions tables at every knot. A cubic has affine curvature.
@@ -56,6 +58,7 @@ internal sealed class KinematicLaw
 
     internal double EvaluationRounding(double min, double max)
     {
+        if (_expression != null) return _expression.Bounds(min, max).Rounding;
         double magnitude = Math.Max(Math.Abs(min), Math.Abs(max));
         if (IsSine)
             return Math.ScaleB(Math.Abs(_amplitude), -45) + Math.ScaleB(Math.Abs(_offset), -45);
@@ -74,7 +77,7 @@ internal sealed class KinematicLaw
     {
         _path = path;
         var fields = KinematicTree.Fields(input, path, "type", "points", "amplitude", "frequency",
-            "phaseDeg", "offset", "coefficients");
+            "phaseDeg", "offset", "coefficients", "expression");
         switch (KinematicTree.ReadText(fields["type"], path + ".type"))
         {
             case "table":
@@ -103,14 +106,28 @@ internal sealed class KinematicLaw
                 _coefficients = coefficients.EnumerateArray()
                     .Select((value, i) => ReadNumber(value, $"coefficients[{i}]")).ToArray();
                 break;
+            case "expression":
+                fields = KinematicTree.Fields(input, path, "type", "expression");
+                if (fields["expression"].ValueKind != JsonValueKind.String)
+                    throw Error("expression", "expected a mathematical formula string");
+                _expression = new(fields["expression"].GetString()!, path + ".expression");
+                break;
             default:
-                throw Error("type", "expected table, sine or polynomial");
+                throw Error("type", "expected table, sine, polynomial or expression");
         }
 
         Definition = input.Clone();
     }
 
     internal static KinematicLaw Parse(JsonElement input, string path) => new(input, path);
+
+    internal KinematicExpression.Certificate? ExpressionBounds(double min, double max,
+        double lower = double.NegativeInfinity, double upper = double.PositiveInfinity)
+    {
+        if (_expression == null) return null;
+        ValidateInterval(min, max);
+        return _expression.Bounds(min, max, lower, upper);
+    }
 
     internal double Evaluate(double x)
     {
@@ -121,6 +138,11 @@ internal sealed class KinematicLaw
     internal (double Min, double Max) Range(double min, double max)
     {
         ValidateInterval(min, max);
+        if (_expression != null)
+        {
+            var bounds = _expression.Bounds(min, max);
+            return (bounds.Min, bounds.Max);
+        }
         double start = CheckedValue(EvaluateCore(min)), end = CheckedValue(EvaluateCore(max));
         var range = (Min: Math.Min(start, end), Max: Math.Max(start, end));
         if (min == max)
@@ -157,6 +179,7 @@ internal sealed class KinematicLaw
     internal double MaxSlope(double min, double max)
     {
         ValidateInterval(min, max);
+        if (_expression != null) return _expression.Bounds(min, max).Slope;
         if (_points.Length > 0)
         {
             double slope = 0;
@@ -196,6 +219,7 @@ internal sealed class KinematicLaw
 
     private double EvaluateCore(double x)
     {
+        if (_expression != null) return _expression.Evaluate(x);
         if (_points.Length > 0)
         {
             int index = Array.BinarySearch(_points, (x, 0d), BySource);
@@ -269,6 +293,7 @@ internal sealed class KinematicLaw
 
     private double Derivative(double x)
     {
+        if (_expression != null) return _expression.Derivative(x);
         if (IsSine)
             return CheckedValue(Math.CopySign(MaxSlope(x, x), _amplitude) *
                 Math.CopySign(1, _frequency) * double.CosPi(Angle(x) / 180));

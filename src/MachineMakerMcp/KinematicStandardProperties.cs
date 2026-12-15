@@ -13,156 +13,153 @@ internal static class KinematicStandardProperties
     private const string ResourceError = "KINEMATIC_STANDARD_RESOURCE";
     private const int MaxResourceBytes = 4 * 1024 * 1024;
 
-    private sealed record Rule(string Path, string Kind, double? Minimum = null, double? Maximum = null,
-        bool MinimumExclusive = false);
+    private const int MaxDepth = 128;
+    private const int MaxMembers = 20_000;
+
+    private sealed record Bounds(double Minimum, double? Maximum = null, bool MinimumExclusive = false);
+    private sealed record Member(XElement[] Layers, string[] Types, string Kind);
 
     internal sealed record Property(string Path, string Kind, object? DefaultValue, string[]? AllowedValues,
         double? Minimum, double? Maximum, bool MinimumExclusive, string? DimensionKind);
 
-    // Restrict this API to settings without references to other machine objects or a separate editor.
-    private static readonly Rule[] MachineRules =
-    [
-        new("Priority", "integer"),
-        new("UseFloorCS", "boolean"),
-        new("SimulateToolChange", "boolean"),
-        new("DefaultReordering", "enum"),
-        new("ControlData.Singularities.Wrist", "number", Minimum: 0),
-        new("ControlData.OriginParams.InitialNum", "integer"),
-        new("ControlData.OriginParams.IncStep", "integer"),
-        new("ControlData.OriginParams.CreateNewOriginForPart", "boolean"),
-        new("ControlData.CorrectorParams.InitialNum", "integer"),
-        new("ControlData.CorrectorParams.IncStep", "integer"),
-        new("ControlData.RadiusCompensationParams.NormalApproach", "boolean"),
-        new("ControlData.RadiusCompensationParams.SharpCorner", "number", Minimum: 0, Maximum: 180),
-        new("ControlData.RotaryTrans.PolarAvailable", "boolean"),
-        new("ControlData.RotaryTrans.CNCSupPolar", "boolean"),
-        new("ControlData.RotaryTrans.CylindAvailable", "boolean"),
-        new("ControlData.RotaryTrans.CNCSupCylind", "boolean"),
-        new("ControlData.RotaryTrans.OldPPCompatibility", "boolean"),
-        new("ControlData.RotaryTrans.TCPMAvailable", "boolean"),
-        new("ControlData.RotaryTrans.TCPMDefault", "boolean"),
-        new("ControlData.RotaryTrans.DisableTCPMifOverturn", "boolean"),
-        new("ControlData.LocalCS.DefaultState", "enum"),
-        new("ControlData.LocalCS.Enabled", "boolean"),
-        new("ControlData.LocalCS.Auto", "boolean"),
-        new("ControlData.LocalCS.IsSpatial", "boolean"),
-        new("ControlData.LocalCS.MoveAutoLCSWithTable", "boolean"),
-        new("ControlData.LocalCS.RotateAutoLCSWithTable", "boolean"),
-        new("ControlData.LocalCS.AutoLCSRotationLaw", "enum"),
-        new("ControlData.LocalCS.TurnAutoLCSRotationLaw", "enum"),
-        new("ControlData.LocalCS.PositioningMode", "enum"),
-        new("ControlData.LocalCS.RotatableWCS", "boolean"),
-        new("ControlData.ToolFrameOutput.Format", "enum"),
-        new("ControlData.ToolFrameOutput.SetMachineStateFlags", "boolean"),
-        new("ControlData.ToolFrameOutput.SwapToolAndWorkpieceFrames", "boolean"),
-        new("ControlData.ToolFrameOutput.SetContactNormal", "boolean"),
-        new("ControlData.RedundantAxis", "enum"),
-        new("ToolChange.ToolChangeTimeCalculationLaw.RapidTimeCalculationMethod", "enum"),
-        new("Simulation.Simulation_Resolution", "enum"),
-        new("Simulation.CheckSpindleDirection", "boolean"),
-        new("ControlData.UseArc", "boolean"),
-        new("ControlData.UseArcInXY", "boolean"),
-        new("ControlData.UseArcInYZ", "boolean"),
-        new("ControlData.UseArcInZX", "boolean"),
-        new("ControlData.CirclesDivision", "enum"),
-        new("ControlData.MinArcLength", "number", Minimum: 0),
-        new("ControlData.MaxArcRadius", "number", Minimum: 0, MinimumExclusive: true),
-        new("ControlData.SpatialArcs.Supported", "boolean"),
-        new("ControlData.SpatialArcs.MinDistance", "number", Minimum: 0),
-        new("ControlData.SpatialArcs.ReorientationMode", "enum"),
-        new("ControlData.SpatialArcs.ConsiderMiddleOrient", "boolean"),
-        new("Simulation.Simulation_Method", "enum"),
-        new("Simulation.GougeDetectionTolerance", "number", Minimum: 0, MinimumExclusive: true),
-        new("Simulation.RevBodySim", "boolean"),
-        new("Simulation.ShowActivePartOnly", "boolean")
-    ];
+    // These branches have their own editors or carry machine identity, dimensions, and control logic.
+    private static readonly HashSet<string> ReservedNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SCType", "SCCollection", "SCInclude", "SCArray", "SCNameSpace", "ID", "Name", "GUID", "Group",
+        "Comment", "Caption", "Type", "Version", "Image", "Icon", "ImageFile", "SPPFile", "ToolChangeMachineState", "Schema",
+        "MachineStateParameters", "MachineDimensions", "SubMachines", "SubMachinesList", "CollisionPairs",
+        "Leads", "Origin", "Matrix", "VisMatrix", "SystemSettings", "MachineOperationsList",
+        "RapidLevel", "UpperWorkLevel", "LowerWorkLevel", "UpperGuideLevel", "LowerGuideLevel",
+        "IsParallelJoints23", "IsConnected34Joints", "IsConnected46Joints", "IsConnected56Joints", "Joint3LimitUpdateMode", "MoveWCSwithRobotBase"
+    };
 
-    private static readonly Rule[] VisualRules =
-    [
-        new("VisualProperties.Visible", "boolean"),
-        new("VisualProperties.Metallic", "boolean"),
-        new("VisualProperties.IsTransparent", "boolean"),
-        new("VisualProperties.Transparence", "number", Minimum: 0, Maximum: 1),
-        new("VisualProperties.DisplayMode", "enum")
-    ];
+    private static readonly Dictionary<string, Bounds> NumberBounds = new(StringComparer.Ordinal)
+    {
+        ["ControlData.Singularities.Wrist"] = new(0),
+        ["ControlData.RadiusCompensationParams.SharpCorner"] = new(0, 180),
+        ["ControlData.MinArcLength"] = new(0),
+        ["ControlData.MaxArcRadius"] = new(0, MinimumExclusive: true),
+        ["ControlData.SpatialArcs.MinDistance"] = new(0),
+        ["Coolants.Coolant1.SwitchTime"] = new(0),
+        ["Simulation.GougeDetectionTolerance"] = new(0, MinimumExclusive: true),
+        ["VisualProperties.Transparence"] = new(0, 1)
+    };
+
+    private static readonly string[] LockedFlags = ["ReadOnly", "ViewOnly", "Obsolete", "IsStructural", "AllowRedeclare"];
+    private static readonly string[] CustomEditors = ["BtnPresenter", "VisPresenter", "EnumPresenter", "CustomDialogID", "Filter", "CollectionKeyField"];
 
     internal static Property[] Inspect(XElement stock) => Inspect(stock, ReadCollections(stock));
 
     internal static Property[] Inspect(XElement stock, IReadOnlyList<XElement> collections)
     {
-        var types = collections.SelectMany(c => c.Elements("SCType"))
+        var declarations = collections.SelectMany(c => c.Elements("SCType"))
             .Where(e => Id(e) != null).ToLookup(e => Id(e)!, StringComparer.OrdinalIgnoreCase);
         var result = new List<Property>();
-        var root = Resolve([stock]);
-        AddRules(root, "", MachineRules);
-        AddVisuals(Child(root, "Schema"), "Schema", 0);
+        var active = new HashSet<XElement>();
+        int visited = 0;
+        if (Resolve([stock]) is { Kind: "COMPLEXTYPE" } root)
+        {
+            // A disabled stock class is still a valid base for a new enabled machine.
+            Visit(root, "", 0, schemaNodes: false);
+            if (Child(root, "Schema") is { } schema && Editable(schema) &&
+                schema.Types.Contains("TMachineNode", StringComparer.OrdinalIgnoreCase))
+                Visit(schema, "Schema", 1, schemaNodes: true);
+        }
         return result.ToArray();
 
-        void AddRules(XElement[] context, string prefix, Rule[] rules)
+        void Visit(Member container, string path, int depth, bool schemaNodes)
         {
-            foreach (var rule in rules)
+            if (!active.Add(container.Layers[0])) return;
+            if (depth > MaxDepth || ++visited > MaxMembers) throw new McpException(ResourceError);
+            foreach (string name in Names(container))
             {
-                var leaf = context;
-                foreach (string part in rule.Path.Split('.')) leaf = Child(leaf, part);
-                string? type = leaf.Select(Type).LastOrDefault(t => t != null);
-                if (!string.Equals(type, rule.Kind switch
-                    {
-                        "number" => "Double", "integer" => "Integer", "enum" => "Enumerated", _ => "Boolean"
-                    }, StringComparison.OrdinalIgnoreCase) ||
-                    Flag(leaf, "ReadOnly", true) || Flag(leaf, "ViewOnly", true) || Flag(leaf, "Obsolete", true) ||
-                    Flag(leaf, "Enabled", false) || Flag(leaf, "Visible", false) || Flag(leaf, "IsStructural", true)) continue;
-
-                var choices = rule.Kind == "enum"
-                    ? Names(leaf).Where(n => Child(leaf, n) is { Length: > 0 } choice &&
-                        choice.Any(e => string.Equals(Type(e), "none", StringComparison.OrdinalIgnoreCase)) &&
-                        !Flag(choice, "Visible", false) && !Flag(choice, "Enabled", false)).ToArray()
-                    : null;
-                if (choices is { Length: 0 }) continue;
-                string? dimension = Attribute(leaf, "DimensionKind");
-                result.Add(new Property(prefix + rule.Path, rule.Kind,
-                    DefaultValue(rule.Kind, Attribute(leaf, "DefaultValue"), choices), choices,
-                    rule.Minimum, rule.Maximum, rule.MinimumExclusive, dimension is "Linear" or "Angular" ? dimension : null));
+                if (ReservedNames.Contains(name) || Child(container, name) is not { } member ||
+                    !Editable(member)) continue;
+                string childPath = path.Length == 0 ? name : path + "." + name;
+                if (schemaNodes)
+                {
+                    // Axis, holder, and transform values go through the specialized editing commands.
+                    if (member.Types.Contains("TMachineNode", StringComparer.OrdinalIgnoreCase))
+                        Visit(member, childPath, depth + 1, schemaNodes: true);
+                    else if (name == "VisualProperties" && member.Kind == "COMPLEXTYPE")
+                        Visit(member, childPath, depth + 1, schemaNodes: false);
+                    continue;
+                }
+                if (member.Kind == "COMPLEXTYPE")
+                {
+                    if (!member.Types.Contains("TMachineNode", StringComparer.OrdinalIgnoreCase) &&
+                        Attribute(member, "DefaultValue") == null && Attribute(member, "InchDefaultValue") == null)
+                        Visit(member, childPath, depth + 1, schemaNodes: false);
+                    continue;
+                }
+                if (ReadProperty(member, childPath) is { } property) result.Add(property);
             }
+            active.Remove(container.Layers[0]);
         }
 
-        void AddVisuals(XElement[] node, string path, int depth)
+        Property? ReadProperty(Member member, string path)
         {
-            if (depth > 128 || node.Length == 0) return;
-            AddRules(node, path + ".", VisualRules);
-            foreach (string name in Names(node))
+            string? kind = member.Kind switch
             {
-                var child = Child(node, name);
-                if (child.Any(e => string.Equals(Type(e), "TMachineNode", StringComparison.OrdinalIgnoreCase)))
-                    AddVisuals(child, path + "." + name, depth + 1);
-            }
+                "BOOLEAN" => "boolean", "INTEGER" => "integer", "DOUBLE" => "number", "ENUMERATED" => "enum", _ => null
+            };
+            if (kind == null || Locked(member, "IsDynamic")) return null;
+            var options = kind == "enum"
+                ? Names(member).Select(name => (Name: name, Option: Child(member, name)))
+                    .Where(x => x.Option is { Kind: "NONE" } option && option.Layers.All(e => !e.HasElements) &&
+                        Attribute(option, "DefaultValue") == null && Attribute(option, "InchDefaultValue") == null).ToArray()
+                : null;
+            var choices = options?.Where(x => Editable(x.Option!)).Select(x => x.Name).ToArray();
+            var declaredChoices = options?.Select(x => x.Name).ToArray();
+            if (choices is { Length: 0 } || (kind != "enum" && member.Layers.Any(e => e.HasElements))) return null;
+            string? raw = Attribute(member, "DefaultValue");
+            string? inch = Attribute(member, "InchDefaultValue");
+            // A literal enum default may be an unavailable choice. An expression cannot be a setting.
+            if ((raw != null && DefaultValue(kind, raw, declaredChoices) == null) ||
+                (inch != null && DefaultValue(kind, inch, declaredChoices) == null))
+                return null;
+            string? dimension = Attribute(member, "DimensionKind");
+            string boundsPath = path.StartsWith("Schema.", StringComparison.Ordinal) &&
+                path.EndsWith(".VisualProperties.Transparence", StringComparison.Ordinal)
+                ? "VisualProperties.Transparence" : path;
+            var bounds = NumberBounds.GetValueOrDefault(boundsPath);
+            return new Property(path, kind, DefaultValue(kind, raw, choices), choices, bounds?.Minimum, bounds?.Maximum,
+                bounds?.MinimumExclusive ?? false, dimension is "Linear" or "Angular" ? dimension : null);
         }
 
-        XElement[] Child(XElement[] parents, string name)
+        Member? Child(Member parent, string name)
         {
             var layers = new List<XElement>();
-            foreach (var parent in parents)
+            foreach (var layer in parent.Layers)
             {
-                var matches = parent.Elements().Where(e => string.Equals(Id(e), name, StringComparison.OrdinalIgnoreCase)).ToArray();
+                var matches = layer.Elements().Where(e => string.Equals(Id(e), name, StringComparison.OrdinalIgnoreCase)).ToArray();
                 if (matches.Length == 0) continue;
-                if (matches is not [var match] || Id(match) != name) return [];
+                if (matches is not [var match] || Id(match) != name) return null;
                 layers.Add(match);
             }
-            return Resolve(layers);
+            return layers.Count == 0 ? null : Resolve(layers);
         }
 
-        XElement[] Resolve(List<XElement> layers)
+        Member? Resolve(List<XElement> layers)
         {
-            // A named override can supply a value while its declaration supplies the type.
-            // The declaration's type and its ancestors can each add further child defaults.
-            string? type = layers.Select(Type).FirstOrDefault(t => t != null);
-            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            while (type != null && types.Contains(type))
+            var types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // An untyped override inherits its declaration. Conflicting explicit types are ambiguous.
+            var declared = layers.Select(Type).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (declared.Length != 1) return null;
+            string? type = declared[0];
+            var chain = new List<string>();
+            while (type != null)
             {
-                if (!visited.Add(type) || types[type].ToArray() is not [var declaration]) return [];
+                if (chain.Count >= MaxDepth || !types.Add(type)) return null;
+                chain.Add(type);
+                string kind = type.ToUpperInvariant();
+                if (kind is "COMPLEXTYPE" or "BOOLEAN" or "INTEGER" or "DOUBLE" or "ENUMERATED" or "NONE")
+                    return declarations.Contains(type) ? null : new Member(layers.ToArray(), chain.ToArray(), kind);
+                if (declarations[type].ToArray() is not [var declaration]) return null;
                 layers.Add(declaration);
                 type = Type(declaration);
             }
-            return layers.ToArray();
+            return null;
         }
     }
 
@@ -189,9 +186,11 @@ internal static class KinematicStandardProperties
             requests.Add(path, Format(property, fields["value"]));
         }
 
+        if (requests.Count == 0) return;
+        var updated = new XElement(machine);
         foreach (var (path, value) in requests)
         {
-            var parent = machine;
+            var parent = updated;
             foreach (string part in path.Split('.'))
             {
                 var matches = parent.Elements().Where(e => string.Equals(Id(e), part, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -204,8 +203,11 @@ internal static class KinematicStandardProperties
                 else if (matches is [var match] && Id(match) == part) parent = match;
                 else throw new McpException(Error);
             }
+            if (parent.Attributes().Any(a => a.Name != "DefaultValue" &&
+                a.Name.LocalName.Equals("DefaultValue", StringComparison.OrdinalIgnoreCase))) throw new McpException(Error);
             parent.SetAttributeValue("DefaultValue", value);
         }
+        machine.ReplaceNodes(updated.Nodes());
     }
 
     private static string Format(Property property, JsonElement value)
@@ -238,26 +240,40 @@ internal static class KinematicStandardProperties
         _ => null
     };
 
-    private static string[] Names(XElement[] layers) => layers.SelectMany(e => e.Elements())
+    private static string[] Names(Member member) => member.Layers.SelectMany(e => e.Elements())
         .Select(Id).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
 
-    private static bool Flag(XElement[] layers, string name, bool value) =>
-        bool.TryParse(Attribute(layers, name), out bool flag) && flag == value;
+    private static bool Editable(Member member) =>
+        !LockedFlags.Any(name => Locked(member, name)) &&
+        !CustomEditors.Any(name => Attribute(member, name) != null) &&
+        (Attribute(member, "Enabled") is not { } enabled || (bool.TryParse(enabled, out bool on) && on)) &&
+        (!bool.TryParse(Attribute(member, "Visible"), out bool visible) || visible) &&
+        member.Layers.All(e => e.Nodes().All(n => n is XElement or XComment || n is XText t &&
+            string.IsNullOrWhiteSpace(t.Value)));
 
-    private static string? Attribute(XElement[] layers, string name) =>
-        layers.Select(e => (string?)e.Attribute(name)).FirstOrDefault(value => value != null);
+    private static bool Locked(Member member, string name) => member.Layers.Any(layer =>
+        Attribute(layer, name) is { } value && (!bool.TryParse(value, out bool flag) || flag));
+
+    private static string? Attribute(Member member, string name) =>
+        member.Layers.Select(e => Attribute(e, name)).FirstOrDefault(value => value != null);
+
+    private static string? Attribute(XElement e, string name)
+    {
+        var attributes = e.Attributes().Where(a => string.Equals(a.Name.LocalName, name, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (attributes.Length == 0) return null;
+        if (attributes is not [var attribute] || attribute.Name.Namespace != XNamespace.None)
+            throw new McpException(ResourceError);
+        return attribute.Value;
+    }
 
     private static string? Id(XElement e) => e.Name.Namespace == XNamespace.None &&
         (e.Name == "SCType" ? (string?)e.Attribute("ID") : e.Name.LocalName) is { } id && Identifier(id) ? id : null;
 
     private static string? Type(XElement e)
     {
-        string? type = (string?)e.Attribute("Type");
-        string? alternate = (string?)e.Attribute("type");
-        if (type != null && alternate != null && !string.Equals(type, alternate, StringComparison.OrdinalIgnoreCase))
-            throw new McpException(ResourceError);
-        string? value = type ?? alternate;
-        return value != null && Identifier(value) ? value : null;
+        string? value = Attribute(e, "Type");
+        if (value != null && !Identifier(value)) throw new McpException(ResourceError);
+        return value;
     }
 
     private static bool Identifier(string text) => Regex.IsMatch(text, @"\A[A-Za-z_][A-Za-z0-9_]{0,63}\z");

@@ -48,10 +48,12 @@ internal static partial class KinematicStandard
     {
         schema = "mm.standard-templates/1",
         templates = Resources.Keys.Select(id => new { id, selection = "template.standard", canExpand = true }).ToArray(),
+        robotLayouts = Robots.Keys.Select(id => new { id, selection = "template.standard", inspectBeforeExpansion = true }).ToArray(),
+        swissLayouts = new[] { "A", "B", "C", "D", "JSL" },
         millingLayouts = MillingLayouts.Select(id => new
         {
             id, canCreateDraft = true, selection = "template.standard",
-            tool = "create_kinematic_draft",
+            tool = "create_kinematic_draft", geometry = "generate_milling_geometry",
             check = id == MillingResources.Template ? "check_milling_resources" : null
         }).ToArray()
     };
@@ -88,7 +90,8 @@ internal static partial class KinematicStandard
             }).ToArray(),
             settings = AxisSettings.Keys.ToArray(),
             properties = milling ? null : KinematicStandardProperties.Inspect(stock.Machine),
-            canExpand = !milling,
+            canExpand = !milling && !HasScaleConflict(stock.Machine),
+            expansionConflicts = IsRobotLayout(id) ? ScaleConflicts(stock.Machine).ToArray() : [],
             geometryRoot = "Schema"
         };
     }
@@ -211,7 +214,13 @@ internal static partial class KinematicStandard
 
     private static (XElement Machine, string Hash) Read(string id, string? expectedHash = null)
     {
+        if (Robots.TryGetValue(id, out string? robotFile)) return ReadRobot(id, robotFile, expectedHash);
         if (!Resources.TryGetValue(id, out var file)) throw new McpException("KINEMATIC_STANDARD_ID");
+        return ReadDeclaration(file, id, "AbstractMachine", expectedHash);
+    }
+
+    private static (XElement Machine, string Hash) ReadDeclaration(string file, string id, string parentType, string? expectedHash = null)
+    {
         try
         {
             string? cam = Environment.GetEnvironmentVariable("MM_CAM_EXE");
@@ -232,7 +241,7 @@ internal static partial class KinematicStandard
             var doc = OsdTools.LoadDraftXml(bytes);
             if (doc.Root?.Name != "SCCollection" ||
                 doc.Root.Elements("SCType").Where(n => (string?)n.Attribute("ID") == id).ToArray() is not [var machine] ||
-                TypeName(machine) != "AbstractMachine") throw new McpException(Invalid);
+                TypeName(machine) != parentType) throw new McpException(Invalid);
             return (machine, hash);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException or ArgumentException)
@@ -279,11 +288,11 @@ public static partial class OsdTools
 {
     [McpServerTool(Name = "inspect_standard_template", ReadOnly = true, Idempotent = true),
      Description("Получить список штатных шаблонов или метаданные одного шаблона из MM_CAM_EXE. " +
-        "Для базового класса по умолчанию возвращает properties с допустимыми значениями. При expand=true возвращает явное дерево и поля для edits.value. " +
+        "Каталоги templates, millingLayouts, robotLayouts, swissLayouts. Для токарных компоновок вызовите generate_lathe_layout. Для базового класса по умолчанию возвращает properties с допустимыми значениями. При expand=true возвращает явное дерево и поля для edits.value. " +
         "Для create_kinematic_draft передайте template из ответа и images (можно {}).")]
     public static string InspectStandardTemplate(
         [Description("Идентификатор из списка шаблонов.")] string? id = null,
-        [Description("Развернуть один штатный базовый класс в явное дерево AbstractMachine.")] bool expand = false,
+        [Description("Развернуть штатный класс или модель робота в явное дерево AbstractMachine при canExpand=true.")] bool expand = false,
         [Description("Начало страницы полей с нуля при expand=true.")] int offset = 0,
         [Description("Число полей на странице от 1 до 500 при expand=true.")] int limit = 100)
     {
