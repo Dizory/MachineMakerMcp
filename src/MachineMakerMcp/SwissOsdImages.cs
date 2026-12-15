@@ -46,7 +46,8 @@ public static partial class OsdTools
         [Description(RebaseDescription)] bool rebaseTranslations = false,
         [Description(RebaseOrientationsDescription)] bool rebaseOrientations = false,
         [Description(HolderSnapDescription + " В imageSnaps указаны индексы в выходных OSD. " +
-            "Проверьте отклонения xmlCandidate перед использованием предложенного setup.")]
+            "Проверьте отклонения xmlCandidate перед использованием holderSelection.assemblyArguments " +
+            "для отдельной сборки. В holderSelection.auditInputs указаны хеши и индексы для аудита.")]
         JsonElement? holderSnaps = null) => Run(cancellationToken, () =>
             PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, false, null, null, null,
                 cancellationToken, groupByBranch, rebaseTranslations, rebaseOrientations, holderSnaps));
@@ -105,8 +106,7 @@ public static partial class OsdTools
         var groups = plan.Placements.GroupBy(p => p.ParentId).ToArray();
         if (groups.Length != 2) throw new McpException(pairError);
         var holders = selection is null ? null : ResolveHolderSnaps(setup, selection, plan.Placements.Select(p =>
-            new HolderOccurrence(p.NodeId, p.Branch, p.ParentId, models[p.Model], p.OsdToX1!)),
-            includeImageMapping: true);
+            new HolderOccurrence(p.NodeId, p.Branch, p.ParentId, models[p.Model], p.OsdToX1!)));
         var copies = new byte[groups.Length][];
         var images = groups.Select((group, index) =>
         {
@@ -235,8 +235,25 @@ public static partial class OsdTools
                 machineCoreVerified = false, camVerified = false, motionChecked = false, chChecked = false
             };
             if (holders is null) return imageResult;
+            // Assembly reuses the pinned source package. Only the audit refers to the two generated images.
+            var candidate = holders.Rounded is null ? null : JsonSerializer.SerializeToNode(setup)!.AsObject();
+            if (candidate != null)
+                candidate["holderPositionsMm"] = JsonSerializer.SerializeToNode(holders.Rounded, JsonSerializerOptions.Web);
             var withHolders = JsonSerializer.SerializeToNode(imageResult, JsonSerializerOptions.Web)!.AsObject();
-            withHolders["holderSelection"] = JsonSerializer.SerializeToNode(holders, JsonSerializerOptions.Web);
+            withHolders["holderSelection"] = JsonSerializer.SerializeToNode(new
+            {
+                holderSnaps = selection, holders.Points, holders.Localization, holders.ImageSnaps, setup = candidate,
+                assemblyArguments = candidate is null ? null : new
+                {
+                    path, manifestSha256, setup = candidate, assemblyToX1, bindings,
+                    groupByBranch, rebaseTranslations, rebaseOrientations
+                },
+                auditInputs = new
+                {
+                    expectedImages = images.Select(image => new { image.ParentId, image.Sha256 }),
+                    swissHolderSnaps = holders.ImageSnaps
+                }
+            }, JsonSerializerOptions.Web);
             return withHolders;
         }
         catch

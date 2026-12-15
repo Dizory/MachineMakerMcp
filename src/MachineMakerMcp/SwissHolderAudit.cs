@@ -7,8 +7,6 @@ namespace MachineMakerMcp;
 
 public static partial class OsdTools
 {
-    private sealed record HolderImageSnaps(ImageSnap Lathe7, ImageSnap Axial11);
-
     private static HolderImageSnaps ReadImageSnaps(JsonElement input, MachineImagePin[]? pins)
     {
         HolderImageSnaps? picks;

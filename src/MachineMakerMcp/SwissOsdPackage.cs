@@ -17,6 +17,9 @@ public static partial class OsdTools
     private sealed record HolderOccurrence(string NodeId, string Branch, string ParentId, PackageModel Model,
         double[] ToX1, OsdSnaps.Snap[]? Preview = null);
     private sealed record ImageSnap(string ParentId, int Index);
+    private sealed record HolderImageSnaps(ImageSnap Lathe7, ImageSnap Axial11);
+    private sealed record ResolvedHolders(SwissTools.HolderPoints Points, object Localization,
+        HolderImageSnaps ImageSnaps, SwissTools.HolderPositions? Rounded);
 
     private static HolderSnaps? ReadHolderSnaps(JsonElement? input, JsonElement setup)
     {
@@ -76,15 +79,15 @@ public static partial class OsdTools
         if (selection is null) return result;
 
         var holders = ResolveHolderSnaps(setup, selection, placements.Select(p =>
-            new HolderOccurrence(p.nodeId, p.branch, p.parentId, models[p.Model!], p.matrixRowMajor, p.SnapPreview)),
-            includeImageMapping: false);
+            new HolderOccurrence(p.nodeId, p.branch, p.parentId, models[p.Model!], p.matrixRowMajor, p.SnapPreview)));
         var response = JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web)!.AsObject();
-        response["holderSelection"] = JsonSerializer.SerializeToNode(holders, JsonSerializerOptions.Web);
+        response["holderSelection"] = JsonSerializer.SerializeToNode(
+            new { holderSnaps = selection, holders.Points, holders.Localization }, JsonSerializerOptions.Web);
         return response;
     });
 
-    private static object ResolveHolderSnaps(JsonElement setup, HolderSnaps selection,
-        IEnumerable<HolderOccurrence> occurrences, bool includeImageMapping)
+    private static ResolvedHolders ResolveHolderSnaps(JsonElement setup, HolderSnaps selection,
+        IEnumerable<HolderOccurrence> occurrences)
     {
         // Grouping retains manifest order and all Snap types, including repeated source files.
         var parts = occurrences.ToArray();
@@ -114,14 +117,6 @@ public static partial class OsdTools
         var axial = Point(selection.Axial11, "rotating");
         var points = new SwissTools.HolderPoints("X1", "mm", lathe.Position, axial.Position);
         var localization = SwissTools.LocalizeHolderPoints(setup, points, out var rounded);
-        if (!includeImageMapping) return new { holderSnaps = selection, points, localization };
-        var candidate = rounded is null ? null : JsonSerializer.SerializeToNode(setup)!.AsObject();
-        if (candidate != null)
-            candidate["holderPositionsMm"] = JsonSerializer.SerializeToNode(rounded, JsonSerializerOptions.Web);
-        return new
-        {
-            holderSnaps = selection, points, localization,
-            imageSnaps = new { lathe7 = lathe.Image, axial11 = axial.Image }, setup = candidate
-        };
+        return new(points, localization, new(lathe.Image, axial.Image), rounded);
     }
 }

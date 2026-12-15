@@ -158,8 +158,13 @@ public sealed class SwissOsdImageTests
         Assert.Equal(expectedFixed, File.ReadAllBytes(Path.Combine(output.Directory, "AxisX1.osd")));
     }
 
-    [Fact]
-    public async Task MapsHolderSnapsAcrossRepeatedBranchMembersWithoutChangingImageDigests()
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public async Task MapsHolderSnapsWithoutChangingImageDigests(
+        bool groupByBranch, bool rebaseTranslations, bool rebaseOrientations)
     {
         if (!OperatingSystem.IsWindows()) return;
         byte[] member = GroupMember(SourcePose);
@@ -167,17 +172,24 @@ public sealed class SwissOsdImageTests
         line[0] = 9;
         BinaryPrimitives.WriteDoubleLittleEndian(line.AsSpan(1 + 3 * sizeof(double)), 1);
         BinaryPrimitives.WriteDoubleLittleEndian(line.AsSpan(1 + 8 * sizeof(double)), 1);
-        using var package = new Package(count: 3,
+        int count = groupByBranch ? 3 : 2;
+        using var package = new Package(count: count,
             sharedModel: [.. member[..^PointSnapSize], .. line, .. member[^PointSnapSize..]]);
-        JsonElement bindings = Bindings("fixed", 3);
-        var holderSnaps = HolderSnaps(Extra, 1, Rotating, 1);
-        using var baseline = await Create(package, bindings, 90, groupByBranch: true);
-        using var output = await Create(package, bindings, 90, groupByBranch: true, holderSnaps: holderSnaps);
+        JsonElement bindings = Bindings("fixed", count);
+        var holderSnaps = HolderSnaps(groupByBranch ? Extra : Fixed, 1, Rotating, 1);
         var (setup, assemblyToX1) = Inputs(90, 0, false);
+        using var baseline = new Output(await OsdTools.CreateSwissOsdImages(package.ManifestPath, package.Pin,
+            setup, assemblyToX1, bindings, groupByBranch: groupByBranch, rebaseTranslations: rebaseTranslations,
+            rebaseOrientations: rebaseOrientations));
+        using var output = new Output(await OsdTools.CreateSwissOsdImages(package.ManifestPath, package.Pin,
+            setup, assemblyToX1, bindings, groupByBranch: groupByBranch, rebaseTranslations: rebaseTranslations,
+            rebaseOrientations: rebaseOrientations, holderSnaps: holderSnaps));
         using var preview = JsonDocument.Parse(await OsdTools.PreviewSwissOsdPackage(package.ManifestPath,
             package.Pin, setup, assemblyToX1, bindings, holderSnaps: holderSnaps));
 
         Assert.False(baseline.Root.TryGetProperty("holderSelection", out _));
+        Assert.False(baseline.Root.TryGetProperty("assemblyArguments", out _));
+        Assert.False(baseline.Root.TryGetProperty("auditInputs", out _));
         foreach (string model in new[] { "AxisX1.osd", "AxisB.osd" })
             Assert.Equal(Digest(File.ReadAllBytes(Path.Combine(baseline.Directory, model))),
                 Digest(File.ReadAllBytes(Path.Combine(output.Directory, model))));
@@ -188,7 +200,7 @@ public sealed class SwissOsdImageTests
 
         var expectedImageSnaps = JsonSerializer.SerializeToElement(new
         {
-            lathe7 = new { parentId = "AxisX1", index = 3 },
+            lathe7 = new { parentId = "AxisX1", index = groupByBranch ? 3 : 1 },
             axial11 = new { parentId = "AxisB", index = 1 }
         });
         Assert.True(JsonElement.DeepEquals(expectedImageSnaps, selection.GetProperty("imageSnaps")));
@@ -198,6 +210,19 @@ public sealed class SwissOsdImageTests
         Assert.True(JsonElement.DeepEquals(
             previewSelection.GetProperty("localization").GetProperty("xmlCandidate").GetProperty("holderPositionsMm"),
             selectedSetup.GetProperty("holderPositionsMm")));
+        var expectedAssemblyArguments = JsonSerializer.SerializeToElement(new
+        {
+            path = package.ManifestPath,
+            manifestSha256 = package.Pin,
+            assemblyToX1,
+            bindings,
+            groupByBranch,
+            rebaseTranslations,
+            rebaseOrientations,
+            setup = selectedSetup
+        });
+        Assert.True(JsonElement.DeepEquals(expectedAssemblyArguments, selection.GetProperty("assemblyArguments")));
+        AssertHolderAuditInputs(output.Root, selection);
     }
 
     [Fact]
@@ -210,8 +235,10 @@ public sealed class SwissOsdImageTests
         using var output = await Create(package, Bindings("fixed"), holderSnaps: HolderSnaps(Fixed, 0, Rotating, 0));
         var selection = output.Root.GetProperty("holderSelection");
         Assert.Equal(JsonValueKind.Null, selection.GetProperty("setup").ValueKind);
+        Assert.Equal(JsonValueKind.Null, selection.GetProperty("assemblyArguments").ValueKind);
         Assert.Equal(JsonValueKind.Null, selection.GetProperty("localization").GetProperty("xmlCandidate").ValueKind);
         Assert.Equal(0, selection.GetProperty("imageSnaps").GetProperty("lathe7").GetProperty("index").GetInt32());
+        AssertHolderAuditInputs(output.Root, selection);
     }
 
     [Fact]
@@ -224,6 +251,22 @@ public sealed class SwissOsdImageTests
             using var output = await Create(package, Bindings("fixed"), holderSnaps: HolderSnaps(Rotating, 0, Fixed, 0));
         });
         Assert.Equal("SWISS_HOLDER_SNAP_SOURCE", error.Message);
+    }
+
+    private static void AssertHolderAuditInputs(JsonElement response, JsonElement selection)
+    {
+        var images = response.GetProperty("images");
+        Assert.Equal(2, images.GetArrayLength());
+        var expectedAuditInputs = JsonSerializer.SerializeToElement(new
+        {
+            expectedImages = images.EnumerateArray().Select(image => new
+            {
+                parentId = image.GetProperty("parentId").GetString(),
+                sha256 = image.GetProperty("sha256").GetString()
+            }).ToArray(),
+            swissHolderSnaps = selection.GetProperty("imageSnaps")
+        });
+        Assert.True(JsonElement.DeepEquals(expectedAuditInputs, selection.GetProperty("auditInputs")));
     }
 
     private static JsonElement HolderSnaps(string latheNode, int latheIndex, string axialNode, int axialIndex) =>
