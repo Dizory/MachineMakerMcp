@@ -1116,8 +1116,8 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 1. Вызовите `prepare_swiss_control_example` с `{"splitHead":true,"acceptanceSetup":true}`. По умолчанию угол B равен 45,25°. Для другого положения добавьте `initialDeg`. Подготовка создаёт только исходные модели и манифест.
 2. Передайте полученный объект `assemblyArguments` целиком в `assemble_swiss_osd_package`. Этот вызов запускает сборку с MachineMaker и генерацию CH. Границы шести осей в `expectedAxes` уже заполнены для контрольного станка.
-3. Передайте `headAuditArguments` из результата сборки в `audit_machine_files`. Для этого примера ожидается `complete=true`.
-4. Для контрольного Type A при B = 45,25° передайте целиком `controlChPairArguments` из ответа шага 2 в `check_ch_pair`. [Результаты для X1 и Y2](#проверка-пары-x1-и-y2) приведены ниже.
+3. Передайте `headAuditArguments` из результата сборки в `audit_machine_files`. Проверьте `axisComparison.matches=true` в сборке и оба признака `complete=true` и `xmlAxisComparison.matches=true` в аудите. В обеих сверках должны участвовать все девять осей.
+4. Для контрольного Type A при B = 45,25° после успешной сверки передайте целиком `controlChPairArguments` из ответа шага 2 в `check_ch_pair`. Если этого поля нет, остановитесь и проверьте [условия выдачи аргументов для X1 и Y2](#проверка-пары-x1-и-y2). Не подставляйте позы из другой сборки.
 
 Параметр `acceptanceSetup` по умолчанию выключен. Для него нужны `splitHead=true` и отсутствие `measurements`. При несовместимых параметрах сервер вернёт `SWISS_EXAMPLE_MODE_CONFLICT`. Аргументы предпросмотра и создания изображений остаются прежними.
 
