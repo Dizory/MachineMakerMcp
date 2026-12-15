@@ -59,15 +59,36 @@ public sealed class SwissAcceptancePairTests
                 break;
         }
 
-        Assert.False(SwissAcceptancePair.MatchesRequest(JsonSerializer.SerializeToElement(request)));
+        var input = JsonSerializer.SerializeToElement(request);
+        Assert.False(SwissAcceptancePair.MatchesRequest(input));
+        var response = new JsonObject { ["axisComparison"] = new JsonObject { ["matches"] = false } };
+        var original = response.DeepClone();
+        SwissAcceptancePair.AddToResponse(response, XmlPath, Inventory(), input);
+        Assert.True(JsonNode.DeepEquals(original, response));
+    }
+
+    [Theory]
+    [InlineData("{}", "axis_comparison_missing")]
+    [InlineData("""{"axisComparison":{}}""", "axis_comparison_missing")]
+    [InlineData("""{"axisComparison":{"matches":"true"}}""", "axis_comparison_missing")]
+    [InlineData("""{"axisComparison":{"matches":false}}""", "axis_mismatch")]
+    [InlineData("""{"axisComparison":{"matches":true}}""", "image_set_mismatch")]
+    public void ReportsWhyTheExactControlRequestHasNoPair(string json, string reason)
+    {
+        var response = JsonNode.Parse(json)!.AsObject();
+        var expected = response.DeepClone().AsObject();
+        expected["controlChPairUnavailable"] = reason;
+        // The synthetic inventory never matches the acceptance pin. Axis errors take priority.
+        SwissAcceptancePair.AddToResponse(response, XmlPath, Inventory(),
+            JsonSerializer.SerializeToElement(ControlRequest()));
+        Assert.False(response.ContainsKey("controlChPairArguments"));
+        Assert.True(JsonNode.DeepEquals(expected, response));
     }
 
     [Fact]
     public void SerializesPinnedPosesAndInventoryHashes()
     {
         var inventory = Inventory();
-        // Even a structurally valid synthetic inventory must never match the real acceptance pin.
-        Assert.Null(SwissAcceptancePair.Create(XmlPath, inventory, JsonSerializer.SerializeToElement(ControlRequest())));
         Array.Reverse(inventory.Files);
         var result = SwissAcceptancePair.FromInventory(XmlPath, inventory, ImageSetHash(inventory));
         Assert.NotNull(result);

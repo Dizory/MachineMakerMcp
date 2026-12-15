@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ModelContextProtocol;
 using IOPath = System.IO.Path;
 
@@ -13,10 +14,20 @@ internal sealed record SwissAcceptancePair(string Path, string SourceSha256, ChP
     // MachineMaker19-Research/tools/verify_swiss_split_ch.py, IMAGE_SET.
     private const string ImageSet = "5d953d4b668cbfeaa4cf3982bfd95efad829f357de8de8d3e3a45309fe1ffaa5";
 
-    internal static SwissAcceptancePair? Create(string xmlPath, MillingInventory inventory, JsonElement request)
+    internal static void AddToResponse(JsonObject response, string xmlPath, MillingInventory inventory,
+        JsonElement request)
     {
-        var pair = FromInventory(xmlPath, inventory, ImageSet);
-        return pair != null && MatchesRequest(request) ? pair : null;
+        // A custom machine has no reference X1/Y2 poses. Leave its response unchanged.
+        if (!MatchesRequest(request)) return;
+        if (response["axisComparison"] is not JsonObject comparison ||
+            comparison["matches"] is not JsonValue status || !status.TryGetValue<bool>(out var matches))
+            response["controlChPairUnavailable"] = "axis_comparison_missing";
+        else if (!matches)
+            response["controlChPairUnavailable"] = "axis_mismatch";
+        else if (FromInventory(xmlPath, inventory, ImageSet) is { } pair)
+            response["controlChPairArguments"] = JsonSerializer.SerializeToNode(pair, JsonSerializerOptions.Web);
+        else
+            response["controlChPairUnavailable"] = "image_set_mismatch";
     }
 
     internal static bool MatchesRequest(JsonElement request)
