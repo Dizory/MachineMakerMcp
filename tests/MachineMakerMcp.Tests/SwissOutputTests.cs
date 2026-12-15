@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace MachineMakerMcp.Tests;
 
@@ -226,6 +227,69 @@ public sealed class SwissOutputTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images));
     }
 
+    [Theory]
+    [InlineData("LatheTools", "<OffsetX DefaultValue='0.1'/>")]
+    [InlineData("LatheTools", "<OffsetY DefaultValue='-1'/>")]
+    [InlineData("LatheTools", "<OffsetZ DefaultValue='1E-12'/>")]
+    [InlineData("LatheTools", "<Step DefaultValue='1'/>")]
+    [InlineData("AxialTools", "<OffsetX DefaultValue='-0,1'/>")]
+    [InlineData("AxialTools", "<OffsetY DefaultValue='NaN'/>")]
+    [InlineData("AxialTools", "<OffsetZ/>")]
+    [InlineData("AxialTools", "<Step DefaultValue='3'/>")]
+    [InlineData("AxialTools", "<StepY DefaultValue='4'/>")]
+    [InlineData("LatheTools", "<StepY DefaultValue='4'/>")]
+    [InlineData("AxialTools", "<StepY DefaultValue='0'/><StepY DefaultValue='0'/>")]
+    [InlineData("LatheTools", "<SCType ID='OffsetX' DefaultValue='1'/>")]
+    [InlineData("AxialTools", "<OffsetX DefaultValue='0'><X DefaultValue='2'/></OffsetX>")]
+    public async Task RejectsIncompatibleHolderGroupSettings(string group, string setting)
+    {
+        var images = WriteFiles(Xml("").Replace($"<{group}>", $"<{group}>{setting}"));
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images));
+        Assert.Equal("SWISS_OUTPUT_INVALID", error.Message);
+    }
+
+    [Fact]
+    public async Task AcceptsNeutralGroupsWithSplitHeadHolderCoordinates()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const string neutral = """
+            <OffsetX DefaultValue="0" Visible="False"/><OffsetY DefaultValue="-0,0"/>
+            <OffsetZ DefaultValue="+0.0"/><Step DefaultValue="0e3"/>
+            """;
+        var holders = new SwissTools.HolderPositions([9.25, -40.25, 7.25], [-32, -5.25, -1.5]);
+        var disabled = string.Concat(Enumerable.Range(2, 8).Select(i =>
+            $"<Tool{i}><Enabled DefaultValue='False'/></Tool{i}>"));
+        var xml = Xml("", "45.25", latheCoordinates: HolderCoordinates("7.25", "-9.25", "40.25"),
+                axialCoordinates: HolderCoordinates("5.25", "32", "1.5"))
+            .Replace("<LatheTools>", $"<LatheTools>{neutral}")
+            .Replace("<AxialTools>", $"<AxialTools>{neutral}<StepY DefaultValue='0' Visible='False'/>")
+            .Replace("</Tool1>", "</Tool1>" + disabled)
+            .Replace("<AxisB>", "<ODTools><ODTurnToolsBlock><ODTurnTools/></ODTurnToolsBlock></ODTools>" +
+                "<AxisB><AxialBlock><AxialBlockNode><MainAxialTools/></AxialBlockNode></AxialBlock>");
+
+        // Only the holder coordinates model the split head. Both surfaces are synthetic triangles.
+        var triangle = OsdMeshWriter.Encode(new OsdMesh([[0,0,0], [1,0,0], [0,1,0]], [[0,1,2]]),
+            [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1], "SprutCAM", [1,1,1], default);
+        var inventory = await Verify(WriteFiles(xml, surface: triangle), initial: 45.25, holders: holders);
+        var file = inventory.Files.Single(f => f.Path == Id + ".xml");
+        var report = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(
+            Path.Combine(folder.FullName, file.Path), file.Sha256, ["AxisX1", "AxisB"], swissHeadAnglesDeg: [0, 90]));
+        var heads = report.GetProperty("swissHeads");
+        Assert.Equal(2, heads.GetArrayLength());
+        foreach (var head in heads.EnumerateArray())
+            CheckOrigin(head, "lathe7", 7.25, -9.25, 40.25);
+        CheckOrigin(heads[0], "axial11", 17.75, 6.75, 39.25);
+        CheckOrigin(heads[1], "axial11", 17.75, -26.75, 69.75);
+
+        static void CheckOrigin(JsonElement head, string key, double x, double y, double z)
+        {
+            var matrix = head.GetProperty("holders").GetProperty(key);
+            Assert.Equal(x, matrix[3].GetDouble(), 8);
+            Assert.Equal(y, matrix[7].GetDouble(), 8);
+            Assert.Equal(z, matrix[11].GetDouble(), 8);
+        }
+    }
+
     [Fact]
     public async Task RejectsHolderPositionsWithInvalidDimensions()
     {
@@ -420,11 +484,11 @@ public sealed class SwissOutputTests : IDisposable
     }
 
     private Dictionary<string, byte[]> WriteFiles(string xml, bool includeSpindles = false,
-        string[]? additionalStems = null)
+        string[]? additionalStems = null, byte[]? surface = null)
     {
         folder.CreateSubdirectory("Images");
         File.WriteAllText(Path.Combine(folder.FullName, Id + ".xml"), xml);
-        var images = new Dictionary<string, byte[]> { ["AxisB"] = Image(17), ["AxisX1"] = Image(-23) };
+        var images = new Dictionary<string, byte[]> { ["AxisB"] = surface ?? Image(17), ["AxisX1"] = surface ?? Image(-23) };
         if (includeSpindles)
         {
             images.Add("AxisC1", Image(29));

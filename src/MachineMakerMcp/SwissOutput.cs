@@ -198,19 +198,39 @@ internal static class SwissOutput
 
     private static void VerifyTool(XmlElement dimensions, string group, int number, double x, double y, double z)
     {
-        var tool = Single(Single(dimensions, group), "Tool1");
+        var block = Single(dimensions, group);
+        VerifyHolderOffsets(block);
+        var tool = Single(block, "Tool1");
         if (Default(tool, "Enabled") != "True") throw new InvalidDataException(Error);
         Number(tool, "N", number);
-        Coordinate("X", x);
-        Coordinate("Y", y);
-        Coordinate("Z", z);
+        VerifyCoordinate(Single(tool, "X"), x);
+        VerifyCoordinate(Single(tool, "Y"), y);
+        VerifyCoordinate(Single(tool, "Z"), z);
+    }
 
-        void Coordinate(string axis, double expected)
+    private static void VerifyCoordinate(XmlElement field, double expected)
+    {
+        string text = field.GetAttribute("DefaultValue").Replace(',', '.');
+        if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ||
+            !double.IsFinite(value) || value != expected)
+            throw new InvalidDataException(Error);
+    }
+
+    // Keep minimal output valid. Explicit group offsets and steps must agree
+    // with the pose audit, which derives the holder position from Tool1 alone.
+    private static void VerifyHolderOffsets(XmlElement block)
+    {
+        static bool IsSetting(string name) => name is "OffsetX" or "OffsetY" or "OffsetZ" or "Step" or "StepY";
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var field in block.ChildNodes.OfType<XmlElement>())
         {
-            string text = Default(tool, axis).Replace(',', '.');
-            if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ||
-                !double.IsFinite(value) || value != expected)
+            if (!IsSetting(field.LocalName) && !IsSetting(field.GetAttribute("ID"))) continue;
+            if (field.NamespaceURI != "" || !seen.Add(field.Name) ||
+                (field.Name == "StepY" && block.Name != "AxialTools") ||
+                field.Attributes.OfType<XmlAttribute>().Any(a => a.Name is not ("DefaultValue" or "Visible")) ||
+                field.ChildNodes.OfType<XmlElement>().Any() || !string.IsNullOrWhiteSpace(field.InnerText))
                 throw new InvalidDataException(Error);
+            VerifyCoordinate(field, 0);
         }
     }
 
