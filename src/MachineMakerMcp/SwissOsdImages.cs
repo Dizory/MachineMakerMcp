@@ -96,9 +96,14 @@ public static partial class OsdTools
         CancellationToken cancellationToken = default,
         [Description(GroupDescription)] bool groupByBranch = false,
         [Description(RebaseDescription)] bool rebaseTranslations = false,
-        [Description(RebaseOrientationsDescription)] bool rebaseOrientations = false) => Run(cancellationToken, () =>
+        [Description(RebaseOrientationsDescription)] bool rebaseOrientations = false,
+        [Description("Задать пределы в мм для 1–6 разных ролей X1, Y1, Z1, X2, Y2, Z2. " +
+            "Массив {role,min,max}. Диапазон включает 0, Home и Design остаются нулевыми. " +
+            "Обе границы должны точно сохраняться в Single и XML. Для сравнения отдельно задайте expectedAxes.")]
+        JsonElement? linearLimitsMm = null) => Run(cancellationToken, () =>
             PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, true, expectedAxes, spindleImages,
-                nodeImages, cancellationToken, groupByBranch, rebaseTranslations, rebaseOrientations));
+                nodeImages, cancellationToken, groupByBranch, rebaseTranslations, rebaseOrientations,
+                linearLimitsMm: linearLimitsMm));
 
     internal static void AddSwissHomePose(JsonObject response, SwissNative.ReadBack data, SwissAxisComparison? spec)
     {
@@ -111,7 +116,7 @@ public static partial class OsdTools
         JsonElement assemblyToX1, JsonElement bindings, bool assemble, JsonElement? expectedAxes,
         JsonElement? spindleImages, JsonElement? nodeImages, CancellationToken cancellationToken, bool groupByBranch,
         bool rebaseTranslations, bool rebaseOrientations, JsonElement? holderSnaps = null,
-        bool checkSeparation = false, double[]? swissHeadAnglesDeg = null)
+        bool checkSeparation = false, double[]? swissHeadAnglesDeg = null, JsonElement? linearLimitsMm = null)
     {
         const string pairError = "SWISS_OSD_PAIR_REQUIRED";
         ValidateSwissHeadAngles(swissHeadAnglesDeg, checkSeparation);
@@ -120,6 +125,7 @@ public static partial class OsdTools
         if (rebaseOrientations && !rebaseTranslations)
             throw new McpException("SWISS_OSD_TRANSLATIONS_REQUIRED");
         var spec = expectedAxes is { } rows ? SwissAxisComparison.Parse(rows) : null;
+        if (linearLimitsMm.HasValue) SwissLinearLimits.Parse(linearLimitsMm);
         var selection = ReadHolderSnaps(holderSnaps, setup);
         var (_, document, models) = await ReadPackage(path, manifestSha256, "assembly-zero",
             cancellationToken, keepSnapshots: true, selectedSnaps: selection?.Picks);
@@ -183,7 +189,8 @@ public static partial class OsdTools
         string[] roles = nodes.Select(n => n.Axis).ToArray();
         bool includeSpindles = spindles.Length != 0;
         var frame = assemble
-            ? await SwissWorker.CreateSkeleton(setup, includeSpindles, roles, spec?.IncludesY2 == true, cancellationToken)
+            ? await SwissWorker.CreateSkeleton(setup, includeSpindles, roles, spec?.IncludesY2 == true,
+                cancellationToken, linearLimitsMm)
             : null;
         var comparison = spec?.Compare(frame!.ReadBack.KinematicChains!);
         cancellationToken.ThrowIfCancellationRequested();

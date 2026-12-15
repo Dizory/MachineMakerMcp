@@ -155,6 +155,11 @@ internal static class SwissWorker
             var xml = await LocalSnapshot.Read(Path.Combine(result.Directory, entry.Path), "SWISS_OUTPUT", token);
             if (result.ReadBack.KinematicChains == null || xml.Length != entry.Size || Digest(xml) != entry.Sha256)
                 throw new McpException("SWISS_READBACK_FAILED");
+            if (plan.LinearLimits is { } limits)
+            {
+                limits.VerifyChains(result.ReadBack.KinematicChains);
+                limits.VerifyXml(OsdTools.ReadSwissMachine(xml, "SWISS_LINEAR_LIMITS_READBACK"));
+            }
             return new Skeleton(result.Id, result.Guid, xml, entry.Sha256, result.ReadBack,
                 plan.Initial, plan.Design, plan.Center, plan.Thickness, plan.Setup.Holders);
         }, keepWorkspace: false);

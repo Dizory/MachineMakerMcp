@@ -96,6 +96,21 @@ public static partial class OsdTools
     internal sealed record ContactSetup(double InitialDeg, double DesignDeg, double[] CenterInX1Mm, double ThicknessMm,
         SwissTools.HolderPositions? Holders = null, XmlAxisParameter[]? XmlAxisParameters = null);
 
+    internal static XElement ReadSwissMachine(byte[] xml, string error)
+    {
+        using var buffer = new MemoryStream(xml, writable: false);
+        using var reader = XmlReader.Create(buffer, new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = LinksXmlLimit
+        });
+        var root = XElement.Load(reader);
+        if (root.Name != "SCCollection" ||
+            root.Elements("SCType").Where(n => (string?)n.Attribute("Type") == "SwissLathe2ChannelTemplate")
+                .Take(2).ToArray() is not [var machine] || (string?)machine.Attribute("Enabled") != "True")
+            throw new McpException(error);
+        return machine;
+    }
+
     // ParseLinks already checked the depth and the number of images before this bounded XML read.
     private static ContactSetup ContactSettings(byte[] xml, bool readAudit = false)
     {
@@ -108,16 +123,7 @@ public static partial class OsdTools
             double.TryParse(Value(parent, name), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
                 && double.IsFinite(value) ? value : throw new McpException(error);
 
-        using var buffer = new MemoryStream(xml, writable: false);
-        using var reader = XmlReader.Create(buffer, new XmlReaderSettings
-        {
-            DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = LinksXmlLimit
-        });
-        var root = XElement.Load(reader);
-        if (root.Name != "SCCollection" ||
-            root.Elements("SCType").Where(n => (string?)n.Attribute("Type") == "SwissLathe2ChannelTemplate")
-                .Take(2).ToArray() is not [var machine] || (string?)machine.Attribute("Enabled") != "True")
-            throw new McpException(error);
+        var machine = ReadSwissMachine(xml, error);
         var schema = One(machine, "Schema");
         var x1 = One(One(schema, "AxisY1"), "AxisX1");
         var b = One(x1, "AxisB");

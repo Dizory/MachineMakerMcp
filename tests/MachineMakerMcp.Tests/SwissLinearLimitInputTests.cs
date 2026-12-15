@@ -11,6 +11,18 @@ public sealed class SwissLinearLimitInputTests
         return SwissLinearLimits.Parse(document.RootElement);
     }
 
+    [Theory]
+    [InlineData("""[{"role":"B","min":0,"max":90}]""", "SWISS_LINEAR_LIMITS_INVALID")]
+    [InlineData("""[{"role":"X1","min":0.5,"max":15}]""", "SWISS_LINEAR_LIMITS_INVALID")]
+    [InlineData("""[{"role":"Z2","min":-0.1,"max":20}]""", "SWISS_LINEAR_LIMITS_PRECISION")]
+    public async Task AssemblyValidatesExplicitTravelBeforeOpeningThePackage(string input, string code)
+    {
+        using var request = JsonDocument.Parse(input);
+        var error = await Assert.ThrowsAsync<McpException>(() => OsdTools.AssembleSwissOsdPackage(
+            "", "", default, default, default, linearLimitsMm: request.RootElement));
+        Assert.Equal(code, error.Message);
+    }
+
     [Fact]
     public void AllowsAllSixRolesInAnyOrderWithZeroOnEitherBoundary()
     {

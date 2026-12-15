@@ -17,7 +17,7 @@ public static partial class OsdTools
     }
 
     // Direct declarations in the saved Type A XML, independent of ImageFile and inherited joint settings.
-    private static XmlAxisParameter[] ReadSwissAxisParameters(XElement machine)
+    internal static XmlAxisParameter[] ReadSwissAxisParameters(XElement machine, bool requireLinearSettings = false)
     {
         string[] axes = ["X1", "Y1", "Z1", "C1", "X2", "Y2", "Z2", "C2", "B"];
         var state = Direct(machine, "MachineStateParameters", out var conflict);
@@ -26,7 +26,7 @@ public static partial class OsdTools
         var dimensions = Direct(machine, "MachineDimensions", out _);
         return axes.Select(axis => Read(state, dimensions, axis)).ToArray();
 
-        static XmlAxisParameter Read(XElement state, XElement? dimensions, string axis)
+        XmlAxisParameter Read(XElement state, XElement? dimensions, string axis)
         {
             var block = Direct(state, $"Axis{axis}Pos", out var ambiguous);
             if (ambiguous) return new(axis, "ambiguous");
@@ -39,6 +39,14 @@ public static partial class OsdTools
                 _ => null
             };
             var values = ReadNumbers(block, axis);
+            // A requested write needs affirmative evidence. The ordinary audit remains descriptive.
+            if (requireLinearSettings && axis is not ("B" or "C1" or "C2") && block != null)
+            {
+                if ((string?)flag?.Attribute("DefaultValue") != "True" ||
+                    !OptionalNumberMatches(block, "DesignTimeValue", 0) ||
+                    axis == "Z2" && (dimensions == null || !OptionalNumberMatches(dimensions, "MaxZ", values.Max)))
+                    return new(axis, "invalid");
+            }
             return (string?)flag?.Attribute("DefaultValue") == "False"
                 ? values with { ExplicitlyDisabled = true } : values;
         }
@@ -54,6 +62,12 @@ public static partial class OsdTools
             if (!Number(min, out var low) || !Number(max, out var high) || !Number(initial, out var home))
                 return new(axis, "invalid");
             return new(axis, "ok", low, high, home);
+        }
+
+        static bool OptionalNumberMatches(XElement parent, string name, double? expected)
+        {
+            var field = Direct(parent, name, out var ambiguous);
+            return !ambiguous && (field == null || Number(field, out double value) && value == expected);
         }
 
         static bool Number(XElement node, out double value) =>

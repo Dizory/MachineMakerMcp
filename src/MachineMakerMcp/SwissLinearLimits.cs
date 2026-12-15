@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Xml.Linq;
 using ModelContextProtocol;
 
 namespace MachineMakerMcp;
@@ -51,6 +52,60 @@ internal sealed class SwissLinearLimits
         }
     }
 
+    private const string ReadbackError = "SWISS_LINEAR_LIMITS_READBACK";
+
+    internal void VerifyChains(SwissChains chains)
+    {
+        var ids = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        foreach (var range in ranges)
+        {
+            // Check every occurrence before any reduction to a dictionary by role.
+            bool shared = range.Role is "X1" or "Y1";
+            CheckPath(chains.Lathe7, range, shared);
+            CheckPath(chains.Axial11, range, shared);
+            CheckPath(chains.MainSpindle, range, range.Role == "Z1");
+            CheckPath(chains.SubSpindle, range, range.Role is "X2" or "Z2");
+            CheckPath(chains.Y2, range, range.Role == "Y2");
+        }
+
+        void CheckPath(SwissChainNode[]? path, Range range, bool required)
+        {
+            string role = range.Role;
+            int count = path?.Count(n => n?.Role == role || n?.Axis == role) ?? 0;
+            if (count != (required ? 1 : 0)) throw new McpException(ReadbackError);
+            if (!required) return;
+
+            string parent = role switch { "X1" => "Y1", "Z2" => "X2", _ => "Base" };
+            int index = parent == "Base" ? 1 : 2;
+            if (path == null || path.Length <= index || path[0]?.Role != "Base" ||
+                path[index - 1]?.Role != parent || role == "Y2" && path.Length != 2 ||
+                path[index] is not { Connection: "Linear", Joint: { Units: "mm", LimitsEnabled: true,
+                    Home: 0, Design: 0 } joint } node || node.Role != role || node.Axis != role ||
+                joint.Min != range.Min || joint.Max != range.Max)
+                throw new McpException(ReadbackError);
+
+            for (int i = 0; i <= index; i++)
+            {
+                var current = path[i];
+                if (!Guid.TryParse(current.Guid, out var guid) || guid == Guid.Empty ||
+                    (ids.TryGetValue(current.Role, out var previous) ? guid != previous : ids.ContainsValue(guid)))
+                    throw new McpException(ReadbackError);
+                ids[current.Role] = guid;
+            }
+        }
+    }
+
+    internal void VerifyXml(XElement machine)
+    {
+        var parameters = OsdTools.ReadSwissAxisParameters(machine, requireLinearSettings: true);
+        foreach (var range in ranges)
+        {
+            var axis = parameters.Single(p => p.Axis == range.Role);
+            if (axis.Status != "ok" || axis.Min != range.Min || axis.Max != range.Max || axis.InitialValue != 0)
+                throw new McpException(ReadbackError);
+        }
+    }
+
     internal void Apply(Func<string, object?> resolveNode)
     {
         // Resolve every requested connection before changing any joint, including optional Y2.
@@ -91,6 +146,6 @@ internal sealed class SwissLinearLimits
     {
         foreach (var (range, joint) in targets)
             if (joint.Min != range.Min || joint.Max != range.Max)
-                throw new InvalidDataException("SWISS_LINEAR_LIMITS_READBACK");
+                throw new InvalidDataException(ReadbackError);
     }
 }
