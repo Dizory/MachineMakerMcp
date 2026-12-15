@@ -6,6 +6,65 @@ namespace MachineMakerMcp.Tests;
 public sealed class KinematicPathTests
 {
     [Fact]
+    public async Task AllPairsScanReportsInteriorContactDescendantExclusionAndMissingHull()
+    {
+        double[][] points = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]];
+        int[][] faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+        var triangles = faces.Select((face, i) =>
+            new StepFacets.Triangle(51 + i, face, face.Select(index => points[index]).ToArray())).ToArray();
+        byte[] osd = StepFacetImage.Encode(new([81, 82], 12, 100, triangles), default);
+        byte[] ch = CreateCh(points, faces);
+        var dir = Directory.CreateTempSubdirectory("mm-all-pairs-");
+        string path = Path.Combine(dir.FullName, "body.osd"), chPath = Path.Combine(dir.FullName, "body.ch");
+        try
+        {
+            await File.WriteAllBytesAsync(path, osd);
+            await File.WriteAllBytesAsync(chPath, ch);
+            var image = new { path, sha256 = OsdTools.Hash(osd) };
+            string chSha256 = OsdTools.Hash(ch);
+            var args = JsonSerializer.SerializeToNode(new
+            {
+                definition = new
+                {
+                    name = "All pairs",
+                    nodes = new object[]
+                    {
+                        new { id = "Base", kind = "base" },
+                        new { id = "Slide", parent = "Base", kind = "linear", address = "X",
+                            direction = new[] { 1,0,0 }, min = -10, max = 10 },
+                        new { id = "Moving", parent = "Slide", kind = "fixed", image },
+                        new { id = "Fixed", parent = "Base", kind = "fixed", image },
+                        new { id = "Branch", parent = "Base", kind = "fixed" },
+                        new { id = "NoHull", parent = "Branch", kind = "fixed", image }
+                    },
+                    collisionPairs = new[] { new { node1 = "Branch", node2 = "Slide", withChildren1 = true, withChildren2 = true } }
+                },
+                bodies = new[] { new { nodeId = "Moving", chPath, chSha256 }, new { nodeId = "Fixed", chPath, chSha256 } },
+                samples = new[] { new { X = -4 }, new { X = 6 } },
+                continuous = true
+            })!;
+            await SwissNativeServer.Run(async call =>
+            {
+                var report = await call("check_kinematic_collisions", args);
+                Assert.Equal("overlap", (string?)report["status"]);
+                Assert.False((bool)report["coverageComplete"]!);
+                Assert.False((bool)report["separationProven"]!);
+                Assert.Equal("NoHull", (string?)report["missingChNodes"]![0]);
+                Assert.Equal(1, (int)report["pairs"]!["uncovered"]!);
+                Assert.Equal(1, (int)report["pairs"]!["excluded"]!);
+                Assert.Equal(1, (int)report["pairs"]!["overlap"]!);
+                Assert.Equal(0, (int)report["details"]![0]!["segment"]!);
+            });
+        }
+        finally
+        {
+            File.Delete(path);
+            File.Delete(chPath);
+            dir.Delete();
+        }
+    }
+
+    [Fact]
     public async Task ContinuousPathChecksTranslationAndTheInteriorOfARotatingSweepOverStdio()
     {
         double[][] points = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]];

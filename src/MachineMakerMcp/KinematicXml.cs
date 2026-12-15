@@ -78,6 +78,7 @@ internal static class KinematicXml
         Metadata("MechanismGuid", guid.ToString("D"));
         var elements = new Dictionary<string, XElement>();
         var byId = tree.Nodes.ToDictionary(n => n.Id);
+        var driveRoots = tree.Nodes.Where(n => n.Drive != null).Select(n => n.Drive!.RootId).ToHashSet();
         int order = 0;
         foreach (var node in tree.Nodes)
         {
@@ -122,22 +123,26 @@ internal static class KinematicXml
                 string type = node.Kind == "linear" ? "Linear" : "Rotary";
                 string parameter = node.ParameterId ?? node.Id + "Pos";
                 current.Add(Value("Channel", node.Channel), Value("AxisType", type),
-                    Value("ParameterName", parameter), Value("Scale", node.Scale));
+                    Value("ParameterName", parameter), Value("Scale", node.XmlScale));
                 if (node.RapidFeed is { } feed) current.Add(Value("RapidFeed", feed));
                 if (node.Kind == "linear")
                     current.Add(new XElement("Direction", Value("X", node.Direction[0]),
                         Value("Y", node.Direction[1]), Value("Z", node.Direction[2])));
-                var axis = Item(parameter, "TMachineStateParameter");
-                axis.Add(Value("Address", node.Address!));
-                if (!node.Unlimited) axis.Add(Value("Min", node.Min), Value("Max", node.Max));
-                axis.Add(Value("InitialValue", node.Home), Value("DesignTimeValue", node.Design),
-                    Value("Group", type + "Axis"), Value("Priority", node.Priority), Value("Order", node.Order ?? order + 1));
-                order++;
-                if (node.ShortestPath is { } shortest) axis.Add(Value("SupportShortestPathRotation", shortest.ToString()));
-                if (node.Control != "CNC") axis.Add(Value("AxisControl", node.Control));
-                if (node.Increment.HasValue) axis.Add(Value("Incr", node.Increment.Value));
-                if (node.HasBrake) axis.Add(Value("HasBrake", "True"));
-                state.Add(axis);
+                if (node.Drive == null)
+                {
+                    var axis = Item(parameter, "TMachineStateParameter");
+                    axis.Add(Value("Address", node.Address!));
+                    if (!node.Unlimited) axis.Add(Value("Min", node.Min), Value("Max", node.Max));
+                    axis.Add(Value("InitialValue", node.Home), Value("DesignTimeValue", node.Design),
+                        Value("Group", type + "Axis"), Value("Priority", node.Priority), Value("Order", node.Order ?? order + 1));
+                    order++;
+                    bool? shortestPath = node.Kind == "rotary" && driveRoots.Contains(node.Id) ? false : node.ShortestPath;
+                    if (shortestPath is { } shortest) axis.Add(Value("SupportShortestPathRotation", shortest.ToString()));
+                    if (node.Control != "CNC") axis.Add(Value("AxisControl", node.Control));
+                    if (node.Increment.HasValue) axis.Add(Value("Incr", node.Increment.Value));
+                    if (node.HasBrake) axis.Add(Value("HasBrake", "True"));
+                    state.Add(axis);
+                }
             }
             if (node.Kind is "tool" or "workpiece")
             {
