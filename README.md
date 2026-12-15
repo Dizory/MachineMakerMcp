@@ -1113,6 +1113,7 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 1. Вызовите `prepare_swiss_control_example` с `{"splitHead":true,"acceptanceSetup":true}`. По умолчанию угол B равен 45,25°. Для другого положения добавьте `initialDeg`. Подготовка создаёт только исходные модели и манифест.
 2. Передайте полученный объект `assemblyArguments` целиком в `assemble_swiss_osd_package`. Этот вызов запускает сборку с MachineMaker и генерацию CH. Границы шести осей в `expectedAxes` уже заполнены для контрольного станка.
 3. Передайте `headAuditArguments` из результата сборки в `audit_machine_files`. Для этого примера ожидается `complete=true`.
+4. Для контрольного Type A при B = 45,25° [проверьте пару X1 и Y2](#проверка-пары-x1-и-y2) через `check_ch_pair`.
 
 Параметр `acceptanceSetup` по умолчанию выключен. Для него нужны `splitHead=true` и отсутствие `measurements`. При несовместимых параметрах сервер вернёт `SWISS_EXAMPLE_MODE_CONFLICT`. Аргументы предпросмотра и создания изображений остаются прежними.
 
@@ -1142,6 +1143,48 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 Для [контрольного запроса с шестью ходами](https://github.com/Dizory/MachineMaker19-Research/blob/integration/mm-tools-v1/contracts/swiss/type-a-split-travel.json) в версиях 19 и 20 получено по 640 оболочек. Все десять файлов CH на каждой установке совпали побайтно с отдельным вызовом CHMaker pmLow на тех же OSD. Для версии 20 проверена также подписанная сборка VHACD с SHA-256 `9e4561013afb98c3fb2c4615bc48bf2615e3c1722dde40188c9f81e2ae596fec`.
 
 Поле `toolChangeMm` независимо от генерации оболочек. Нужны все три координаты в мм. MCP сверяет их с включёнными ограничениями повторно загруженного каркаса. Выход за предел возвращает `SWISS_TOOL_CHANGE_OUT_OF_RANGE`. Без параметра сохраняется штатная позиция Type A X1 = 40, Z1 = 0, Z2 = 200 мм. Если переданы `linearLimitsMm` и позиция шаблона выходит за пределы, в ответе появится `templateToolChangeOutsideLimits` со списком осей. Проверка координат не учитывает путь инструмента.
+
+##### Проверка пары X1 и Y2
+
+Эти две позы относятся только к [контрольной сборке Type A](https://github.com/Dizory/MachineMaker19-Research/blob/88c2d0bbdcec323765787decb609a185778231be/contracts/swiss/MM-08.md#контрольная-пара-x1-и-y2-в-симуляторе-2041) с исходными моделями, ходами и углом B = 45,25°. Во второй позе специально задано пересечение. Используйте её только для статической проверки виртуальной модели. Для других сборок задайте собственные позы родителей в Base.
+
+Замените строки в угловых скобках значениями из ответа **шага 2**. Для XML возьмите `xmlPath` и `skeleton.xmlSha256`. Для тел найдите в `generatedCh` по одной записи с указанным значением `model`.
+
+| Обозначение в шаблоне | `model` | `parentId` в `links` аудита |
+|---|---|---|
+| `x1` | `Images/AxisX1.ch` | `AxisX1` |
+| `y2` | `Images/AxisY2.ch` | `AxisY2` |
+
+Для каждой записи сверьте `sourceOsdSha256` и `sha256` с `osd.sha256` и `ch.sha256` из шага 3. При отсутствии записи или расхождении хешей остановитесь. У пустой оси Y2 нет CH даже при `complete=true`. Передайте заполненный объект в `check_ch_pair`.
+
+```json
+{
+  "path": "<xmlPath>",
+  "sourceSha256": "<skeleton.xmlSha256>",
+  "firstBody": {
+    "nodeId": "AxisX1",
+    "osdSha256": "<x1.sourceOsdSha256>",
+    "chSha256": "<x1.sha256>",
+    "separatedToBase": [1,0,0,-17.75, 0,1,0,10.8886606370768, 0,0,1,0, 0,0,0,1],
+    "overlapToBase":   [1,0,0,-17.75, 0,1,0,10.8886606370768, 0,0,1,0, 0,0,0,1]
+  },
+  "secondBody": {
+    "nodeId": "AxisY2",
+    "osdSha256": "<y2.sourceOsdSha256>",
+    "chSha256": "<y2.sha256>",
+    "separatedToBase": [1,0,0,7, 0,1,0,0, 0,0,1,0, 0,0,0,1],
+    "overlapToBase":   [1,0,0,10, 0,1,0,0, 0,0,1,0, 0,0,0,1]
+  },
+  "toleranceMm": 0.001
+}
+```
+
+При `matches=true` обе позы дали ожидаемый результат. У каждого тела 64 оболочки. Команда не проверяет движение между позами или активность узлов в CAM.
+
+| Y2 | Поле ответа | `status` | `projectionMm`, округлённо |
+|---|---|---|---:|
+| 7 мм | `separation` | `separated` | +1,096154 |
+| 10 мм | `overlap` | `overlap` | −1,774038 |
 
 #### Ходы линейных осей
 
