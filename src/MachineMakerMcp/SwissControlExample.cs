@@ -14,6 +14,7 @@ public static partial class OsdTools
         "Передайте previewArguments в preview_swiss_osd_package, imageArguments в create_swiss_osd_images. " +
         "При splitHead=true передайте headImageArguments в create_swiss_osd_images, чтобы получить обе " +
         "модели, положения гнёзд и зазоры при 0°, начальном угле B и 90° без повторов. " +
+        "С customHead подготовить запросы для своего пакета двух OSD. Сам пакет проверяется при предпросмотре. " +
         "Отдельно для сборки с MachineMaker доступны assemblyArguments для assemble_swiss_osd_package. " +
         "При заданных measurements только сравнить координаты четырёх кубов без записи файлов. " +
         "Все режимы работают без запуска CAM.")]
@@ -31,7 +32,12 @@ public static partial class OsdTools
         [Description("Только при splitHead=true. Подготовить assemblyArguments с шестью контрольными ходами, " +
             "согласованными expectedAxes, generateCh=true и позицией смены инструмента (0, −100, 0) мм. " +
             "Генерация CH начнётся только при отдельном вызове assemble_swiss_osd_package.")]
-        bool acceptanceSetup = false) =>
+        bool acceptanceSetup = false,
+        [Description("Только при splitHead=true, без initialDeg и measurements. Объект из пяти полей " +
+            "path и manifestSha256 пакета create_osd_package в мм, setup с обоими углами B, " +
+            "assemblyToX1 и bindings для /Items/0 и /Items/1, одна fixed и одна rotating. " +
+            "Восемь остальных моделей остаются контрольными. Пакет пользователя не открывается.")]
+        JsonElement? customHead = null) =>
         Run(cancellationToken, () =>
         {
             // Both heads use the same axis specification and eight additional models.
@@ -48,6 +54,10 @@ public static partial class OsdTools
             var manifestSha256 = assembly["manifestSha256"]!.GetValue<string>();
             var input = AssemblyTools.Argument(nameof(measurements), measurements, context);
             var angle = AssemblyTools.Argument(nameof(initialDeg), initialDeg, context);
+            var head = AssemblyTools.Argument(nameof(customHead), customHead, context);
+            bool custom = head.ValueKind != JsonValueKind.Undefined;
+            if (custom && (!splitHead || angle.ValueKind != JsonValueKind.Undefined))
+                throw new McpException("SWISS_EXAMPLE_MODE_CONFLICT");
             if (!splitHead && (acceptanceSetup || angle.ValueKind != JsonValueKind.Undefined))
                 throw new McpException("SWISS_EXAMPLE_MODE_CONFLICT");
             if (input.ValueKind != JsonValueKind.Undefined)
@@ -61,7 +71,12 @@ public static partial class OsdTools
             }
 
             var files = new Dictionary<string, byte[]>();
-            if (splitHead)
+            if (custom)
+            {
+                assembly = SwissTools.CustomHeadAssembly(head, assembly);
+                manifestSha256 = assembly["manifestSha256"]!.GetValue<string>();
+            }
+            else if (splitHead)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var split = SwissControlPreset.Split(assembly);
@@ -131,7 +146,7 @@ public static partial class OsdTools
                     cancellationToken.ThrowIfCancellationRequested();
                     output.Write(name, bytes, Hash(bytes));
                 }
-                assembly["path"] = Path.Combine(output.Path, manifestName);
+                if (!custom) assembly["path"] = Path.Combine(output.Path, manifestName);
                 foreach (var (row, name) in extra) row["path"] = Path.Combine(output.Path, name);
                 var images = assembly.DeepClone().AsObject();
                 images.Remove("spindleImages");
@@ -145,7 +160,7 @@ public static partial class OsdTools
                 var result = new
                 {
                     schema = "mm.swiss-control-example/1", temporary = true, directory = output.Path,
-                    source = splitHead
+                    source = custom ? "customHead" : splitHead
                         ? "https://github.com/Dizory/MachineMaker19-Research/blob/53678e8453876195ce80b86b1f90b32c1b3eb3ac/contracts/swiss/type-a-split-head.json"
                         : "https://github.com/Dizory/MachineMaker19-Research/tree/52a126b2edde6417779fe5ba4c432050ce4b295c/contracts/swiss/type-a-control",
                     manifestSha256, previewArguments = preview, imageArguments = images, assemblyArguments = assembly,
@@ -155,6 +170,11 @@ public static partial class OsdTools
                 if (!splitHead) return Task.FromResult<object>(result);
 
                 var response = JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web)!.AsObject();
+                if (custom)
+                {
+                    response["headPackageVerified"] = false;
+                    response["usesDefaultHolderPositions"] = !images["setup"]!.AsObject().ContainsKey("holderPositionsMm");
+                }
                 var headImages = images.DeepClone().AsObject();
                 var initial = images["setup"]!["initialDeg"]!.GetValue<double>();
                 headImages["swissHeadAnglesDeg"] = JsonSerializer.SerializeToNode(SwissAuditArguments.HeadAngles(initial));
