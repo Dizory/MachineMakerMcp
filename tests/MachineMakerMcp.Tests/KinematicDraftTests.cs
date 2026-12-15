@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
 
@@ -15,14 +16,15 @@ public sealed class KinematicDraftTests
         var source = Directory.CreateTempSubdirectory("mm-kinematic-sources-");
         try
         {
-            void Bind(string id, byte[] bytes, bool empty)
+            void Bind(string id, byte[] bytes, bool empty, string frame = "local")
             {
                 string path = Path.Combine(source.FullName, id + ".osd");
                 File.WriteAllBytes(path, bytes);
                 var node = definition["nodes"]!.AsArray().Single(n => n!["id"]!.GetValue<string>() == id)!;
                 node["image"] = new JsonObject
                 {
-                    ["path"] = path, ["sha256"] = OsdTools.Hash(bytes), ["allowEmptyAxis"] = empty
+                    ["path"] = path, ["sha256"] = OsdTools.Hash(bytes), ["allowEmptyAxis"] = empty,
+                    ["frame"] = frame
                 };
             }
             byte[] empty = ServerTests.EmptyOsd();
@@ -30,6 +32,8 @@ public sealed class KinematicDraftTests
             byte[] model = SwissControlPreset.Resource("head.part-0001.osd",
                 "5ac846f0b9f6a4f5469d4ffc3e95f62216b780b9d10a00596edb4dd8b8c8b2ed");
             Bind("AxisB", model, false);
+            Bind("MovingHalf", model, false, "machineHome");
+            Bind("FixedHalf", model, false, "machineDesign");
             await SwissNativeServer.Run(async call =>
             {
                 var args = new JsonObject { ["definition"] = definition };
@@ -38,6 +42,7 @@ public sealed class KinematicDraftTests
                 Assert.Equal(14 + 5 * Math.Sqrt(3), (double)moving["coordinatesMm"]![0]!, 9);
                 Assert.Equal(0, (double)moving["coordinatesMm"]![2]!, 9);
 
+                args["createArchive"] = true;
                 var draft = await call("create_kinematic_draft", args);
                 Assert.Equal(9, (int)draft["axes"]!);
                 Assert.Equal(3, (int)draft["submachines"]!);
@@ -80,6 +85,35 @@ public sealed class KinematicDraftTests
                     KinematicTree.Parse(System.Text.Json.JsonSerializer.SerializeToElement(definition))
                         .Nodes.Single(n => n.Id == "AxisB")), matrix);
                 Assert.Equal(OsdExchange.Read(model, default, out _).matrixRowMajor, restored);
+
+                // In the specified assembly pose both halves must retain their source placement.
+                double[] original = OsdExchange.Read(model, default, out _).matrixRowMajor;
+                var home = moving["worldMatrix"]!.AsArray().Select(v => (double)v!).ToArray();
+                double[] design = [1,0,0,0, 0,1,0,-6, 0,0,1,0, 0,0,0,1];
+                foreach (var (part, world) in new[] { ("MovingHalf", home), ("FixedHalf", design) })
+                {
+                    var osd = File.ReadAllBytes(Path.Combine(folder, part + ".osd"));
+                    var pose = OsdExchange.Read(osd, default, out _).matrixRowMajor;
+                    var assembly = KinematicPoses.Multiply(world, pose);
+                    for (int i = 0; i < 16; i++) Assert.Equal(original[i], assembly[i], 9);
+                }
+
+                var archive = draft["archive"]!;
+                string path = (string)archive["path"]!;
+                Assert.Equal(OsdTools.Hash(File.ReadAllBytes(path)), (string)archive["sha256"]!);
+                using var zip = ZipFile.OpenRead(path);
+                Assert.Equal(5, (int)archive["fileCount"]!);
+                Assert.Equal(5, zip.Entries.Count);
+                void CheckEntry(string name, byte[] expected)
+                {
+                    using var reader = zip.GetEntry(name)!.Open();
+                    using var content = new MemoryStream();
+                    reader.CopyTo(content);
+                    Assert.Equal(expected, content.ToArray());
+                }
+                CheckEntry((string)draft["id"]! + ".xml", xml);
+                foreach (var part in new[] { "AxisY2", "AxisB", "FixedHalf", "MovingHalf" })
+                    CheckEntry("Images/" + part + ".osd", File.ReadAllBytes(Path.Combine(folder, part + ".osd")));
             });
         }
         finally { source.Delete(true); }

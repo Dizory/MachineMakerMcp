@@ -210,7 +210,10 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
 
     private static KinematicImage ParseImage(JsonElement input, string context)
     {
-        var fields = Fields(input, context, "path", "sha256", "allowEmptyAxis");
+        var fields = Fields(input, context, "path", "sha256", "allowEmptyAxis", "frame");
+        string frame = ReadText(fields["frame"], context + ".frame", "local");
+        if (frame is not ("local" or "machineDesign" or "machineHome"))
+            throw Error(context + ".frame", "expected local, machineDesign or machineHome");
         string path = ReadText(fields["path"], context + ".path");
         string sha256 = ReadText(fields["sha256"], context + ".sha256");
         if (sha256.Length != 64 || !sha256.All(char.IsAsciiHexDigit))
@@ -222,7 +225,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             JsonValueKind.True => true,
             _ => throw Error(context + ".allowEmptyAxis", "expected a Boolean")
         };
-        return new(path, sha256.ToLowerInvariant(), allowEmptyAxis);
+        return new(path, sha256.ToLowerInvariant(), allowEmptyAxis, frame);
     }
 
     private static void CheckId(string id, string context)
@@ -340,4 +343,4 @@ internal sealed record KinematicNode(string Id, string? Parent, string Kind, dou
     internal double[] Rotation { get; init; } = [0,0,0];
 }
 
-internal sealed record KinematicImage(string Path, string Sha256, bool AllowEmptyAxis);
+internal sealed record KinematicImage(string Path, string Sha256, bool AllowEmptyAxis, string Frame = "local");
