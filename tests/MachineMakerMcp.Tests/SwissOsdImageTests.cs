@@ -56,8 +56,34 @@ public sealed class SwissOsdImageTests
         if (!OperatingSystem.IsWindows()) return;
         using var package = new Package(metadataOnly: metadataOnly);
         using var neutral = await Create(package, Bindings("fixed"), 45, 45);
-        using var positive = await Create(package, Bindings("fixed"), 90, 0);
-        using var negative = await Create(package, Bindings("fixed"), 0, 90);
+        using var positive = await Create(package, Bindings("fixed"), 90, 0, checkSeparation: true);
+        using var negative = await Create(package, Bindings("fixed"), 0, 90, checkSeparation: true);
+
+        Assert.False(neutral.Root.TryGetProperty("swissHead", out _));
+        var reversed = negative.Root.GetProperty("swissHead");
+        Assert.Equal(0d, reversed.GetProperty("angleDeg").GetDouble());
+        Assert.Equal(-90d, reversed.GetProperty("effectiveDeg").GetDouble());
+        AssertBounds(reversed.GetProperty("rotatingBoundsMm"), [16, 34, -21], [17, 34, -20]);
+        var head = positive.Root.GetProperty("swissHead");
+        Assert.Equal("X1", head.GetProperty("frame").GetString());
+        Assert.Equal("mm", head.GetProperty("units").GetString());
+        Assert.Equal(90d, head.GetProperty("angleDeg").GetDouble());
+        Assert.Equal(90d, head.GetProperty("effectiveDeg").GetDouble());
+        // +90° about X through (8, -2, 5) maps (x, y, z) to (x, 3 - z, 7 + y).
+        AssertBounds(head.GetProperty("rotatingBoundsMm"), [16, -38, 30], [17, -38, 31]);
+        var separation = head.GetProperty("surfaceSeparation");
+        if (metadataOnly)
+        {
+            Assert.Equal(JsonValueKind.Null, head.GetProperty("fixedBoundsMm").ValueKind);
+            Assert.Equal(JsonValueKind.Null, separation.ValueKind);
+        }
+        else
+        {
+            AssertBounds(head.GetProperty("fixedBoundsMm"), [16, 23, 41], [17, 24, 41]);
+            Assert.Equal("separated", separation.GetProperty("status").GetString());
+            Assert.Equal(61d, separation.GetProperty("gapMm").GetDouble());
+            Assert.Equal([0d, -1d, 0d], ReadVector(separation.GetProperty("normalInX1")));
+        }
 
         foreach (var output in new[] { neutral, positive, negative })
         {
@@ -78,6 +104,22 @@ public sealed class SwissOsdImageTests
             Assert.Equal(baseline, File.ReadAllBytes(Path.Combine(positive.Directory, model)));
             Assert.Equal(baseline, File.ReadAllBytes(Path.Combine(negative.Directory, model)));
         }
+    }
+
+    [Fact]
+    public async Task OverlappingSurfaceProjectionsAreInconclusive()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var package = new Package();
+        using var output = await Create(package, Bindings("fixed"), 45, 45, checkSeparation: true);
+
+        var head = output.Root.GetProperty("swissHead");
+        Assert.Equal(45d, head.GetProperty("angleDeg").GetDouble());
+        Assert.Equal(0d, head.GetProperty("effectiveDeg").GetDouble());
+        var separation = head.GetProperty("surfaceSeparation");
+        Assert.Equal("inconclusive", separation.GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, separation.GetProperty("gapMm").ValueKind);
+        Assert.Equal(JsonValueKind.Null, separation.GetProperty("normalInX1").ValueKind);
     }
 
     [Theory]
@@ -116,8 +158,13 @@ public sealed class SwissOsdImageTests
     {
         if (!OperatingSystem.IsWindows()) return;
         using var package = GroupingPackage(emptySingleton: emptySingleton);
-        using var output = await Create(package, Bindings("fixed", 3), 90, 0, groupByBranch: true);
+        using var output = await Create(package, Bindings("fixed", 3), 90, 0,
+            groupByBranch: true, checkSeparation: true);
 
+        var head = output.Root.GetProperty("swissHead");
+        AssertBounds(head.GetProperty("fixedBoundsMm"), [9, 19, 38], [18, 29, 46]);
+        Assert.Equal(emptySingleton ? JsonValueKind.Null : JsonValueKind.Object,
+            head.GetProperty("surfaceSeparation").ValueKind);
         JsonElement[] images = output.Root.GetProperty("images").EnumerateArray().ToArray();
         Assert.Equal("mm.swiss-osd-images/2", output.Root.GetProperty("schema").GetString());
         Assert.Equal(2, images.Length);
@@ -183,13 +230,16 @@ public sealed class SwissOsdImageTests
             rebaseOrientations: rebaseOrientations));
         using var output = new Output(await OsdTools.CreateSwissOsdImages(package.ManifestPath, package.Pin,
             setup, assemblyToX1, bindings, groupByBranch: groupByBranch, rebaseTranslations: rebaseTranslations,
-            rebaseOrientations: rebaseOrientations, holderSnaps: holderSnaps));
+            rebaseOrientations: rebaseOrientations, holderSnaps: holderSnaps, checkSeparation: true));
         using var preview = JsonDocument.Parse(await OsdTools.PreviewSwissOsdPackage(package.ManifestPath,
             package.Pin, setup, assemblyToX1, bindings, holderSnaps: holderSnaps));
 
         Assert.False(baseline.Root.TryGetProperty("holderSelection", out _));
         Assert.False(baseline.Root.TryGetProperty("assemblyArguments", out _));
         Assert.False(baseline.Root.TryGetProperty("auditInputs", out _));
+        Assert.False(baseline.Root.TryGetProperty("swissHead", out _));
+        Assert.Equal("separated", output.Root.GetProperty("swissHead").GetProperty("surfaceSeparation")
+            .GetProperty("status").GetString());
         foreach (string model in new[] { "AxisX1.osd", "AxisB.osd" })
             Assert.Equal(Digest(File.ReadAllBytes(Path.Combine(baseline.Directory, model))),
                 Digest(File.ReadAllBytes(Path.Combine(output.Directory, model))));
@@ -741,12 +791,22 @@ public sealed class SwissOsdImageTests
 
     private static async Task<Output> Create(Package package, JsonElement bindings,
         int initial = 0, int design = 0, bool groupByBranch = false, bool rebaseTranslations = false,
-        bool identityAssembly = false, JsonElement? holderSnaps = null)
+        bool identityAssembly = false, JsonElement? holderSnaps = null, bool checkSeparation = false)
     {
         var (setup, assemblyToX1) = Inputs(initial, design, identityAssembly);
         return new Output(await OsdTools.CreateSwissOsdImages(package.ManifestPath, package.Pin,
             setup, assemblyToX1, bindings, groupByBranch: groupByBranch, rebaseTranslations: rebaseTranslations,
-            holderSnaps: holderSnaps));
+            holderSnaps: holderSnaps, checkSeparation: checkSeparation));
+    }
+
+    private static double[] ReadVector(JsonElement vector) =>
+        vector.EnumerateArray().Select(value => value.GetDouble()).ToArray();
+
+    private static void AssertBounds(JsonElement bounds, double[] min, double[] max)
+    {
+        Assert.Equal(2, bounds.GetArrayLength());
+        Assert.Equal(min, ReadVector(bounds[0]));
+        Assert.Equal(max, ReadVector(bounds[1]));
     }
 
     private static (JsonElement Setup, JsonElement AssemblyToX1) Inputs(int initial, int design, bool identityAssembly)

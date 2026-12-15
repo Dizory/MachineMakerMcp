@@ -49,9 +49,12 @@ public static partial class OsdTools
         [Description(HolderSnapDescription + " В imageSnaps указаны индексы в выходных OSD. " +
             "Проверьте отклонения xmlCandidate перед использованием holderSelection.assemblyArguments " +
             "для отдельной сборки. В holderSelection.auditInputs указаны хеши и индексы для аудита.")]
-        JsonElement? holderSnaps = null) => Run(cancellationToken, () =>
+        JsonElement? holderSnaps = null,
+        [Description("Добавить swissHead с границами поверхностей и зазором проекций в X1 при начальном угле B. " +
+            "В surfaceSeparation значение inconclusive не подтверждает контакт. Без поверхности результат null.")]
+        bool checkSeparation = false) => Run(cancellationToken, () =>
             PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, false, null, null, null,
-                cancellationToken, groupByBranch, rebaseTranslations, rebaseOrientations, holderSnaps));
+                cancellationToken, groupByBranch, rebaseTranslations, rebaseOrientations, holderSnaps, checkSeparation));
 
     [McpServerTool(Name = "assemble_swiss_osd_package", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Собрать временный Swiss Type A (X2 - Y) из двух частей головки, с возможностью добавить " +
@@ -95,7 +98,8 @@ public static partial class OsdTools
     private static async Task<object> PublishSwissPair(string path, string manifestSha256, JsonElement setup,
         JsonElement assemblyToX1, JsonElement bindings, bool assemble, JsonElement? expectedAxes,
         JsonElement? spindleImages, JsonElement? nodeImages, CancellationToken cancellationToken, bool groupByBranch,
-        bool rebaseTranslations, bool rebaseOrientations, JsonElement? holderSnaps = null)
+        bool rebaseTranslations, bool rebaseOrientations, JsonElement? holderSnaps = null,
+        bool checkSeparation = false)
     {
         const string pairError = "SWISS_OSD_PAIR_REQUIRED";
         if ((rebaseTranslations || rebaseOrientations) && !groupByBranch)
@@ -117,6 +121,8 @@ public static partial class OsdTools
         if (groups.Length != 2) throw new McpException(pairError);
         var holders = selection is null ? null : ResolveHolderSnaps(setup, selection, plan.Placements.Select(p =>
             new HolderOccurrence(p.NodeId, p.Branch, p.ParentId, models[p.Model], p.OsdToX1!)));
+        var surfaces = checkSeparation ? new SwissSurfaceProjections(new(plan.Setup.FixedTransform,
+            plan.Setup.AxisB, setup.GetProperty("initialDeg").GetDouble(), plan.EffectiveDeg)) : null;
         var copies = new byte[groups.Length][];
         var images = groups.Select((group, index) =>
         {
@@ -140,7 +146,9 @@ public static partial class OsdTools
                 snaps = OsdSnaps.Scan(raw, offset, summary, cancellationToken);
                 count = summary.snapCount;
             }
-            copies[index] = OsdRigid.SetPose(raw, p.LocalMatrixRowMajor, cancellationToken);
+            // Project vertices during the final OSD read, after grouping and applying the file Matrix once.
+            copies[index] = OsdRigid.SetPose(raw, p.LocalMatrixRowMajor, cancellationToken,
+                p.ParentId == "AxisX1" ? surfaces?.Fixed : surfaces?.Rotating);
             return new SwissBranchImage(p.Branch, p.ParentId, (assemble ? "Images/" : "") + p.ParentId + ".osd",
                 Hash(copies[index]), p.LocalMatrixRowMajor, count, source.Status,
                 new { snaps.Points, snaps.Lines, snaps.Arcs, snaps.RawSha256 },
@@ -247,13 +255,28 @@ public static partial class OsdTools
                 manifestSha256, directory = output.Path, temporary = true, images, document.Diagnostics,
                 machineCoreVerified = false, camVerified = false, motionChecked = false, chChecked = false
             };
-            if (holders is null) return imageResult;
+            if (holders is null && surfaces is null) return imageResult;
+            var details = JsonSerializer.SerializeToNode(imageResult, JsonSerializerOptions.Web)!.AsObject();
+            if (surfaces != null)
+            {
+                var pose = surfaces.Frame;
+                var fixedToX1 = SwissTools.PlaceHeadImage(pose.First,
+                    images.Single(i => i.ParentId == "AxisX1").LocalMatrixRowMajor);
+                var rotatingToX1 = SwissTools.PlaceHeadImage(pose.Second,
+                    images.Single(i => i.ParentId == "AxisB").LocalMatrixRowMajor);
+                details["swissHead"] = JsonSerializer.SerializeToNode(new
+                {
+                    frame = "X1", units = "mm", angleDeg = pose.Angle, effectiveDeg = pose.Effective,
+                    fixedBoundsMm = surfaces.Fixed[0].Limits, rotatingBoundsMm = surfaces.Rotating[0].Limits,
+                    surfaceSeparation = surfaces.Measure(fixedToX1, rotatingToX1)
+                }, JsonSerializerOptions.Web);
+            }
+            if (holders is null) return details;
             // Assembly reuses the pinned source package. Only the audit refers to the two generated images.
             var candidate = holders.Rounded is null ? null : JsonSerializer.SerializeToNode(setup)!.AsObject();
             if (candidate != null)
                 candidate["holderPositionsMm"] = JsonSerializer.SerializeToNode(holders.Rounded, JsonSerializerOptions.Web);
-            var withHolders = JsonSerializer.SerializeToNode(imageResult, JsonSerializerOptions.Web)!.AsObject();
-            withHolders["holderSelection"] = JsonSerializer.SerializeToNode(new
+            details["holderSelection"] = JsonSerializer.SerializeToNode(new
             {
                 holderSnaps = selection, holders.Points, holders.Localization, holders.ImageSnaps, setup = candidate,
                 assemblyArguments = candidate is null ? null : new
@@ -267,7 +290,7 @@ public static partial class OsdTools
                     swissHolderSnaps = holders.ImageSnaps
                 }
             }, JsonSerializerOptions.Web);
-            return withHolders;
+            return details;
         }
         catch
         {

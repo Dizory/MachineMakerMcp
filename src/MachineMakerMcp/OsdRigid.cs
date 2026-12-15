@@ -21,11 +21,12 @@ internal static class OsdRigid
         WritePose(source, deltaRowMajor, false, token, out after);
 
     // A localized assembly pose already includes the input file's Matrix.
-    internal static byte[] SetPose(byte[] source, double[] pose, CancellationToken token) =>
-        WritePose(source, pose, true, token, out _);
+    internal static byte[] SetPose(byte[] source, double[] pose, CancellationToken token,
+        OsdExchange.SurfaceBounds[]? projections = null) =>
+        WritePose(source, pose, true, token, out _, projections);
 
     private static byte[] WritePose(byte[] source, double[] transform, bool absolute, CancellationToken token,
-        out OsdExchange.Summary after)
+        out OsdExchange.Summary after, OsdExchange.SurfaceBounds[]? projections = null)
     {
         token.ThrowIfCancellationRequested();
         if (transform is null || !AssemblyTools.IsRigid(transform))
@@ -68,7 +69,7 @@ internal static class OsdRigid
         }
 
         int resultOffset;
-        try { after = OsdExchange.Read(result, token, out resultOffset); }
+        try { after = OsdExchange.Read(result, token, out resultOffset, projections: projections); }
         catch (InvalidDataException) { throw new McpException("OSD_RESULT_MATRIX"); }
 
         if (resultOffset != sourceOffset || !AssemblyTools.IsRigid(after.matrixRowMajor))
