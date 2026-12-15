@@ -14,8 +14,6 @@ internal static class KinematicHarmonics
     {
         var drive = node.Drive!;
         McpException Error(string reason) => new($"KINEMATIC_DRIVE_XML_APPROXIMATION: {node.Id}: {reason}");
-        if (drive.Law is not { IsSine: false } law || drive.Previous?.Nonlinear == true)
-            throw Error("expected a table or polynomial with an affine source");
         if (!double.IsFinite(tolerance) || tolerance <= 0)
             throw Error("expected a positive, finite drive.xmlTolerance");
 
@@ -26,24 +24,56 @@ internal static class KinematicHarmonics
             throw Error("expected a finite command interval");
         if (width == 0)
             return new(minimum, maximum, 0, []);
-        double sourceRatio = drive.Previous?.RootRatio ?? 1;
-        double Source(double command) => drive.Previous?.Position(command) ?? command;
-        double sourceStart = Source(minimum);
-        double sourceEnd = Source(maximum);
-        double lo = Math.Min(sourceStart, sourceEnd);
-        double hi = Math.Max(sourceStart, sourceEnd);
-        double sourceWidth = sourceEnd - sourceStart;
-        if (!double.IsFinite(sourceWidth))
-            throw Error("the source span exceeds the numeric range for harmonic approximation");
-        double curvature = law.CurvatureBound(lo, hi) * Math.Abs(sourceWidth) * Math.Abs(sourceWidth);
-        double startSlope = law.EndpointSlope(sourceStart, sourceRatio > 0) * sourceWidth;
-        double endSlope = law.EndpointSlope(sourceEnd, sourceRatio < 0) * sourceWidth;
-        double SourceAt(double u) => Math.Clamp(Math.FusedMultiplyAdd(sourceWidth, u, sourceStart), lo, hi);
-        double Target(double u) => law.Evaluate(SourceAt(u)) - node.Design;
+        double Target(double u) =>
+            drive.Position(Math.Clamp(Math.FusedMultiplyAdd(width, u, minimum), minimum, maximum)) - node.Design;
+        var bounds = drive.ApproximationBounds(minimum, maximum);
+        double? curvature = bounds.Curvature;
+        double rounding = bounds.Rounding + Math.ScaleB(Math.Abs(node.Design), -45);
+        if (capacity > 0 && drive.Law is { IsSine: true } sineLaw &&
+            drive.Previous?.Nonlinear != true)
+        {
+            double exactFrequency = sineLaw.Frequency * (drive.Previous?.RootRatio ?? 1);
+            double frequency = (float)exactFrequency;
+            double amplitude = sineLaw.Amplitude;
+            if (frequency != 0 && float.IsFinite((float)(2 * frequency)) &&
+                float.IsFinite((float)amplitude) && (float)(amplitude / 2) != 0)
+            {
+                double phase = sineLaw.AngleAt(drive.Previous?.Position(root.Design) ?? root.Design) / 180;
+                double reach = Math.Max(root.Design - minimum, maximum - root.Design);
+                double angularError = (Math.Abs(exactFrequency - frequency) +
+                    Math.ScaleB(Math.Abs(exactFrequency), -45)) * (Math.PI / 180) * reach;
+                double bound = angularError * Math.Abs(amplitude) + 2 * rounding +
+                    Math.ScaleB(Math.Abs(amplitude), -45);
+                if (bound <= tolerance)
+                    return new(minimum, maximum, bound,
+                        [new(frequency, amplitude * double.CosPi(phase), amplitude * double.SinPi(phase))]);
+            }
+        }
+        double[] breaks = [0, 1];
+        const double endpointStep = 1d / 4096;
+        double startSlope = (Target(endpointStep) - Target(0)) / endpointStep;
+        double endSlope = (Target(1) - Target(1 - endpointStep)) / endpointStep;
+        if (drive.Law is { } law && drive.Previous?.Nonlinear != true)
+        {
+            double sourceRatio = drive.Previous?.RootRatio ?? 1;
+            double sourceStart = drive.Previous?.Position(minimum) ?? minimum;
+            double sourceEnd = drive.Previous?.Position(maximum) ?? maximum;
+            double sourceWidth = width * sourceRatio;
+            startSlope = law.EndpointSlope(sourceStart, sourceRatio > 0) * sourceWidth;
+            endSlope = law.EndpointSlope(sourceEnd, sourceRatio < 0) * sourceWidth;
+            if (law.IsTable && sourceWidth != 0)
+            {
+                breaks = law.Breakpoints.Select(x => (x - sourceStart) / sourceWidth)
+                    .Where(u => u > 0 && u < 1).Append(0).Append(1).Distinct().Order().ToArray();
+                curvature = 0;
+            }
+        }
         double start = Target(0);
         double end = Target(1);
         double design = (root.Design - minimum) / width;
-        if (!double.IsFinite(curvature) || !double.IsFinite(startSlope) || !double.IsFinite(endSlope))
+        if (!double.IsFinite(bounds.Slope) || !double.IsFinite(rounding) ||
+            !double.IsFinite(startSlope) || !double.IsFinite(endSlope) ||
+            curvature is { } secondDerivative && !double.IsFinite(secondDerivative))
             throw Error("the law exceeds the numeric range for harmonic approximation");
 
         // Extend across an equally long return interval. Matching endpoint slopes
@@ -64,15 +94,9 @@ internal static class KinematicHarmonics
                 endSlope * t * v * v - startSlope * t * t * v;
         }
 
-        var breaks = law.Breakpoints.Where(x => x > lo && x < hi)
-            .Select(x => (x - sourceStart) / sourceWidth).Where(u => u > 0 && u < 1)
-            .Append(0).Append(1).Distinct().Order().ToArray();
         var terms = new List<KinematicHarmonic>();
         double harmonicCurvature = 0;
-        var range = law.Range(lo, hi);
-        double rounding = Math.ScaleB(1, -45) * Math.Max(Math.Abs(range.Min), Math.Abs(range.Max));
-        rounding += law.MaxSlope(lo, hi) * (Math.ScaleB(Math.Max(Math.Abs(lo), Math.Abs(hi)), -45) +
-            Math.Abs(sourceWidth - width * sourceRatio));
+        double harmonicSlope = 0;
         for (int order = 0; order <= capacity; order++)
         {
             if (order > 0)
@@ -101,10 +125,13 @@ internal static class KinematicHarmonics
                     terms.Add(term);
                     double radians = Math.PI * (frequency * width / 180);
                     harmonicCurvature += amplitude * radians * radians;
+                    harmonicSlope += amplitude * Math.Abs(radians);
                     rounding += Math.ScaleB(amplitude, -45);
                 }
             }
-            double bound = Verify(breaks, tolerance, curvature + harmonicCurvature, rounding, ErrorAt);
+            if (terms.Count == 0 && bounds.Min != bounds.Max) continue;
+            double bound = Verify(breaks, tolerance, curvature + harmonicCurvature,
+                bounds.Slope + harmonicSlope, rounding, ErrorAt);
             if (bound <= tolerance)
                 return new(minimum, maximum, bound, terms.ToArray());
         }
@@ -124,7 +151,7 @@ internal static class KinematicHarmonics
         }
     }
 
-    private static double Verify(double[] breaks, double tolerance, double curvature, double rounding,
+    private static double Verify(double[] breaks, double tolerance, double? curvature, double slope, double rounding,
         Func<double, double> error)
     {
         // On each smooth interval, the residual differs from its linear interpolant
@@ -145,7 +172,11 @@ internal static class KinematicHarmonics
         {
             double width = right - left;
             double sampled = Math.Max(start, end) + rounding;
-            double upper = sampled + curvature * width * width / 8;
+            // A cascade can cross a table knot anywhere. In that case the
+            // nearest endpoint is at most half an interval away.
+            double upper = sampled + (curvature is { } smooth
+                ? Math.Min(smooth * width * width / 8, slope * width / 2)
+                : slope * width / 2);
             if (upper <= tolerance || sampled > tolerance) return upper;
             double midpoint = left + width / 2;
             if (--remaining <= 0 || midpoint == left || midpoint == right) return upper;

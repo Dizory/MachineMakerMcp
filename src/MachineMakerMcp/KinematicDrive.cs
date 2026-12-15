@@ -28,6 +28,31 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
         return Law?.Evaluate(input) ?? Math.FusedMultiplyAdd(Ratio, input, Offset);
     }
 
+    internal (double Min, double Max, double Slope, double? Curvature, double Rounding)
+        ApproximationBounds(double min, double max)
+    {
+        var source = Previous?.ApproximationBounds(min, max) ??
+            (Min: min, Max: max, Slope: max - min, Curvature: (double?)0,
+                Rounding: Math.ScaleB(Math.Max(Math.Abs(min), Math.Abs(max)), -45));
+        double ratio = Nonlinear ? Ratio : RootRatio;
+        double offset = Nonlinear ? Offset : RootOffset;
+        var range = Law?.Range(source.Min, source.Max) ??
+            (Min: Math.FusedMultiplyAdd(ratio, source.Min, offset),
+                Max: Math.FusedMultiplyAdd(ratio, source.Max, offset));
+        double slope = Law?.MaxSlope(source.Min, source.Max) ?? Math.Abs(ratio);
+        double? curvature = null;
+        if (source.Curvature is { } sourceCurvature && Law?.IsTable != true)
+        {
+            double outerCurvature = Law?.CurvatureBound(source.Min, source.Max) ?? 0;
+            curvature = (outerCurvature * source.Slope) * source.Slope + slope * sourceCurvature;
+        }
+        double rounding = Law?.EvaluationRounding(source.Min, source.Max) ??
+            (Math.ScaleB(Math.Max(Math.Abs(source.Min), Math.Abs(source.Max)), -45) * Math.Abs(ratio) +
+                Math.ScaleB(Math.Abs(offset), -45));
+        return (Math.Min(range.Min, range.Max), Math.Max(range.Min, range.Max), slope * source.Slope,
+            curvature, rounding + slope * source.Rounding);
+    }
+
     internal static KinematicDrive? Parse(JsonElement input, Dictionary<string, JsonElement> node, string context)
     {
         if (input.ValueKind == JsonValueKind.Undefined) return null;
@@ -44,16 +69,13 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
         double? tolerance = fields["xmlTolerance"].ValueKind == JsonValueKind.Undefined ? null :
             KinematicSettings.Number(fields["xmlTolerance"], path + ".xmlTolerance");
         if (tolerance.HasValue && (address != null || tolerance <= 0 ||
-            fields["law"].ValueKind == JsonValueKind.Undefined ||
             KinematicTree.ReadText(node["kind"], context + ".kind") != "linear"))
-            throw Error(path, "xmlTolerance requires a positive displacement tolerance, a linear follower with law and no outputAddress");
+            throw Error(path, "xmlTolerance requires a positive displacement tolerance, a linear follower and no outputAddress");
         if (fields["law"].ValueKind != JsonValueKind.Undefined)
         {
             if (fields["ratio"].ValueKind != JsonValueKind.Undefined || fields["offset"].ValueKind != JsonValueKind.Undefined)
                 throw Error(path, "use either law or ratio and offset");
             var law = KinematicLaw.Parse(fields["law"], path + ".law");
-            if (tolerance != null && law.IsSine)
-                throw Error(path, "xmlTolerance is for table or polynomial laws");
             return new(source, 1, 0) { Law = law,
                 OutputAddress = address, XmlTolerance = tolerance };
         }
@@ -61,7 +83,7 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
         if ((float)ratio == 0) throw Error(path, "expected a nonzero ratio within the MachineCore range");
         var offset = fields["offset"].ValueKind == JsonValueKind.Undefined ? 0
             : KinematicSettings.Number(fields["offset"], path + ".offset");
-        return new(source, ratio, offset) { OutputAddress = address };
+        return new(source, ratio, offset) { OutputAddress = address, XmlTolerance = tolerance };
     }
 
     internal static KinematicNode[] Resolve(KinematicNode[] ordered, Dictionary<string, KinematicNode> authored)
@@ -93,8 +115,8 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
                     throw Error(follower.Id, "source axis must support continuous coordinates without shortest-path wrapping");
 
                 bool nonlinear = drive.Law != null || upstream?.Nonlinear == true;
-                if (drive.XmlTolerance != null && upstream?.Nonlinear == true)
-                    throw Error(follower.Id, "xmlTolerance requires an independent or affine source");
+                if (!nonlinear && drive.XmlTolerance != null)
+                    throw Error(follower.Id, "xmlTolerance is only for nonlinear coordinates");
                 if (!nonlinear && drive.OutputAddress != null)
                     throw Error(follower.Id, "outputAddress is only for nonlinear coordinates");
                 if (nonlinear && root.Unlimited)

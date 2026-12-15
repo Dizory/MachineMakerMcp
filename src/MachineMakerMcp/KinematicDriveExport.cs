@@ -31,7 +31,8 @@ internal static class KinematicDriveExport
 
         foreach (var node in tree.Nodes)
         {
-            if (node.Drive is not { Nonlinear: true } drive || approximationsOnly && drive.XmlTolerance == null)
+            if (node.Drive is not { Nonlinear: true } drive ||
+                approximationsOnly && drive.XmlTolerance == null && !HasDirectSine(node, drive))
             {
                 Add(node);
                 continue;
@@ -45,16 +46,19 @@ internal static class KinematicDriveExport
 
             var root = byId[drive.RootId];
             KinematicHarmonic[] harmonics;
-            if (node.Kind == "linear" && root.Kind == "rotary" && drive.Law is { IsSine: true } law &&
-                drive.Previous?.Nonlinear != true)
+            if (drive.XmlTolerance == null && HasDirectSine(node, drive))
             {
+                var law = drive.Law!;
                 double frequency = law.Frequency * (drive.Previous?.RootRatio ?? 1);
                 double phase = law.AngleAt(byId[drive.Source].Design) / 180;
                 double amplitude = law.Amplitude;
-                if (!float.IsFinite((float)(2 * frequency)) || (float)frequency == 0 ||
+                if (law.Frequency == 0 || amplitude == 0)
+                    harmonics = [];
+                else if (!float.IsFinite((float)(2 * frequency)) || (float)frequency == 0 ||
                     !float.IsFinite((float)amplitude) || (float)(amplitude / 2) == 0)
                     throw new McpException("KINEMATIC_DRIVE_XML_RANGE: " + node.Id);
-                harmonics = [new(frequency, amplitude * double.CosPi(phase), amplitude * double.SinPi(phase))];
+                else
+                    harmonics = [new(frequency, amplitude * double.CosPi(phase), amplitude * double.SinPi(phase))];
             }
             else if (node.Kind == "linear" && drive.XmlTolerance is { } tolerance)
             {
@@ -66,7 +70,7 @@ internal static class KinematicDriveExport
             }
             else
                 throw new McpException("KINEMATIC_DRIVE_XML_UNSUPPORTED: " + node.Id +
-                    ". For table or polynomial slide motion specify drive.xmlTolerance in mm. " +
+                    ". For approximate nonlinear slide motion specify drive.xmlTolerance in mm. " +
                     "For externally coordinated motion specify drive.outputAddress.");
 
             // With d the slide direction, r perpendicular to it and n = r cross d,
@@ -114,4 +118,8 @@ internal static class KinematicDriveExport
         }
         return tree with { Nodes = nodes.ToArray() };
     }
+
+    private static bool HasDirectSine(KinematicNode node, KinematicDrive drive) =>
+        node.Kind == "linear" && drive.OutputAddress == null && drive.Law?.IsSine == true &&
+        drive.Previous?.Nonlinear != true;
 }

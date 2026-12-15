@@ -64,4 +64,60 @@ public class KinematicTemplateSettingsTests
             if (output != null) Directory.Delete(output, true);
         }
     }
+
+    [Fact]
+    public void EditsExplicitPairsAcrossChannelsAndCommitsOnlyAValidBatch()
+    {
+        var machine = XElement.Parse("""
+            <SCType>
+              <Schema>
+                <SCType ID="Tool" Type="TMachineNode"/>
+                <SCType ID="Part" Type="TWorkpieceHolderNode"/>
+                <SCType ID="AxisX" Type="TMachineAxis">
+                  <AxisType DefaultValue="Linear"/><Channel DefaultValue="2"/>
+                </SCType>
+              </Schema>
+              <MachineStateParameters>
+                <SCType ID="XP" Type="TMachineStateParameter"><Address DefaultValue="X2"/></SCType>
+              </MachineStateParameters>
+              <SubMachinesList>
+                <SCType ID="Keep" Type="SubMachine"><Custom DefaultValue="preserved"/></SCType>
+                <SCType ID="Old" Type="SubMachine"/>
+                <SCType ID="Obsolete" Type="SubMachine"/>
+              </SubMachinesList>
+            </SCType>
+            """);
+        using var edits = JsonDocument.Parse("""
+            [
+              {"id":"Keep","inverseAutoLcs":true,"originG54":[1,2,3],"approach":["X2"]},
+              {"id":"Old","operation":"replace","toolNode":"Tool","workpieceNode":"Part","channel":12,"xAxis":"AxisX"},
+              {"id":"Obsolete","operation":"remove"},
+              {"id":"New","operation":"add","toolNode":"Tool","workpieceNode":"Part","channel":12}
+            ]
+            """);
+
+        OsdTools.ApplyTemplateSubmachines(machine, machine.Element("Schema")!, edits.RootElement);
+
+        var list = machine.Element("SubMachinesList")!;
+        var pairs = list.Elements().ToArray();
+        Assert.Equal(new[] { "Keep", "Old", "New" }, pairs.Select(e => (string?)e.Attribute("ID")));
+        Assert.Equal("preserved", Value(pairs[0].Element("Custom")));
+        Assert.Equal("True", Value(pairs[0].Element("InverseAutoLCS")));
+        Assert.Equal("3", Value(pairs[0].Element("OriginG54")?.Element("Translation")?.Element("Z")));
+        Assert.Equal("X2", Value(pairs[0].Element("ApproachRule")));
+        Assert.Equal("12", Value(pairs[1].Element("Channel")));
+        Assert.Equal("AxisX", Value(pairs[1].Element("XAxisID")));
+
+        using var badEdits = JsonDocument.Parse("""
+            [
+              {"id":"Keep","operation":"remove"},
+              {"id":"New","xAxis":"Part"}
+            ]
+            """);
+        Assert.Throws<McpException>(() =>
+            OsdTools.ApplyTemplateSubmachines(machine, machine.Element("Schema")!, badEdits.RootElement));
+        Assert.Same(list, machine.Element("SubMachinesList"));
+
+        static string? Value(XElement? element) => (string?)element?.Attribute("DefaultValue");
+    }
 }

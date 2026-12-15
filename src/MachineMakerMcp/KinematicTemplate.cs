@@ -26,6 +26,23 @@ public static partial class OsdTools
         return XDocument.Load(reader);
     }
 
+    private static object[] DescribeDrives(KinematicTree tree,
+        Dictionary<string, KinematicHarmonicApproximation> reports) =>
+        tree.Nodes.Where(n => n.Drive?.Nonlinear == true).Select(n => new
+        {
+            nodeId = n.Id, n.Drive!.Source, n.Drive.OutputAddress,
+            mode = reports.ContainsKey(n.Id) ? "harmonicApproximation" :
+                n.Drive.OutputAddress == null ? "rotaryChain" : "externalCoordinates",
+            approximation = reports.TryGetValue(n.Id, out var report) ? new
+            {
+                requestedToleranceMm = n.Drive.XmlTolerance, maximumErrorMm = report.MaximumError,
+                rootId = n.Drive.RootId, report.Minimum, report.Maximum, harmonics = report.Harmonics.Length,
+                errorScope = "mathematicalXmlChain"
+            } : null,
+            law = n.Drive.Law?.Definition, ratio = n.Drive.Law == null ? (double?)n.Drive.Ratio : null,
+            offset = n.Drive.Law == null ? (double?)n.Drive.Offset : null
+        }).ToArray();
+
     private static async Task<KinematicPlan> PrepareKinematics(JsonElement definition, string id, Guid guid,
         bool generateCh, CancellationToken token, bool editorReady = false)
     {
@@ -42,26 +59,30 @@ public static partial class OsdTools
                 KinematicPoses.ImageTransforms(tree))
             {
                 RequiresExternalCoordination = tree.Nodes.Any(n => n.Drive?.OutputAddress != null),
-                NonlinearDrives = tree.Nodes.Where(n => n.Drive?.Nonlinear == true).Select(n => new
-                {
-                    nodeId = n.Id, n.Drive!.Source, n.Drive.OutputAddress,
-                    mode = reports.ContainsKey(n.Id) ? "harmonicApproximation" :
-                        n.Drive.OutputAddress == null ? "rotaryChain" : "externalCoordinates",
-                    approximation = reports.TryGetValue(n.Id, out var report) ? new
-                    {
-                        requestedToleranceMm = n.Drive.XmlTolerance, maximumErrorMm = report.MaximumError,
-                        rootId = n.Drive.RootId, report.Minimum, report.Maximum, harmonics = report.Harmonics.Length,
-                        errorScope = "mathematicalXmlChain"
-                    } : null,
-                    law = n.Drive.Law?.Definition, ratio = n.Drive.Law == null ? (double?)n.Drive.Ratio : null,
-                    offset = n.Drive.Law == null ? (double?)n.Drive.Offset : null
-                }).ToArray()
+                NonlinearDrives = DescribeDrives(tree, reports)
             };
         }
-        var fields = KinematicTree.Fields(definition, "definition", "name", "template", "images", "axes", "collisionPairs", "hulls", "machineDimensions", "holders", "submachines", "toolChange");
-        var template = KinematicTree.Fields(fields["template"], "template", "path", "sha256");
-        string path = KinematicTree.ReadText(template["path"], "template.path");
+        var fields = KinematicTree.Fields(definition, "definition", "name", "template", "images", "axes", "collisionPairs", "hulls", "machineDimensions", "holders", "submachines", "toolChange", "edits");
+        var template = KinematicTree.Fields(fields["template"], "template", "path", "standard", "sha256");
         string hash = KinematicTree.ReadText(template["sha256"], "template.sha256");
+        if (template["standard"].ValueKind != JsonValueKind.Undefined)
+        {
+            if (template["path"].ValueKind != JsonValueKind.Undefined || fields["hulls"].ValueKind != JsonValueKind.Undefined)
+                throw new McpException("KINEMATIC_STANDARD_PROFILE: no template.path or original hulls with standard");
+            string standard = KinematicTree.ReadText(template["standard"], "template.standard");
+            var inherited = KinematicStandard.Build(standard, hash, KinematicTree.ReadText(fields["name"], "name"),
+                id, guid, fields["axes"], fields["images"], fields["toolChange"]);
+            if (TemplateXmlType(inherited.Root!.Element("SCType")!) != "AbstractMachine")
+            {
+                if (editorReady || new[] { "machineDimensions", "holders", "submachines", "edits" }
+                    .Any(k => fields[k].ValueKind != JsonValueKind.Undefined))
+                    throw new McpException("KINEMATIC_STANDARD_PROFILE: use axes, images, toolChange or collisionPairs on an inherited class");
+                fields["axes"] = default;
+                fields["toolChange"] = default;
+            }
+            return PrepareTemplate(inherited, fields, definition, id, guid, generateCh, "", editorReady);
+        }
+        string path = KinematicTree.ReadText(template["path"], "template.path");
         var xml = await Snapshot(path, hash.ToLowerInvariant(), token, ".xml", limit: LinksXmlLimit);
         ParseLinks(xml, token, includeSchemaPaths: true);
         return PrepareTemplate(LoadDraftXml(xml), fields, definition, id, guid, generateCh,
@@ -103,6 +124,8 @@ public static partial class OsdTools
         machine.Elements().Where(e => KinematicCollisions.Id(e) == "MachineMakerVersion").Remove();
         machine.Elements("Image").Remove();
         root.Descendants("SCType").Where(e => (string?)e.Attribute("ID") == "CADFiles").Remove();
+        var changes = new TemplateChanges(machine, schema, state);
+        changes.Apply(fields["edits"]);
         // Never follow paths in a template. Only the caller's pinned local bindings are opened.
         if (fields["images"].ValueKind != JsonValueKind.Object) throw new McpException("KINEMATIC_TEMPLATE_IMAGES");
         var bindings = new Dictionary<string, KinematicImage>(StringComparer.Ordinal);
@@ -115,6 +138,8 @@ public static partial class OsdTools
                 throw new McpException("KINEMATIC_TEMPLATE_IMAGE: " + item.Name);
             bindings.Add(item.Name, image);
         }
+        if (folder.Length == 0 && type == "AbstractMachine")
+            KinematicStandard.BindMillingImages(schema, fields["images"]);
         var hulls = new Dictionary<string, (string Path, string Hash)>(StringComparer.Ordinal);
         if (fields["hulls"].ValueKind != JsonValueKind.Undefined)
         {
@@ -162,6 +187,7 @@ public static partial class OsdTools
         ApplyAxes(machine, state, fields["axes"], type == "AbstractMachine");
         KinematicSettings.ToolChange(machine, fields["toolChange"]);
         KinematicCollisions.Apply(machine, definition);
+        changes.Validate(definition);
         string? group = (string?)machine.Element("Group")?.Attribute("DefaultValue");
         string fallbackGroup = type switch
         {
@@ -174,9 +200,12 @@ public static partial class OsdTools
         if (editorReady) KinematicTemplateEditor.Validate(doc, id);
         return new(doc, name, type == "SwissLathe2ChannelTemplate" ? fallbackGroup : group ?? fallbackGroup, type, group,
             schema.DescendantsAndSelf().Count(e => e == schema || e.Element("ImageFile") != null ||
-                TemplateXmlType(e) is "TMachineAxis" or "TMachineNode" or "TToolHolderNode"
-                or "TWorkpieceHolderNode" or "TLatheCutterHolder" or "TMillToolHolder"),
-            state.Elements().Count(e => e.HasElements), bindings, new()) { OriginalHulls = hulls };
+                IsBranchElement(e)),
+            state.Elements().Count(e => e.HasElements), bindings, new())
+        {
+            OriginalHulls = hulls, NonlinearDrives = changes.Drives.ToArray(),
+            RequiresExternalCoordination = changes.ExternalCoordination
+        };
     }
 
     private static void ApplyAxes(XElement machine, XElement state, JsonElement overrides, bool canRename)

@@ -13,7 +13,7 @@ internal static class KinematicCollisions
     {
         var schema = machine.Element("Schema")!;
         return schema.DescendantsAndSelf().Where(e => e == schema ||
-            e.Name == "SCType" && ((string?)e.Attribute("Type") is "TMachineAxis" or "TMachineNode" or "TMachineEquipmentBaseNode" ||
+            e.Name == "SCType" && ((string?)e.Attribute("Type") is "TMachineAxis" or "TMachineNode" or "TMachineEquipmentBaseNode" or "TToolAxisX" or "TToolAxisY" or "TToolAxisZ" ||
                 e.Element("ImageFile") != null) ||
             e.Name != "SCType" && (e.Element("ImageFile") != null ||
                 (string?)machine.Attribute("Type") == "SwissLathe2ChannelTemplate" &&
