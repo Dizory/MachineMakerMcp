@@ -51,17 +51,26 @@ public static partial class SwissTools
             "центра B в X1, thicknessMm — положительная толщина осевого блока в мм. " +
             "Необязательный объект holderPositionsMm содержит lathe7 и axial11, по три координаты в мм " +
             "в локальной системе соответствующего блока. Если объект опущен, обе позиции равны [1, 2, 3].")]
-        JsonElement setup)
+        JsonElement setup,
+        [Description("Необязательно, статическая поза в системе основания. Укажите frame=Base, units=mm, " +
+            "x1ToBaseAtHome (жёсткая матрица 4×4 по строкам), абсолютные x1Mm, y1Mm и expectedAxes " +
+            "с полными строками Base → Y1 → X1 из спецификации, включая home, design, scale=1, inverted=false. " +
+            "Матрицы X1, B и гнёзд №7 и №11 в Base вернутся отдельно в basePose.")]
+        JsonElement? basePose = null)
     {
         var result = CalculateManualB(setup);
-        return JsonSerializer.Serialize(new
+        var preview = new
         {
             schema = "mm.swiss-manual-b/1", template = "Type A (X2 - Y)", frame = "X1", units = "mm",
             effectiveDeg = result.EffectiveDeg, axisB = result.AxisB, lathe7 = result.Lathe7,
             axial11 = result.Axial11, predictedCounter11 = result.PredictedCounter11,
             fixedTransform = result.FixedTransform, rotatingTransform = result.RotatingTransform,
             camVerified = false, motionChecked = false, chChecked = false
-        });
+        };
+        if (basePose is not { } input) return JsonSerializer.Serialize(preview);
+        var response = JsonSerializer.SerializeToNode(preview)!.AsObject();
+        response["basePose"] = JsonSerializer.SerializeToNode(HeadInBase(result, input), JsonSerializerOptions.Web);
+        return response.ToJsonString();
     }
 
     [McpServerTool(Name = "preview_swiss_placements", ReadOnly = true, Destructive = false, Idempotent = true),

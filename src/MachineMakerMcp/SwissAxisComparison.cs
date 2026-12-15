@@ -58,6 +58,31 @@ internal sealed class SwissAxisComparison
         return spec;
     }
 
+    internal double[] HeadOffsetInBase(double x1Mm, double y1Mm)
+    {
+        double[] offset = [0, 0, 0];
+        AddTravel("Y1", "Base", y1Mm);
+        AddTravel("X1", "Y1", x1Mm);
+        return offset;
+
+        void AddTravel(string role, string parent, double position)
+        {
+            if (!rows.TryGetValue(role, out var row) || row.Axis != role || row.ParentRole != parent ||
+                row.Connection != "Linear" || row.Control != "Continues" || row.Units != "mm" ||
+                !row.LimitsEnabled || row.Scale != 1 || row.Inverted != false || row.Design is null ||
+                row.Home is not double home)
+                throw new McpException("SWISS_BASE_AXES");
+            if (!double.IsFinite(position) || position < row.Min || position > row.Max ||
+                home < row.Min || home > row.Max)
+                throw new McpException("SWISS_BASE_RANGE");
+
+            // Both directions are already in Base, even when X1 has a rotated local frame.
+            for (int i = 0; i < 3; i++)
+                offset[i] += row.DirectionInBaseAtHome[i] * (position - home);
+            if (!offset.All(double.IsFinite)) throw new McpException("SWISS_BASE_RANGE");
+        }
+    }
+
     internal object CompareXmlParameters(OsdTools.XmlAxisParameter[] parameters)
     {
         var actual = parameters.ToDictionary(p => p.Axis, StringComparer.Ordinal);
