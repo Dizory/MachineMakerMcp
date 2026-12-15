@@ -16,8 +16,9 @@ internal static class DraftProcess
         cancellationToken.ThrowIfCancellationRequested();
         bool hull = request is ChWorker.Job;
         bool editor = request is KinematicEditor.Job;
-        string prefix = editor ? "KINEMATIC_EDITOR" : hull ? "CH" : swiss ? "SWISS" : "MILLING";
-        string mode = editor ? "--kinematic-editor-worker" : hull ? "--ch-worker" : !swiss ? "--milling-worker" :
+        bool millingGeometry = request is MillingGeometryWorker.Job;
+        string prefix = millingGeometry ? "MILLING_GEOMETRY" : editor ? "KINEMATIC_EDITOR" : hull ? "CH" : swiss ? "SWISS" : "MILLING";
+        string mode = millingGeometry ? "--milling-geometry-worker" : editor ? "--kinematic-editor-worker" : hull ? "--ch-worker" : !swiss ? "--milling-worker" :
             request is SwissControlPair.SkeletonJob ? "--swiss-skeleton-worker" :
             request is SwissOsdDraft.Job ? "--swiss-osd-worker" :
             request is SwissFacetDraft.Job ? "--swiss-facet-worker" : "--swiss-worker";
@@ -65,6 +66,8 @@ internal static class DraftProcess
                 await worker.WaitForExitAsync(token);
                 string text = await output;
                 string error = (await errors).Trim();
+                if (worker.ExitCode != 0 && millingGeometry)
+                    throw new McpException(MillingGeometryWorker.ErrorCode(error));
                 if (worker.ExitCode != 0 && editor)
                     throw new McpException(KinematicEditor.ErrorCode(error));
                 if (worker.ExitCode != 0 && hull)

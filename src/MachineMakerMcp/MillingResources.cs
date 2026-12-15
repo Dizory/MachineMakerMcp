@@ -4,7 +4,7 @@ using System.Text;
 
 namespace MachineMakerMcp;
 
-// Only the two TextAssets required by ChangeKinematicsByTemplateType.
+// Installation resources are read by name and verified against per-layout hashes.
 // The installed Unity 2022 files use format 22 without an embedded type tree.
 internal sealed record MillingResources(string Geometry, string Extensions)
 {
@@ -56,6 +56,14 @@ internal sealed record MillingResources(string Geometry, string Extensions)
         return extensions ?? throw Invalid();
     }
 
+    internal static Dictionary<string, string> LoadPinnedTexts(string installation, IReadOnlyDictionary<string, string> expected)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        Scan(ReadFile(installation), out _, out _, expected, result);
+        if (result.Count != expected.Count) throw Invalid();
+        return result;
+    }
+
     private static byte[] ReadFile(string installation)
     {
         using var file = File.OpenRead(Path.Combine(installation, "MachineMaker_Data", "resources.assets"));
@@ -76,7 +84,8 @@ internal sealed record MillingResources(string Geometry, string Extensions)
     internal static Report Scan(ReadOnlySpan<byte> file, out MillingResources? resources) =>
         Scan(file, out resources, out _);
 
-    private static Report Scan(ReadOnlySpan<byte> file, out MillingResources? resources, out string? kinematicExtensions)
+    private static Report Scan(ReadOnlySpan<byte> file, out MillingResources? resources, out string? kinematicExtensions,
+        IReadOnlyDictionary<string, string>? expected = null, Dictionary<string, string>? result = null)
     {
         kinematicExtensions = null;
         if (file.Length is < 64 or > MaxBytes || BinaryPrimitives.ReadInt32BigEndian(file[8..]) != 22 ||
@@ -122,10 +131,16 @@ internal sealed record MillingResources(string Geometry, string Extensions)
             int nameLength = Int(item, ref cursor);
             var name = Take(item, ref cursor, nameLength);
             bool isGeometry = name.SequenceEqual("MillMachine_3d_Z_Tool_YX_Workpiece"u8);
-            if (!isGeometry && !name.SequenceEqual("MillingMachineExtensions"u8)) continue;
+            bool isExtension = name.SequenceEqual("MillingMachineExtensions"u8);
+            string? key = expected != null && name.Length <= 256 ? Encoding.UTF8.GetString(name) : null;
+            if (!isGeometry && !isExtension && (key == null || !expected!.ContainsKey(key))) continue;
             cursor = (cursor + 3) & ~3;
             int textLength = Int(item, ref cursor);
             var text = Take(item, ref cursor, textLength);
+            if (key != null && expected!.TryGetValue(key, out string? hash) &&
+                (Convert.ToHexStringLower(SHA256.HashData(text)) != hash ||
+                 !result!.TryAdd(key, new UTF8Encoding(false, true).GetString(text)))) throw Invalid();
+            if (!isGeometry && !isExtension) continue;
             if (isGeometry)
             {
                 geometry = geometry.Found(text);

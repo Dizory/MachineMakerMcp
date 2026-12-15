@@ -7,6 +7,60 @@ namespace MachineMakerMcp.Tests;
 public class KinematicStandardPropertiesTests
 {
     [Fact]
+    public void DiscoversLiteralSettingsInInheritedGroups()
+    {
+        var resources = XElement.Parse("""
+            <SCCollection>
+              <SCType ID="ModeKind" type="Enumerated" DefaultValue="Basic">
+                <SCType ID="Basic" type="None" />
+                <SCType ID="Advanced" type="None" />
+                <SCType ID="InternalMode" type="None" Visible="False" />
+              </SCType>
+              <SCType ID="TSettings" type="ComplexType" IsDynamic="True">
+                <SCType ID="Distance" type="Double" DefaultValue="0.25" DimensionKind="Linear" />
+                <SCType ID="Mode" type="ModeKind" />
+                <SCType ID="Count" type="Integer" DefaultValue="4" />
+                <SCType ID="Active" type="Boolean" DefaultValue="False" />
+                <SCType ID="ComputedFlag" type="Boolean" DefaultValue="True" IsDynamic="True" />
+                <SCType ID="Derived" type="Double" DefaultValue="[Distance] + 1" />
+                <SCType ID="ComputedInches" type="Double" DefaultValue="0" InchDefaultValue="[Distance]" />
+                <SCType ID="ObsoleteSetting" type="Boolean" obsolete="True" />
+                <SCType ID="ExternalScript" type="FileName" />
+                <SCType ID="Reference" type="ReferenceAlias" />
+                <SCType ID="Spoofed" type="String" />
+                <SCType ID="InternalGroup" type="ComplexType" readOnly="True">
+                  <SCType ID="Option" type="Boolean" />
+                </SCType>
+                <SCType ID="ChoiceGroup" type="ComplexType" IsStructural="True">
+                  <SCType ID="Option" type="Boolean" />
+                </SCType>
+              </SCType>
+              <SCType ID="ReferenceAlias" type="String" />
+              <SCType ID="BaseMachine" type="ComplexType" Enabled="False">
+                <SCType ID="OutputSettings" type="TSettings" />
+                <SCType ID="MachineStateParameters" type="ComplexType">
+                  <SCType ID="Maximum" type="Double" DefaultValue="10" />
+                </SCType>
+              </SCType>
+              <SCType ID="StockMachine" type="BaseMachine">
+                <OutputSettings>
+                  <Distance DefaultValue="1.5" />
+                  <Spoofed type="Double" DefaultValue="1" />
+                  <InternalGroup ReadOnly="False" />
+                </OutputSettings>
+              </SCType>
+            </SCCollection>
+            """);
+        var catalog = KinematicStandardProperties.Inspect(resources.Elements().Last(), [resources]);
+        Assert.Equal(new[] { "OutputSettings.Active", "OutputSettings.Count", "OutputSettings.Distance", "OutputSettings.Mode" },
+            catalog.Select(p => p.Path).Order(StringComparer.Ordinal));
+        Assert.Equal(1.5, Assert.IsType<double>(catalog.Single(p => p.Path == "OutputSettings.Distance").DefaultValue));
+        var mode = catalog.Single(p => p.Path == "OutputSettings.Mode");
+        Assert.Equal("Basic", mode.DefaultValue);
+        Assert.Equal(new[] { "Basic", "Advanced" }, mode.AllowedValues);
+    }
+
+    [Fact]
     public void InheritedPropertiesResolveTypedDefaultsAndWriteOnlyValidatedOverlays()
     {
         var machines = XElement.Parse("""

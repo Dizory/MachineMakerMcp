@@ -12,13 +12,14 @@ public static partial class OsdTools
     [McpServerTool(Name = "inspect_kinematic_template", ReadOnly = true, Destructive = false, Idempotent = true),
      Description("Прочитать дерево одного локального XML, адреса осей и доступные для правки значения. " +
         "Пути полей состоят из ID от корня станка через /. Не открывает вложения и не вызывает MachineCore. " +
-        "Для create_kinematic_draft передайте template и отдельные привязки images. Унаследованные узлы не разворачиваются.")]
+        "Для create_kinematic_draft передайте template и отдельные привязки images. При expand=true разворачивает поддерживаемый класс с учётом локальных переопределений.")]
     public static Task<string> InspectKinematicTemplate(
         [Description("Локальная схема .xml.")] string path,
         [Description("Ожидаемый SHA-256 исходника при повторном обращении.")] string? sourceSha256 = null,
         [Description("Начало страницы полей с нуля.")] int offset = 0,
         [Description("Число полей на странице от 1 до 500.")] int limit = 100,
-        CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
+        CancellationToken cancellationToken = default,
+        [Description("Раскрыть наследование XML по установленной библиотеке и зафиксировать хеш базового класса.")] bool expand = false) => Run(cancellationToken, async () =>
     {
         if (offset < 0 || limit is < 1 or > 500) throw new McpException("KINEMATIC_TEMPLATE_PAGE");
         byte[] bytes = await Snapshot(path, sourceSha256?.ToLowerInvariant(), cancellationToken,
@@ -28,6 +29,13 @@ public static partial class OsdTools
         if (doc.Root?.Name != "SCCollection" ||
             doc.Root.Elements("SCType").Where(e => e.Element("Schema") != null).ToArray() is not [var machine])
             throw new McpException("KINEMATIC_TEMPLATE_LAYOUT");
+        if (expand)
+        {
+            var resolved = KinematicStandard.ExpandInherited(doc, machine, null);
+            return DescribeKinematicTemplate(resolved.Doc, resolved.Doc.Root!.Elements("SCType").First(),
+                new { path, sha256 = Hash(bytes), expand = true, baseSha256 = resolved.Hash },
+                offset, limit, cancellationToken, expandedStandard: true);
+        }
         return DescribeKinematicTemplate(doc, machine, new { path, sha256 = Hash(bytes) },
             offset, limit, cancellationToken);
     });
@@ -60,6 +68,9 @@ public static partial class OsdTools
         {
             format = "mm.template-inspection/1", template,
             name = Value(machine, "Name"), xmlType = TemplateXmlType(machine),
+            drawingDimensions = KinematicDrawing.Describe(schema), visual = KinematicVisual.Describe(machine),
+            leads = KinematicLeads.Describe(machine),
+            floorCS = KinematicFloor.Describe(machine), assembly = KinematicAssembly.Describe(machine),
             canEditStructure = TemplateXmlType(machine) == "AbstractMachine",
             nodes = schema.DescendantsAndSelf().Where(IsNode).Select(n => new
             {
@@ -67,6 +78,10 @@ public static partial class OsdTools
                 parent = n.Ancestors().FirstOrDefault(IsNode) is { } p ? KinematicCollisions.Id(p) : null,
                 path = expandedStandard ? string.Join('/', n.AncestorsAndSelf().TakeWhile(e => e != machine)
                     .Reverse().Select(KinematicCollisions.Id)) : null,
+                visibleWithTool = (string?)n.Element("VisualProperties")?.Element("Visible")?.Attribute("VisToolHolderID"),
+                applications = n.Elements().FirstOrDefault(e => KinematicCollisions.Id(e) == "SupportedToolTypes")?.Elements()
+                    .Where(e => bool.TryParse((string?)e.Attribute("DefaultValue"), out bool active) && active)
+                    .Select(KinematicCollisions.Id).ToArray(),
                 image = Value(n, "ImageFile"), parameter = Value(n, "ParameterName"), axisType = Value(n, "AxisType")
             }).ToArray(),
             axes = state.Elements().Where(IsTemplateAxis).Select(e => new
@@ -94,6 +109,7 @@ public static partial class OsdTools
             (string?)e.Attribute("DefaultValue") is not { } old || old.Contains('[')) return null;
         string key = KinematicCollisions.Id(e);
         if (key is "ID" or "GUID" or "Name" or "Group" or "Address" or "MachineMakerVersion" or
+            "IsParallelJoints23" or "IsConnected34Joints" or "IsConnected46Joints" or "IsConnected56Joints" or
             "SchemeContentHash" or "Min" or "Max" or "InitialValue" or "DesignTimeValue" or "Incr" or
             "AxisControl" or "ParameterName" or "Channel" or "AxisType" or "ToolNumber" or "N" or
             "ToolAxisValue" or "Scale" or "RapidFeed" or "MechanismType" or "MechanismGuid" or
@@ -102,7 +118,7 @@ public static partial class OsdTools
             key.Contains("File", StringComparison.OrdinalIgnoreCase) ||
             key.Contains("Path", StringComparison.OrdinalIgnoreCase) ||
             e.Ancestors().Any(p => KinematicCollisions.Id(p) is "Direction" or "CDIgnoreList" or
-                "CADFiles" or "MachineStateParameters" or "SubMachinesList")) return null;
+                "DrawingDimensions" or "Color" or "FloorCS" or "SupportedToolTypes" or "CADFiles" or "MachineStateParameters" or "SubMachinesList")) return null;
         var type = TemplateXmlType(e)?.ToUpperInvariant();
         if (type is "INTEGER" or "INT32") return int.TryParse(old, NumberStyles.Integer,
             CultureInfo.InvariantCulture, out _) ? "integer" : null;

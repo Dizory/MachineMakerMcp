@@ -77,8 +77,9 @@ internal static partial class KinematicStandard
     internal static XDocument ProjectExpanded(XElement stock, string name, string machineId, Guid guid)
     {
         string? standard = AttributeName(stock, "ID");
-        if (standard == null || !Resources.ContainsKey(standard) || TypeName(stock) != "AbstractMachine")
+        if (standard == null || !CanResolve(standard) || TypeName(stock) != "AbstractMachine")
             throw new McpException(Invalid);
+        bool robot = IsRobotLayout(standard);
         bool swiss = standard == "SwissLathe2ChannelTemplate";
         var declarations = swiss && stock.Parent != null
             ? stock.Parent.Elements("SCType").ToLookup(KinematicCollisions.Id, StringComparer.Ordinal)
@@ -96,6 +97,7 @@ internal static partial class KinematicStandard
                 "AbstractMillMachine" => "Milling",
                 "AbstractWireEDMMachine" => "WireEDM",
                 "AbstractArticulatedRobot" => "Robot",
+                _ when robot => "Robot",
                 _ => "LatheMilling"
             })) throw new McpException(Invalid);
 
@@ -117,7 +119,8 @@ internal static partial class KinematicStandard
 
         XElement Field(XElement input, int depth)
         {
-            if (depth > 140 || input.Name.Namespace != XNamespace.None || !ExpandedElements.Contains(input.Name.LocalName))
+            if (depth > 140 || input.Name.Namespace != XNamespace.None || !ExpandedElements.Contains(input.Name.LocalName) &&
+                !(robot && IsRobotMember(input.Name.LocalName)))
                 throw Unsupported(input);
             string key = KinematicCollisions.Id(input);
             string? type = TypeName(input);
@@ -140,7 +143,8 @@ internal static partial class KinematicStandard
                     field.Add(expanded.Attributes().Where(a => a.Name != "ID").Select(a => new XAttribute(a)));
                     field.Add(expanded.Elements().Select(e => new XElement(e)));
                 }
-                else if (ExpandedTypes.Contains(type)) field.SetAttributeValue("Type", type);
+                else if (ExpandedTypes.Contains(type) || robot && (type == "TComplexTransformation3d" ||
+                    IsExternalRobotTool(type))) field.SetAttributeValue("Type", type);
                 else throw Unsupported(input);
             }
 
@@ -157,7 +161,8 @@ internal static partial class KinematicStandard
                         or "AxisIdx" or "DimensionKind" or "EnumPresenter" or "InchDefaultValue" or "IsRadioEdit"
                         or "IsStructural" or "Parent" or "Priotity" or "RadioEditValue" or "Use3DModelColors"
                         or "IsFloor" or "ClickThrough" or "IsMachineEnclosure":
-                        if (!SafeStockValue(a.Name.LocalName, a.Value)) throw Unsupported(input);
+                        if (!SafeStockValue(a.Name.LocalName, a.Value) &&
+                            !(robot && RobotRatio(a.Name.LocalName, a.Value))) throw Unsupported(input);
                         field.SetAttributeValue(a.Name, a.Value);
                         break;
                     default:
@@ -172,7 +177,15 @@ internal static partial class KinematicStandard
                 {
                     if (child.Name == "ImageFile" && (input.Name == "Schema" || OsdTools.IsBranchElement(field)) &&
                         !child.HasElements && string.IsNullOrWhiteSpace(child.Value) &&
-                        child.Attributes().All(a => a.Name == "DefaultValue" || a.Name == "CHFileName")) continue;
+                        child.Attributes().All(a => a.Name == "DefaultValue" || a.Name == "CHFileName" ||
+                            robot && a.Name == "Enabled" && bool.TryParse(a.Value, out _))) continue;
+                    if (robot && TypeName(child) == "FileName" && AttributeName(child, "ID") == "ImageFileName" &&
+                        !child.HasElements && (string?)child.Attribute("DefaultValue") == "") continue;
+                    if (robot && child.Name == "Scale" && seen.Contains("Scale"))
+                    {
+                        if (XNode.DeepEquals(input.Element("Scale"), child)) continue;
+                        throw new McpException("KINEMATIC_ROBOT_CONFLICT: " + key + ".Scale");
+                    }
                     if (!seen.Add(KinematicCollisions.Id(child)) && input.Name != "SCArray") throw Unsupported(child);
                     if (input.Name == "SCArray")
                     {
@@ -183,6 +196,12 @@ internal static partial class KinematicStandard
                 }
                 else if (node is XText t && !string.IsNullOrWhiteSpace(t.Value))
                 {
+                    if (robot && !input.HasElements && (input.Name == "NodeID" && Identifier(t.Value) ||
+                        input.Name == "WithChildren" && bool.TryParse(t.Value, out _)))
+                    {
+                        field.Value = t.Value;
+                        continue;
+                    }
                     if (input.Name != "ConstantTime" || input.HasElements ||
                         !double.TryParse(t.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ||
                         !double.IsFinite(value)) throw Unsupported(input);
@@ -204,7 +223,8 @@ internal static partial class KinematicStandard
             if (child.Name == "SCType" && (prior.Name != child.Name || TypeName(prior) != TypeName(child)))
                 throw Unsupported(child);
             foreach (var a in child.Attributes()) prior.SetAttributeValue(a.Name, a.Value);
-            if (child.HasElements)
+            if (child.Name == "SCArray") prior.ReplaceNodes(child.Nodes().ToArray());
+            else if (child.HasElements)
                 foreach (var member in child.Elements()) Overlay(prior, new XElement(member));
             else if (!string.IsNullOrWhiteSpace(child.Value)) prior.Value = child.Value;
         }

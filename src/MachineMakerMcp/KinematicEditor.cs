@@ -186,7 +186,7 @@ internal static class KinematicEditor
         foreach (dynamic node in mechanism.Nodes)
         {
             string key = ReferenceEquals(node, mechanism.BaseNode) ? tree.Nodes[0].Id :
-                tree.NativeSwiss ? "Axis" + node.AxisParameters?.Address : node.Name;
+                tree.NativeSwiss ? "Axis" + mechanism.GetNodeTypeByNode(node).ToString() : node.Name;
             if (!nodes.TryAdd(key, node)) throw new InvalidDataException(Unsupported);
         }
         var expected = tree.Nodes.ToDictionary(n => n.Id);
@@ -201,6 +201,13 @@ internal static class KinematicEditor
                 throw new InvalidDataException(Unsupported);
             if (item.Parent != null && !ReferenceEquals(node.GetParent(), nodes[item.Parent]))
                 throw new InvalidDataException(Unsupported);
+            if (tree.NativeSwiss && item.Id is "AxisX1" or "AxisY1" or "AxisX2" or "AxisY2")
+            {
+                dynamic joint = node.GetIncomingMovableConnection() ?? throw new InvalidDataException(Unsupported);
+                dynamic direction = joint.DirectionD;
+                if (direction.X != item.Direction[0] || direction.Y != item.Direction[1] || direction.Z != item.Direction[2])
+                    throw new InvalidDataException(Unsupported);
+            }
         }
         if (tree.NativeSwiss) return;
         // MachineCore stores the holders as connection places on their owners.

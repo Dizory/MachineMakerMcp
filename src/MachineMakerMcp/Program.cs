@@ -3,6 +3,17 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using MachineMakerMcp;
 
+if (args is ["--milling-geometry-worker"])
+{
+    try { await MillingGeometryWorker.Run(); }
+    catch (Exception ex) when (ex is not OutOfMemoryException)
+    {
+        Console.Error.WriteLine(MillingGeometryWorker.ErrorCode(ex.Message));
+        Environment.ExitCode = 1;
+    }
+    return;
+}
+
 if (args is ["--kinematic-editor-worker"])
 {
     try { await KinematicEditor.Run(); }

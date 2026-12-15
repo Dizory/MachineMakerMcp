@@ -74,14 +74,10 @@ internal sealed class KinematicEquipment
             result.selectors.Add(new(connector, selector, active, empty, branches.ToArray()));
         }
 
-        var branchMembers = new HashSet<string>(StringComparer.Ordinal);
+        // The nodes are parent-first, so an inactive outer branch masks every
+        // descendant, including the selected branches of nested connectors.
         foreach (var node in tree.Nodes)
         {
-            bool belowBranch = node.Parent != null && branchMembers.Contains(node.Parent);
-            if (occupiedConnectors.Contains(node.Id) && (belowBranch || branchStates.ContainsKey(node.Id)))
-                throw Error("equipment", $"nested equipment connector '{node.Id}'");
-            if (branchStates.ContainsKey(node.Id) || belowBranch)
-                branchMembers.Add(node.Id);
             if (branchStates.GetValueOrDefault(node.Id) || node.Parent != null && result.IsInactive(node.Parent))
                 result.inactive.Add(node.Id);
         }
@@ -90,11 +86,17 @@ internal sealed class KinematicEquipment
 
     internal void Apply(IReadOnlyDictionary<string, XElement> elements, Guid machineGuid)
     {
+        // A connector may also be a branch root. Apply the connector type first
+        // so the equipment mount type takes precedence regardless of entry order.
         foreach (var entry in selectors)
         {
             var connector = elements[entry.Connector];
             connector.SetAttributeValue("Type", "TMachineNode");
             connector.SetAttributeValue("IsMechanismSelectorConnector", "True");
+        }
+        foreach (var entry in selectors)
+        {
+            var connector = elements[entry.Connector];
             var selector = Item(entry.Id, "TCaseNode", Value("ActiveNode", entry.ActiveNode),
                 Item(entry.EmptyNode, "TMachineNode"));
             foreach (var branch in entry.Branches)

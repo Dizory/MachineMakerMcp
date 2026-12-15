@@ -26,7 +26,8 @@ internal static class KinematicSweep
                 {
                     string driveId = node.Drive?.RootId ?? node.Id;
                     double from = start[driveId], to = end[driveId];
-                    double value = t == 0 ? from : t == 1 ? to : double.Lerp(from, to, t);
+                    double value = t == 0 ? from : t == 1 ? to :
+                        Math.Clamp(double.Lerp(from, to, t), Math.Min(from, to), Math.Max(from, to));
                     offset = node.Displacement(value);
                 }
                 pose = Multiply(JointMatrix(node, offset, NativeSwiss), pose);
@@ -38,7 +39,7 @@ internal static class KinematicSweep
         internal (bool Rotates, double Speed, double Error) Bound(Dictionary<string, double> start,
             Dictionary<string, double> end)
         {
-            double radius = Radius, speed = 0, magnitude = radius;
+            double radius = Radius, speed = 0, magnitude = radius, expressionError = 0;
             bool rotates = false;
             foreach (var node in Joints)
             {
@@ -52,6 +53,10 @@ internal static class KinematicSweep
                     double range = (Math.Max(Math.Abs(from), Math.Abs(to)) + Math.Abs(design)) * Math.Abs(node.XmlScale);
                     if (law != null)
                         range = Math.Max(Math.Abs(law.Minimum), Math.Abs(law.Maximum)) + Math.Abs(node.Design);
+                    double evaluationError = law?.ExpressionRounding is { } rounding
+                        ? 2 * rounding + law.SpeedFactor *
+                            Math.ScaleB(Math.Max(Math.Abs(from), Math.Abs(to)), -45)
+                        : 0;
                     if (node.Kind == "rotary")
                     {
                         // Each descendant point is at most radius away from this axis.
@@ -59,6 +64,7 @@ internal static class KinematicSweep
                         rotates |= from != to;
                         speed += radius * (distance * (Math.PI / 180));
                         magnitude += radius * (range * (Math.PI / 180));
+                        expressionError += radius * (evaluationError * (Math.PI / 180));
                     }
                     else
                     {
@@ -66,6 +72,7 @@ internal static class KinematicSweep
                         radius += law != null ? range :
                             Math.Max(Math.Abs(node.Displacement(from)), Math.Abs(node.Displacement(to)));
                         magnitude += range;
+                        expressionError += evaluationError;
                     }
                 }
                 double length = Norm(node.Origin);
@@ -73,7 +80,8 @@ internal static class KinematicSweep
                 magnitude += length;
             }
             // Do not certify clearances on the scale of transform accumulation error.
-            return (rotates, speed * (1 + 1e-11), (1 + magnitude) * (Joints.Length + 1) * 1e-13);
+            return (rotates, speed * (1 + 1e-11),
+                (1 + magnitude) * (Joints.Length + 1) * 1e-13 + expressionError * (1 + 1e-11));
         }
     }
 

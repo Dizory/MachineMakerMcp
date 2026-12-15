@@ -9,19 +9,23 @@ namespace MachineMakerMcp;
 public static partial class OsdTools
 {
     private const string TreeContract =
-        "Объект {name,group?,nodes,submachines?,machineDimensions?,collisionPairs?,equipment?,toolChange?}. group: Milling (по умолчанию), Turning, MillTurn, Swiss. " +
+        "Объект {name,group?,nodes,submachines?,machineDimensions?,collisionPairs?,equipment?,toolChange?,floorCS?,visual?,assembly?,drawingDimensions?,leads?}. group: Milling (по умолчанию), Turning, MillTurn, Swiss, Robot, WireEDM. " +
         "Корень {id:'Base',kind:'base'}. Далее {id,parent,kind,origin?:[x,y,z]}. " +
         "kind fixed, linear, rotary, tool или workpiece. У оси обязательны address, direction:[x,y,z], min, max. " +
         "Для ведомой оси вместо address задайте drive:{source:'ID узла',ratio:-2,offset:10}. Координата равна ratio * координата источника + offset. " +
         "При постоянном коэффициенте тип осей одинаковый. min и max покрывают весь ход, home и design вычисляются. Командуйте только ведущей осью. " +
         "Нелинейный привод drive:{source:'AxisC',law:{type:'sine',amplitude:10,frequency:1,phaseDeg:0,offset:0}}. " +
-        "Допустимы law:{type:'table',points:[[0,0],[1,2],[2,1]]} и law:{type:'polynomial',coefficients:[0,1,2]}. " +
+        "Допустимы law:{type:'table',points:[[0,0],[1,2],[2,1]]}, law:{type:'polynomial',coefficients:[0,1,2]} и law:{type:'expression',expression:'2*sin(pi*x/180)'}. В формуле x — координата источника, sin/cos в радианах, доступны sqrt, pi, e, + - * / ^. " +
         "В XML синус от прямого или линейно связанного входа на ползун передаётся тремя поворотами. Для нелинейного поворота, таблицы или каскада " +
         "задайте положительный drive.xmlTolerance в мм для ползуна или в градусах (меньше 180) для поворота. MCP подберёт звенья на всём конечном ходе независимой оси или откажет. " +
         "Предпросмотр показывает заданный закон, проверка CH учитывает приближение. Альтернатива drive.outputAddress создаёт " +
         "отдельную ось, для которой нужно извне задавать вычисленные axisPositions. XML сам эту связь не воспроизводит. " +
         "home и design по умолчанию 0, control CNC, Indexed или Manual, channel по умолчанию 1. " +
         "У оси допустимы increment, hasBrake, priority, order, rapidFeed, у rotary supportShortestPathRotation. У tool допустим toolType MillTool, LatheCutter или Both. " +
+        "Вместо toolType у TToolHolderNode можно задать applications из MillTool, JetCutter, Cutter6D, Welder, AdditiveTool, LatheCutter, Gripper, HeatTreatment, Painter, Wire. visibleWithTool у рамы или оси — ID держателя. " +
+        "floorCS:{origin?,rotation?,toolActivated?}, visual:{color?,nodes?:[{id,color}]}, color равен [r,g,b] от 0 до 1 либо 'model'. " +
+        "drawingDimensions:[{view:Front|Side|Top,orientation?:Auto|Horizontal|Vertical,first:[x,y,z],second:[x,y,z],offset?,lineColor?,textColor?,lineWidth?,textSize?}]. " +
+        "leads:{approach?:[{name,command или avoidCollisions:true}],retract?:[...],heavyAxes?}. Для Robot assembly:{parallelJoints23?,connectedJoints34?,connectedJoints46?,connectedJoints56?}. " +
         "Револьвер: rotary со stations вместо min и max, адрес T. Позиции 0..stations-1. У tool укажите toolAxis (ID револьвера) и toolAxisValue (индекс). " +
         "У оси допустимы scale (1 или -1), parameterId, у rotary unlimited:true вместо min/max. " +
         "В origin допустимы ссылки [MachineDimensions.Name] на числа из machineDimensions. " +
@@ -36,8 +40,8 @@ public static partial class OsdTools
         "submachines: массив {id,toolNode,workpieceNode,channel,caption?,xAxis?,yAxis?,zAxis?,toolAxis?,originG54BaseNode?}. " +
         "Ссылки на узлы по id. В каждой субмашине допустимы approach и retract как массивы адресов осей. " +
         "Для type TrevisanSubMachine нужен uAxis. Для SubMachine5x нужны r1Axis,r2Axis. Допустимы originG54:[x,y,z] и inverseAutoLcs. Для совместного хода X и Y используйте XY. " +
-        "equipment:[{connector,selector,emptyNode,activeNode,branches:[id]}], connector и корни ветвей fixed. toolChange:{positions:{адрес:значение},mode?:Auto|Anyway|DoNotUse,outputMode?:RefPoint|Machine|Tooltip}. " +
-        "Вместо nodes штатный автомат: {name,swiss:{maxD,maxZ,thickness,axes:{X1:{min,max,home?,design?,control?,increment?,hasBrake?},Y1,Z1,C1,X2,Z2,C2,Y2?,B?},bCenter?:[x,y,z],tools:[{group,slot,number,origin:[x,y,z]}]},toolChange,images?,collisionPairs?}. " +
+        "equipment:[{connector,selector,emptyNode,activeNode,branches:[id]}], connector и корни ветвей fixed, можно вложить селектор в другую ветвь. toolChange:{positions:{адрес:значение},mode?:Auto|Anyway|DoNotUse,outputMode?:RefPoint|Machine|Tooltip}. " +
+        "Вместо nodes штатный автомат: {name,swiss:{layout?:A|B|C|D|JSL,maxD,maxZ,thickness,axes:{X1:{min,max,home?,design?,control?,increment?,hasBrake?},Y1,Z1,C1,X2,Z2,C2,Y2?,B?},bCenter?:[x,y,z],tools:[{group,slot,number,origin:[x,y,z]}]},toolChange,images?,collisionPairs?}. " +
         "Группы LatheTools, ODDriveTools, AxialTools, CounterTools по 9 мест, SubTools 5. Нумерация с 1. Для B нужен bCenter. images по Schema и AxisX1 и др., frame local. Предпросмотр осей без унаследованных гнёзд. " +
         "collisionPairs:[{node1,node2,withChildren1?,withChildren2?}] заменяет список исключений из контроля столкновений. " +
         "Флаги захвата дочерних узлов по умолчанию false. Только явно согласованные исключения.";
@@ -58,9 +62,9 @@ public static partial class OsdTools
         "копии привязанных OSD и по запросу CH. Можно начать без геометрии. Группа Swiss не наследует " +
         "технологические правила Swiss Type A. Не устанавливает станок и не проверяет его в CAM.")]
     public static Task<string> CreateKinematicDraft(
-        [Description(TreeContract + " Или {name,template:{path,sha256}|{standard,sha256,expand?},images:{ID:{path,sha256,allowEmptyAxis?}},properties?:[{path,value}],edits?:[],axes?:[{id,min?,max?,home?,design?,control?,increment?,hasBrake?,priority?,order?,address?}],machineDimensions?,holders?,submachines?,toolChange?,collisionPairs?}. " +
-            "Получите template через inspect_kinematic_template или inspect_standard_template. Для явного AbstractMachine применяются по порядку edits с op add(parent,nodes с корнем Base), move(id,parent), remove(id,subtree?), frame(id,origin,rotation), axis(id,channel?,direction?,scale?,rapidFeed?), image(id,enabled), caption(id,value), value(path,value из fields). " +
-            "В submachines задайте id и operation update (по умолчанию), add, replace или remove. Для четырёх базовых классов передайте properties по каталогу inspect_standard_template(id). Для правок дерева используйте template из inspect_standard_template(id,expand:true). " +
+        [Description(TreeContract + " Или {name,template:{path,sha256,expand?,baseSha256?}|{standard,sha256,expand?},images:{ID:{path,sha256,allowEmptyAxis?}},properties?:[{path,value}],edits?:[],axes?:[{id,min?,max?,home?,design?,control?,increment?,hasBrake?,priority?,order?,address?}],machineDimensions?,holders?,submachines?,toolChange?,collisionPairs?,floorCS?,visual?,assembly?,drawingDimensions?,leads?}. " +
+            "Получите template через inspect_kinematic_template или inspect_standard_template. Для явного AbstractMachine применяются по порядку edits с op add(parent,nodes с корнем Base), move(id,parent), remove(id,subtree?), frame(id,origin,rotation), axis(id,channel?,direction?,scale?,rapidFeed?), image(id,enabled), visibility(id,holder или null), clone(id,count,center?:{origin,rotation}), caption(id,value), value(path,value из fields). " +
+            "В submachines задайте id и operation update (по умолчанию), add, replace или remove. Для штатных классов передайте properties по каталогу inspect_standard_template(id). Для правок дерева используйте template из inspect_standard_template(id,expand:true). " +
             "Доверенный XML AbstractMachine, AbstractMillMachine, AbstractWireEDMMachine, AbstractArticulatedRobot или SwissLathe2ChannelTemplate. ID родителя ImageFile, оси по ID параметра, holders и submachines по id. " +
             "Сохраняет исходные исключения при отсутствии collisionPairs. Для исходных CH нужен generateCh либо " +
             "hulls:{ID:{path,sha256}} для исходных пар OSD и CH без изменения геометрии.")] JsonElement definition,
