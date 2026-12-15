@@ -19,7 +19,8 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
     internal static KinematicTree Parse(JsonElement definition)
     {
         const string context = "definition";
-        var fields = Fields(definition, context, "name", "group", "nodes", "submachines", "machineDimensions", "collisionPairs");
+        var fields = Fields(definition, context, "name", "group", "nodes", "submachines", "machineDimensions", "collisionPairs",
+            "toolChange", "equipment");
         var dimensions = KinematicDimensions.Parse(definition);
         string name = ReadText(fields["name"], context + ".name");
         string group = ReadText(fields["group"], context + ".group", "Milling");
@@ -56,13 +57,20 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             if (node.ToolAxis is { } toolAxis && (!byId.TryGetValue(toolAxis, out var owner) ||
                 owner.Id != toolAxis || owner.Kind is "tool" or "workpiece"))
                 throw Error(node.Id + ".toolAxis", "expected a base or axis node ID");
-            if (node.OriginExpressions != null && node.Parent is { } parentId &&
-                byId[parentId] is { Kind: "rotary", Direction: not [0, 0, 1] })
-                throw Error(node.Id + ".origin", "use a fixed adapter below a tilted rotary axis for parametric coordinates");
+            if (node.ToolAxisValue is { } index &&
+                (node.ToolAxis == null || byId[node.ToolAxis] is not { Address: not null } axis ||
+                 index < axis.Min || index > axis.Max || (axis.Stations != null && !double.IsInteger(index))))
+                throw Error(node.Id + ".toolAxisValue", "expected a valid position of toolAxis");
+            foreach (var (key, reference) in node.FeedAxes)
+                if (!byId.TryGetValue(reference, out var feed) || feed.Id != reference || feed.Kind != "linear")
+                    throw Error(node.Id + "." + key, "expected a linear axis ID");
             if (node.Parent is { } parent && byId[parent].Kind is ("tool" or "workpiece"))
                 throw Error(node.Id, "holders must be leaf nodes");
             if (node.Kind == "workpiece" && byId.ContainsKey(node.Id + "WorkpieceWrapper"))
                 throw Error(node.Id, "workpiece wrapper ID is already in use");
+            if (node.OriginExpressions != null && node.Parent is { } parentId &&
+                byId[parentId] is { Kind: "rotary", Direction: not [0, 0, 1] } && byId.ContainsKey(node.Id + "OriginFrame"))
+                throw Error(node.Id, "origin frame ID is already in use");
             if (node.SpindleAxis is { } spindle)
             {
                 if (!byId.TryGetValue(spindle, out var rotary) || rotary.Kind != "rotary" || rotary.Id != spindle)
@@ -76,10 +84,28 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             if (depths[node.Id] > 128)
                 throw Error(node.Id, "maximum tree depth is 128");
         }
-        return new(name, group, ordered) { Dimensions = dimensions };
+        var result = new KinematicTree(name, group, ordered) { Dimensions = dimensions };
+        result.Equipment = KinematicEquipment.Parse(result, definition);
+        return result;
     }
 
     internal IReadOnlyDictionary<string,double> Dimensions { get; init; } = new Dictionary<string,double>();
+    internal KinematicEquipment Equipment { get; private set; } = new();
+    internal bool NativeSwiss { get; init; }
+
+    internal static KinematicTree ForPreview(JsonElement definition)
+    {
+        if (definition.ValueKind == JsonValueKind.Object && definition.TryGetProperty("template", out _))
+            throw new McpException("KINEMATIC_TEMPLATE_PREVIEW_UNAVAILABLE");
+        if (definition.ValueKind == JsonValueKind.Object && definition.TryGetProperty("swiss", out _))
+        {
+            KinematicSwiss.Build(definition, "Preview", Guid.Empty, out var axes);
+            return axes;
+        }
+        var tree = Parse(definition);
+        KinematicXml.Build(tree, definition, "Preview", Guid.Empty);
+        return tree;
+    }
 
     private static KinematicNode[] ParentFirst(List<KinematicNode> inputOrder,
         Dictionary<string, KinematicNode> byId)
@@ -125,7 +151,9 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
         var fields = Fields(input, context, "id", "parent", "kind", "origin", "direction",
             "address", "min", "max", "home", "design", "control", "channel", "number", "image",
             "spindleAxis", "holderType", "rotation", "toolType", "increment", "hasBrake",
-            "holderClass", "toolAxis", "externalSpindle", "scale", "parameterId", "unlimited");
+            "holderClass", "toolAxis", "externalSpindle", "scale", "parameterId", "unlimited",
+            "stations", "toolAxisValue", "xAxis", "yAxis", "zAxis", "priority", "order", "rapidFeed",
+            "defaultClampId", "inverseRotationDirection", "supportShortestPathRotation");
         string id = ReadText(fields["id"], context + ".id");
         CheckId(id, context + ".id");
         context += $" ({id})";
@@ -152,11 +180,11 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             if (key switch
             {
                 "direction" or "address" or "min" or "max" or "home" or "design" or "control"
-                    or "increment" or "hasBrake" or "scale" or "parameterId" => !axis,
-                "unlimited" => kind != "rotary",
-                "toolType" or "holderClass" or "toolAxis" => kind != "tool",
+                    or "increment" or "hasBrake" or "scale" or "parameterId" or "priority" or "order" or "rapidFeed" => !axis,
+                "unlimited" or "stations" or "supportShortestPathRotation" => kind != "rotary",
+                "toolType" or "holderClass" or "toolAxis" or "toolAxisValue" or "xAxis" or "yAxis" or "zAxis" => kind != "tool",
                 "externalSpindle" => kind != "workpiece",
-                "number" or "spindleAxis" or "holderType" => !holder,
+                "number" or "spindleAxis" or "holderType" or "defaultClampId" or "inverseRotationDirection" => !holder,
                 "rotation" => !holder && kind != "fixed",
                 "image" => holder,
                 "channel" => !axis && !holder,
@@ -192,10 +220,14 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             _ => throw Error(context + "." + key, "expected a Boolean")
         };
         bool unlimited = Flag("unlimited");
+        bool Has(string key) => fields[key].ValueKind != JsonValueKind.Undefined;
+        int? stations = Has("stations") ? Integer(fields["stations"], context + ".stations", null, 2) : null;
+        if (stations != null && (unlimited || Has("min") || Has("max")))
+            throw Error(context + ".stations", "station indices run from 0 to stations - 1, omit min/max and unlimited");
         if (unlimited && (fields["min"].ValueKind != JsonValueKind.Undefined || fields["max"].ValueKind != JsonValueKind.Undefined))
             throw Error(context + ".unlimited", "omit min and max for unlimited rotary motion");
-        double min = unlimited ? -float.MaxValue : Real(fields["min"], context + ".min", axis ? null : 0);
-        double max = unlimited ? float.MaxValue : Real(fields["max"], context + ".max", axis ? null : 0);
+        double min = unlimited ? -float.MaxValue : Real(fields["min"], context + ".min", axis && stations == null ? null : 0);
+        double max = unlimited ? float.MaxValue : Real(fields["max"], context + ".max", axis ? stations - 1 : 0);
         double home = Real(fields["home"], context + ".home", 0);
         double design = Real(fields["design"], context + ".design", 0);
         if (axis && new[] { min, max, home, design }.Any(v => !float.IsFinite((float)v)))
@@ -238,9 +270,18 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             throw Error(context + ".toolType", "expected MillTool, LatheCutter or Both");
         if (holderClass == "TMillToolHolder" && toolType is not (null or "MillTool"))
             throw Error(context + ".toolType", "expected MillTool");
-        if (holderClass == "TLatheCutterHolder" && (fields["channel"].ValueKind != JsonValueKind.Undefined ||
-            fields["number"].ValueKind != JsonValueKind.Undefined))
-            throw Error(context, "omit number and channel for TLatheCutterHolder");
+        if (stations is { } count)
+        {
+            if (Has("control") && control != "Indexed" || increment is not (null or 1) ||
+                !double.IsInteger(home) || !double.IsInteger(design) || design < 0 || design >= count)
+                throw Error(context + ".stations", "expected Indexed control, step 1 and integer station indices");
+            increment = 1;
+            control = "Indexed";
+            scale *= 360d / count;
+        }
+        double? OptionalReal(string key) => Has(key) ? Real(fields[key], context + "." + key) : null;
+        double? rapid = OptionalReal("rapidFeed");
+        if (rapid is <= 0) throw Error(context + ".rapidFeed", "expected positive feed");
 
         int channel = Integer(fields["channel"], context + ".channel", 1, 0);
         int number = Integer(fields["number"], context + ".number",
@@ -257,6 +298,16 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             SpindleAxis = fields["spindleAxis"].ValueKind == JsonValueKind.Undefined ? null :
                 ReadText(fields["spindleAxis"], context + ".spindleAxis"),
             HolderType = holderType,
+            Stations = stations, RapidFeed = rapid,
+            Priority = Integer(fields["priority"], context + ".priority", 0, int.MinValue),
+            Order = Has("order") ? Integer(fields["order"], context + ".order", null, int.MinValue) : null,
+            ToolAxisValue = OptionalReal("toolAxisValue"),
+            FeedAxes = new[] { "xAxis", "yAxis", "zAxis" }.Where(Has)
+                .ToDictionary(k => k, k => ReadText(fields[k], context + "." + k)),
+            DefaultClampId = Has("defaultClampId") ? Integer(fields["defaultClampId"], context + ".defaultClampId", null, -1) : null,
+            InverseRotation = Has("inverseRotationDirection") ? Flag("inverseRotationDirection") : null,
+            ShortestPath = Has("supportShortestPathRotation") ? Flag("supportShortestPathRotation") : null,
+            ExplicitChannel = Has("channel"),
             HolderClass = holderClass, ExternalSpindle = external, Scale = scale, ParameterId = parameterId,
             Unlimited = unlimited, OriginExpressions = expressions,
             ToolAxis = fields["toolAxis"].ValueKind == JsonValueKind.Undefined ? null :
@@ -407,6 +458,16 @@ internal sealed record KinematicNode(string Id, string? Parent, string Kind, dou
     internal string? ToolType { get; init; }
     internal double? Increment { get; init; }
     internal bool HasBrake { get; init; }
+    internal int? Stations { get; init; }
+    internal int Priority { get; init; }
+    internal int? Order { get; init; }
+    internal double? RapidFeed { get; init; }
+    internal double? ToolAxisValue { get; init; }
+    internal IReadOnlyDictionary<string,string> FeedAxes { get; init; } = new Dictionary<string,string>();
+    internal int? DefaultClampId { get; init; }
+    internal bool? InverseRotation { get; init; }
+    internal bool? ShortestPath { get; init; }
+    internal bool ExplicitChannel { get; init; }
     internal double[] Rotation { get; init; } = [0,0,0];
 }
 

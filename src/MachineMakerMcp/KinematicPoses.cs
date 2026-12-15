@@ -7,11 +7,58 @@ internal static class KinematicPoses
 {
     internal static object Preview(KinematicTree tree, JsonElement? positions)
     {
+        var nodes = Solve(tree, positions).Select(pose =>
+        {
+            var (node, path, position, displacement, local, world) = pose;
+            return new
+            {
+                id = node.Id,
+                parent = node.Parent,
+                path,
+                kind = node.Kind,
+                address = node.Address,
+                channel = node.Kind is "fixed" or "base" ? (int?)null : node.Channel,
+                number = node.Number == 0 ? (int?)null : node.Number,
+                spindleAxis = node.SpindleAxis,
+                node.ToolAxis,
+                node.ToolAxisValue,
+                node.Priority,
+                node.Order,
+                active = !tree.Equipment.IsInactive(node.Id),
+                control = position.HasValue ? node.Control : null,
+                position,
+                displacement,
+                motionUnits = node.Kind switch { "linear" => "mm", "rotary" => "deg", _ => null },
+                positionUnits = node.Stations.HasValue ? "index" : node.Kind switch
+                    { "linear" => "mm", "rotary" => "deg", _ => null },
+                coordinatesMm = new[] { world[3], world[7], world[11] },
+                localMatrix = local,
+                worldMatrix = world
+            };
+        }).ToArray();
+
+        return new
+        {
+            name = tree.Name,
+            group = tree.Group,
+            scope = tree.NativeSwiss ? "swissAxisFrames" : "authoredTree",
+            units = "mm",
+            angleUnits = "deg",
+            matrixLayout = "rowMajor",
+            vectorConvention = "column",
+            nodes
+        };
+    }
+
+    internal sealed record Pose(KinematicNode Node, string Path, double? Position, double? Displacement,
+        double[] Local, double[] World);
+
+    internal static IEnumerable<Pose> Solve(KinematicTree tree, JsonElement? positions)
+    {
         var axes = tree.Nodes.Where(node => node.Kind is "linear" or "rotary")
             .ToDictionary(node => node.Address!, StringComparer.OrdinalIgnoreCase);
         var requested = ReadPositions(positions, axes);
         var frames = new Dictionary<string, (string Path, double[] World)>(StringComparer.Ordinal);
-        var nodes = new List<object>(tree.Nodes.Length);
         foreach (var node in tree.Nodes)
         {
             double? position = node.Kind is "linear" or "rotary"
@@ -19,6 +66,8 @@ internal static class KinematicPoses
                 : null;
             double? displacement = (position - node.Design) * node.Scale;
             var local = LocalMatrix(node, displacement ?? 0);
+            if (tree.NativeSwiss && node.Id == "AxisB")
+                local = Multiply(local, KinematicXml.Basis(node));
             var path = node.Id;
             var world = local;
             if (node.Parent is not null)
@@ -33,36 +82,8 @@ internal static class KinematicPoses
                 throw new McpException($"Transform for node '{path}' exceeds the numeric range.");
 
             frames.Add(node.Id, (path, world));
-            nodes.Add(new
-            {
-                id = node.Id,
-                parent = node.Parent,
-                path,
-                kind = node.Kind,
-                address = node.Address,
-                channel = node.Kind is "fixed" or "base" ? (int?)null : node.Channel,
-                number = node.Number == 0 ? (int?)null : node.Number,
-                spindleAxis = node.SpindleAxis,
-                control = position.HasValue ? node.Control : null,
-                position,
-                displacement,
-                motionUnits = node.Kind switch { "linear" => "mm", "rotary" => "deg", _ => null },
-                coordinatesMm = new[] { world[3], world[7], world[11] },
-                localMatrix = local,
-                worldMatrix = world
-            });
+            yield return new(node, path, position, displacement, local, world);
         }
-
-        return new
-        {
-            name = tree.Name,
-            group = tree.Group,
-            units = "mm",
-            angleUnits = "deg",
-            matrixLayout = "rowMajor",
-            vectorConvention = "column",
-            nodes
-        };
     }
 
     private static Dictionary<string, double> ReadPositions(
@@ -83,6 +104,8 @@ internal static class KinematicPoses
             if (property.Value.ValueKind != JsonValueKind.Number ||
                 !property.Value.TryGetDouble(out double value) || !double.IsFinite(value))
                 throw new McpException($"Position for '{property.Name}' must be a finite number.");
+            if (axis.Stations.HasValue && value != Math.Truncate(value))
+                throw new McpException($"Position for '{property.Name}' must be an integer station index.");
             if (value < axis.Min || value > axis.Max)
                 throw new McpException(FormattableString.Invariant(
                     $"Position {value} for '{property.Name}' is outside [{axis.Min}, {axis.Max}]."));

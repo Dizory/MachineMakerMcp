@@ -9,15 +9,16 @@ namespace MachineMakerMcp;
 public static partial class OsdTools
 {
     private const string TreeContract =
-        "Объект {name,group?,nodes,submachines?,machineDimensions?,collisionPairs?}. group: Milling (по умолчанию), Turning, MillTurn, Swiss. " +
+        "Объект {name,group?,nodes,submachines?,machineDimensions?,collisionPairs?,equipment?,toolChange?}. group: Milling (по умолчанию), Turning, MillTurn, Swiss. " +
         "Корень {id:'Base',kind:'base'}. Далее {id,parent,kind,origin?:[x,y,z]}. " +
         "kind fixed, linear, rotary, tool или workpiece. У оси обязательны address, direction:[x,y,z], min, max. " +
         "home и design по умолчанию 0, control CNC, Indexed или Manual, channel по умолчанию 1. " +
-        "У оси допустимы increment и hasBrake, у tool допустим toolType MillTool, LatheCutter или Both. " +
+        "У оси допустимы increment, hasBrake, priority, order, rapidFeed, у rotary supportShortestPathRotation. У tool допустим toolType MillTool, LatheCutter или Both. " +
+        "Револьвер: rotary со stations вместо min и max, адрес T. Позиции 0..stations-1. У tool укажите toolAxis (ID револьвера) и toolAxisValue (индекс). " +
         "У оси допустимы scale (1 или -1), parameterId, у rotary unlimited:true вместо min/max. " +
         "В origin допустимы ссылки [MachineDimensions.Name] на числа из machineDimensions. " +
         "У tool задаются holderClass (TToolHolderNode, TMillToolHolder, TLatheCutterHolder) и toolAxis. " +
-        "У держателя обязателен number (кроме TLatheCutterHolder без number и channel), допустимы spindleAxis (id оси) и holderType (LeftLatheSpindle или RightLatheSpindle). " +
+        "У держателя обязателен number (для TLatheCutterHolder необязателен), доступны spindleAxis (id оси), defaultClampId, inverseRotationDirection, holderType (LeftLatheSpindle или RightLatheSpindle). Для tool доступны xAxis, yAxis, zAxis. " +
         "Для шпинделя другой ветви у workpiece укажите externalSpindle:true. " +
         "У workpiece номер и канал служат для предпросмотра, рабочий канал указывайте в submachines. " +
         "Для fixed и держателей допустим rotation:[rx,ry,rz] вокруг неподвижных X,Y,Z. " +
@@ -26,7 +27,10 @@ public static partial class OsdTools
         "machineDesign при позе design или machineHome при позе home. Координаты в мм, углы в градусах. " +
         "submachines: массив {id,toolNode,workpieceNode,channel,caption?,xAxis?,yAxis?,zAxis?,toolAxis?,originG54BaseNode?}. " +
         "Ссылки на узлы по id. В каждой субмашине допустимы approach и retract как массивы адресов осей. " +
-        "Для type TrevisanSubMachine нужен uAxis. Для совместного хода X и Y используйте XY. " +
+        "Для type TrevisanSubMachine нужен uAxis. Для SubMachine5x нужны r1Axis,r2Axis. Допустимы originG54:[x,y,z] и inverseAutoLcs. Для совместного хода X и Y используйте XY. " +
+        "equipment:[{connector,selector,emptyNode,activeNode,branches:[id]}], connector и корни ветвей fixed. toolChange:{positions:{адрес:значение},mode?:Auto|Anyway|DoNotUse,outputMode?:RefPoint|Machine|Tooltip}. " +
+        "Вместо nodes штатный автомат: {name,swiss:{maxD,maxZ,thickness,axes:{X1:{min,max,home?,design?,control?,increment?,hasBrake?},Y1,Z1,C1,X2,Z2,C2,Y2?,B?},bCenter?:[x,y,z],tools:[{group,slot,number,origin:[x,y,z]}]},toolChange,images?,collisionPairs?}. " +
+        "Группы LatheTools, ODDriveTools, AxialTools, CounterTools по 9 мест, SubTools 5. Нумерация с 1. Для B нужен bCenter. images по Schema и AxisX1 и др., frame local. Предпросмотр осей без унаследованных гнёзд. " +
         "collisionPairs:[{node1,node2,withChildren1?,withChildren2?}] заменяет список исключений из контроля столкновений. " +
         "Флаги захвата дочерних узлов по умолчанию false. Только явно согласованные исключения.";
 
@@ -37,10 +41,7 @@ public static partial class OsdTools
         [Description(TreeContract)] JsonElement definition,
         [Description("Значения по адресам, например {\"X1\":15,\"B\":30}. Остальные оси в home.")] JsonElement? positions = null)
     {
-        if (definition.ValueKind == JsonValueKind.Object && definition.TryGetProperty("template", out _))
-            throw new McpException("KINEMATIC_TEMPLATE_PREVIEW_UNAVAILABLE");
-        var tree = KinematicTree.Parse(definition);
-        KinematicXml.Build(tree, definition, "Preview", Guid.Empty);
+        var tree = KinematicTree.ForPreview(definition);
         return JsonSerializer.Serialize(KinematicPoses.Preview(tree, positions), JsonSerializerOptions.Web);
     }
 
@@ -49,8 +50,8 @@ public static partial class OsdTools
         "копии привязанных OSD и по запросу CH. Можно начать без геометрии. Группа Swiss не наследует " +
         "технологические правила Swiss Type A. Не устанавливает станок и не проверяет его в CAM.")]
     public static Task<string> CreateKinematicDraft(
-        [Description(TreeContract + " Или {name,template:{path,sha256},images:{ID:{path,sha256,allowEmptyAxis?}},axes?:[{id,min?,max?,home?,design?}],collisionPairs?}. " +
-            "Только доверенный локальный XML AbstractMachine или SwissLathe2ChannelTemplate. ID родителя ImageFile, оси по ID параметра. " +
+        [Description(TreeContract + " Или {name,template:{path,sha256},images:{ID:{path,sha256,allowEmptyAxis?}},axes?:[{id,min?,max?,home?,design?,control?,increment?,hasBrake?,priority?,order?,address?}],machineDimensions?,holders?,submachines?,toolChange?,collisionPairs?}. " +
+            "Доверенный XML AbstractMachine, AbstractMillMachine, AbstractWireEDMMachine, AbstractArticulatedRobot или SwissLathe2ChannelTemplate. ID родителя ImageFile, оси по ID параметра, holders и submachines по id. " +
             "Сохраняет исходные исключения при отсутствии collisionPairs. Для исходных CH нужен generateCh либо " +
             "hulls:{ID:{path,sha256}} для исходных пар OSD и CH без изменения геометрии.")] JsonElement definition,
         [Description("Создать CH для поверхностей через локальный CHMaker. По умолчанию выключено.")] bool generateCh = false,
@@ -73,7 +74,8 @@ public static partial class OsdTools
             var hulls = new List<SwissHulls.Result>();
             var transforms = plan.Transforms;
             var assets = new Dictionary<string, string>(StringComparer.Ordinal);
-            var links = doc.Descendants("ImageFile").ToDictionary(e => (string)e.Attribute("DefaultValue")!);
+            var links = doc.Descendants("ImageFile").Where(e => !string.IsNullOrEmpty((string?)e.Attribute("DefaultValue")))
+                .ToDictionary(e => (string)e.Attribute("DefaultValue")!);
             foreach (var (nodeId, image) in plan.Bindings)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -128,6 +130,10 @@ public static partial class OsdTools
                 path = Path.Combine(folder.Path, filename), sourceSha256 = sha256,
                 plan.Nodes, plan.Axes,
                 submachines = doc.Descendants("SubMachinesList").Elements().Count(),
+                inheritsSwissSubmachines = plan.XmlType == "SwissLathe2ChannelTemplate",
+                pathBodies = definition.TryGetProperty("template", out _) ? Array.Empty<KinematicPathBody>() :
+                    hulls.Select(h => new KinematicPathBody(Path.GetFileNameWithoutExtension(h.Model),
+                        Path.Combine(folder.Path, h.Model), h.Sha256, h.SourceOsdSha256)).ToArray(),
                 images = files, hulls, archive, machineCoreVerified = false, editorVerified = false,
                 camVerified = false, motionChecked = false
             };

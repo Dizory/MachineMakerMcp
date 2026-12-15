@@ -1,0 +1,23 @@
+{
+  "name": "Swiss training machine",
+  "swiss": {
+    "maxD": 32, "maxZ": 200, "thickness": 10,
+    "bCenter": [12.5, -25.25, 37.75],
+    "axes": {
+      "X1": {"min": -50, "max": 80},
+      "Y1": {"min": -120, "max": 120},
+      "Z1": {"min": -150, "max": 10},
+      "C1": {"min": -360, "max": 360},
+      "X2": {"min": -50, "max": 80},
+      "Y2": {"min": -80, "max": 80},
+      "Z2": {"min": 0, "max": 200, "home": 200},
+      "C2": {"min": -360, "max": 360},
+      "B": {"min": 0, "max": 90, "control": "Manual", "home": 30}
+    },
+    "tools": [
+      {"group": "LatheTools", "slot": 1, "number": 7, "origin": [5, -6, 15]},
+      {"group": "AxialTools", "slot": 1, "number": 11, "origin": [12, 0, 7]}
+    ]
+  },
+  "toolChange": {"positions": {"X1": 0, "Z1": -100, "Z2": 0}}
+}

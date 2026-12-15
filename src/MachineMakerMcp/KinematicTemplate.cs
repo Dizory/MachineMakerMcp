@@ -27,6 +27,8 @@ public static partial class OsdTools
     private static async Task<KinematicPlan> PrepareKinematics(JsonElement definition, string id, Guid guid,
         bool generateCh, CancellationToken token)
     {
+        if (definition.ValueKind == JsonValueKind.Object && definition.TryGetProperty("swiss", out _))
+            return KinematicSwiss.Build(definition, id, guid);
         if (definition.ValueKind != JsonValueKind.Object || !definition.TryGetProperty("template", out _))
         {
             var tree = KinematicTree.Parse(definition);
@@ -35,7 +37,7 @@ public static partial class OsdTools
                 tree.Nodes.Where(n => n.Image != null).ToDictionary(n => n.Id, n => n.Image!),
                 KinematicPoses.ImageTransforms(tree));
         }
-        var fields = KinematicTree.Fields(definition, "definition", "name", "template", "images", "axes", "collisionPairs", "hulls");
+        var fields = KinematicTree.Fields(definition, "definition", "name", "template", "images", "axes", "collisionPairs", "hulls", "machineDimensions", "holders", "submachines", "toolChange");
         var template = KinematicTree.Fields(fields["template"], "template", "path", "sha256");
         string path = KinematicTree.ReadText(template["path"], "template.path");
         string hash = KinematicTree.ReadText(template["sha256"], "template.sha256");
@@ -50,9 +52,10 @@ public static partial class OsdTools
         string name = KinematicTree.ReadText(fields["name"], "name");
         if (doc.Root is not { } root || root.Name != "SCCollection" ||
             root.Elements("SCType").Where(n => n.Element("Schema") != null).ToArray() is not [var machine] ||
-            (string?)machine.Attribute("Enabled") != "True" ||
-            (string?)machine.Attribute("Type") is not { } type ||
-            type is not ("AbstractMachine" or "SwissLathe2ChannelTemplate") ||
+            !bool.TryParse((string?)machine.Attribute("Enabled"), out bool enabled) || !enabled ||
+            TemplateXmlType(machine) is not { } type ||
+            type is not ("AbstractMachine" or "AbstractMillMachine" or "AbstractWireEDMMachine"
+                or "AbstractArticulatedRobot" or "SwissLathe2ChannelTemplate") ||
             machine.Elements("Schema").ToArray() is not [var schema] ||
             machine.Elements("MachineStateParameters").ToArray() is not [var state])
             throw new McpException("KINEMATIC_TEMPLATE_LAYOUT");
@@ -99,6 +102,9 @@ public static partial class OsdTools
         foreach (var link in root.Descendants("ImageFile"))
         {
             string key = KinematicCollisions.Id(link.Parent!);
+            if (!bindings.ContainsKey(key) && !link.HasElements && string.IsNullOrWhiteSpace(link.Value) &&
+                (string?)link.Attribute("DefaultValue") == "" && link.Attribute("CHFileName") == null)
+                continue; // An explicit empty override suppresses an inherited image.
             if (link.HasElements || !string.IsNullOrWhiteSpace(link.Value) ||
                 !bindings.ContainsKey(key) || !available.Remove(key))
                 throw new McpException("KINEMATIC_TEMPLATE_BINDING: " + key);
@@ -106,8 +112,9 @@ public static partial class OsdTools
             {
                 // Allow reuse only for the exact local OSD/CH siblings named by the source.
                 bool Original(string attribute, string path) =>
-                    (string?)link.Attribute(attribute) is { Length: > 0 } relative &&
-                    !Path.IsPathRooted(relative) && !relative.Split('/', '\\').Contains("..") &&
+                    (string?)link.Attribute(attribute) is { Length: > 0 } reference &&
+                    RelativeModel(reference, Path.GetExtension(path)) is { } relative &&
+                    !Path.IsPathRooted(relative) &&
                     string.Equals(Path.GetFullPath(relative, folder), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
                 if (!Original("DefaultValue", bindings[key].Path) || !Original("CHFileName", hull.Path) ||
                     !string.Equals(Path.ChangeExtension(bindings[key].Path, ".ch"), hull.Path, StringComparison.OrdinalIgnoreCase))
@@ -119,32 +126,45 @@ public static partial class OsdTools
             link.SetAttributeValue("DefaultValue", $@"Images\{key}.osd");
         }
         if (available.Count != 0) throw new McpException("KINEMATIC_TEMPLATE_UNUSED_IMAGE: " + available.First());
-        ApplyAxes(state, fields["axes"]);
+        ApplyTemplateDimensions(machine, fields["machineDimensions"]);
+        ApplyTemplateHolders(schema, fields["holders"]);
+        ApplyTemplateSubmachines(machine, schema, fields["submachines"]);
+        ApplyAxes(machine, state, fields["axes"], type == "AbstractMachine");
+        KinematicSettings.ToolChange(machine, fields["toolChange"]);
         KinematicCollisions.Apply(machine, definition);
         string? group = (string?)machine.Element("Group")?.Attribute("DefaultValue");
-        return new(doc, name, type == "SwissLathe2ChannelTemplate" ? "Swiss" : group ?? "Inherited", type, group,
+        string fallbackGroup = type switch
+        {
+            "SwissLathe2ChannelTemplate" => "Swiss",
+            "AbstractMillMachine" => "Milling",
+            "AbstractWireEDMMachine" => "WireEDM",
+            "AbstractArticulatedRobot" => "Robot",
+            _ => "Inherited"
+        };
+        return new(doc, name, type == "SwissLathe2ChannelTemplate" ? fallbackGroup : group ?? fallbackGroup, type, group,
             schema.DescendantsAndSelf().Count(e => e == schema || e.Element("ImageFile") != null ||
-                (string?)e.Attribute("Type") is "TMachineAxis" or "TMachineNode" or "TToolHolderNode"
+                TemplateXmlType(e) is "TMachineAxis" or "TMachineNode" or "TToolHolderNode"
                 or "TWorkpieceHolderNode" or "TLatheCutterHolder" or "TMillToolHolder"),
             state.Elements().Count(e => e.HasElements), bindings, new()) { OriginalHulls = hulls };
     }
 
-    private static void ApplyAxes(XElement state, JsonElement overrides)
+    private static void ApplyAxes(XElement machine, XElement state, JsonElement overrides, bool canRename)
     {
         if (overrides.ValueKind == JsonValueKind.Undefined) return;
         if (overrides.ValueKind != JsonValueKind.Array) throw new McpException("KINEMATIC_TEMPLATE_AXES");
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var input in overrides.EnumerateArray())
         {
-            var f = KinematicTree.Fields(input, "axes", "id", "min", "max", "home", "design");
+            var f = KinematicTree.Fields(input, "axes", "id", "min", "max", "home", "design", "control", "increment", "hasBrake", "address", "priority", "order");
             string id = KinematicTree.ReadText(f["id"], "axes.id");
             if (!seen.Add(id) || state.Elements().Where(e => KinematicCollisions.Id(e) == id).ToArray()
-                is not [var axis] || !axis.HasElements)
+                is not [var axis] || !IsTemplateAxis(axis))
                 throw new McpException("KINEMATIC_TEMPLATE_AXIS: " + id);
             double? Update(string key, string property)
             {
-                if (axis.Elements(property).Count() > 1) throw new McpException("KINEMATIC_TEMPLATE_AXIS: " + id);
-                var field = axis.Element(property);
+                var matching = axis.Elements().Where(e => KinematicCollisions.Id(e) == property).ToArray();
+                if (matching.Length > 1) throw new McpException("KINEMATIC_TEMPLATE_AXIS: " + id);
+                var field = matching.SingleOrDefault();
                 if (f[key].ValueKind == JsonValueKind.Undefined)
                 {
                     if (field == null) return null;
@@ -155,16 +175,23 @@ public static partial class OsdTools
                 }
                 if (f[key].ValueKind != JsonValueKind.Number || !f[key].TryGetDouble(out var value) ||
                     !float.IsFinite((float)value)) throw new McpException("KINEMATIC_TEMPLATE_AXIS_VALUE: " + id);
-                if (field == null) axis.Add(field = new XElement(property));
-                field.SetAttributeValue("DefaultValue", value);
+                if (field == null)
+                    axis.Add(new XElement(property, new XAttribute("DefaultValue", value)));
+                else
+                    SetTemplateLiteral(field, value);
                 return value;
             }
-            var min = Update("min", "Min");
-            var max = Update("max", "Max");
-            var home = Update("home", "InitialValue");
-            Update("design", "DesignTimeValue");
-            if (min > max || home < min || home > max)
-                throw new McpException("KINEMATIC_TEMPLATE_LIMITS: " + id);
+            ApplyTemplateAxisSettings(machine, state, axis, f, canRename);
+            if (f["design"].ValueKind != JsonValueKind.Undefined) Update("design", "DesignTimeValue");
+            if (f["min"].ValueKind != JsonValueKind.Undefined || f["max"].ValueKind != JsonValueKind.Undefined ||
+                f["home"].ValueKind != JsonValueKind.Undefined)
+            {
+                var min = Update("min", "Min");
+                var max = Update("max", "Max");
+                var home = Update("home", "InitialValue");
+                if (min > max || home < min || home > max)
+                    throw new McpException("KINEMATIC_TEMPLATE_LIMITS: " + id);
+            }
         }
     }
 }

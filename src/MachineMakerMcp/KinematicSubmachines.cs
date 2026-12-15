@@ -31,7 +31,8 @@ internal static class KinematicSubmachines
             foreach (var field in entry.EnumerateObject())
             {
                 if (field.Name is not ("id" or "type" or "caption" or "toolNode" or "workpieceNode" or "channel"
-                    or "xAxis" or "yAxis" or "zAxis" or "uAxis" or "toolAxis" or "originG54BaseNode" or "approach" or "retract"))
+                    or "xAxis" or "yAxis" or "zAxis" or "uAxis" or "toolAxis" or "originG54BaseNode" or "approach" or "retract"
+                    or "r1Axis" or "r2Axis" or "inverseAutoLcs" or "originG54"))
                     throw new McpException($"{path}.{field.Name} is not a supported property.");
                 if (!fields.Add(field.Name))
                     throw new McpException($"{path}.{field.Name} must be specified once.");
@@ -53,10 +54,12 @@ internal static class KinematicSubmachines
                 throw new McpException($"{path}.channel must be a nonnegative integer.");
 
             var type = fields.Contains("type") ? ReadString(entry, path, "type") : "SubMachine";
-            if (type is not ("SubMachine" or "TrevisanSubMachine"))
-                throw new McpException($"{path}.type must be 'SubMachine' or 'TrevisanSubMachine'.");
-            if (type == "SubMachine" && fields.Contains("uAxis"))
+            if (type is not ("SubMachine" or "TrevisanSubMachine" or "SubMachine5x"))
+                throw new McpException($"{path}.type must be 'SubMachine', 'SubMachine5x' or 'TrevisanSubMachine'.");
+            if (type != "TrevisanSubMachine" && fields.Contains("uAxis"))
                 throw new McpException($"{path}.uAxis is supported only for TrevisanSubMachine.");
+            if (type != "SubMachine5x" && (fields.Contains("r1Axis") || fields.Contains("r2Axis")))
+                throw new McpException($"{path}.r1Axis/r2Axis require SubMachine5x.");
 
             var caption = ReadString(entry, path, "caption");
             var submachine = new XElement("SCType", new XAttribute("ID", id), new XAttribute("Type", type));
@@ -72,7 +75,23 @@ internal static class KinematicSubmachines
                 Property("ToolAxisID", Reference("toolAxis")));
             if (type == "TrevisanSubMachine")
                 submachine.Add(Property("UAxisID", Reference("uAxis", required: true, linear: true)));
+            if (type == "SubMachine5x")
+            {
+                string first = Reference("r1Axis", required: true), second = Reference("r2Axis", required: true);
+                if (first == second || !Rotary(first) || !Rotary(second))
+                    throw new McpException($"{path}.r1Axis/r2Axis must reference distinct rotary axes.");
+                submachine.Add(Property("R1AxisID", first), Property("R2AxisID", second));
+                bool Rotary(string key) => nodes.TryGetValue(key, out var n) && n.Kind == "rotary" && n.Stations == null;
+            }
             submachine.Add(Property("OriginG54BaseNode", Reference("originG54BaseNode")));
+            if (entry.TryGetProperty("inverseAutoLcs", out var inverse))
+            {
+                if (inverse.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new McpException($"{path}.inverseAutoLcs must be a Boolean.");
+                submachine.Add(Property("InverseAutoLCS", inverse.GetBoolean().ToString()));
+            }
+            if (entry.TryGetProperty("originG54", out var origin))
+                submachine.Add(new XElement("OriginG54", KinematicSettings.Point("Translation", origin)));
             AddRule("approach", "ApproachRule");
             AddRule("retract", "ReturnRule");
             list.Add(submachine);
