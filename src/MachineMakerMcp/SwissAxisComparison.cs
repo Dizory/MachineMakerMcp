@@ -8,7 +8,16 @@ internal sealed class SwissAxisComparison
 {
     private sealed record Row(string Role, string ParentRole, string Axis, string Connection,
         double[] DirectionInBaseAtHome, string Units, double Min, double Max, bool LimitsEnabled, string Control,
-        double? Home = null, double? Design = null, double? Scale = null, bool? Inverted = null);
+        double? Home = null, double? Design = null, double? Scale = null, bool? Inverted = null)
+    {
+        internal (string Suffix, double Bound)? LimitViolation(double value)
+        {
+            if (!LimitsEnabled) return null;
+            if (value < Min) return ("BelowMin", Min);
+            if (value > Max) return ("AboveMax", Max);
+            return null;
+        }
+    }
 
     private sealed record Difference(string Role, string Field, object Expected, object? Actual);
     private sealed record XmlDifference(string Axis, string Field, double Expected, double Actual);
@@ -73,8 +82,7 @@ internal sealed class SwissAxisComparison
                 !row.LimitsEnabled || row.Scale != 1 || row.Inverted != false || row.Design is null ||
                 row.Home is not double home)
                 throw new McpException("SWISS_BASE_AXES");
-            if (!double.IsFinite(position) || position < row.Min || position > row.Max ||
-                home < row.Min || home > row.Max)
+            if (!double.IsFinite(position) || row.LimitViolation(position) != null || row.LimitViolation(home) != null)
                 throw new McpException("SWISS_BASE_RANGE");
 
             // Both directions are already in Base, even when X1 has a rotated local frame.
@@ -109,10 +117,8 @@ internal sealed class SwissAxisComparison
             if (row.Home is double home) Check("home", home, initial);
 
             // Apply the caller's limits separately to keep comparedFields counting field equalities.
-            if (row.LimitsEnabled && initial < row.Min)
-                differences.Add(new(row.Axis, "initialBelowMin", row.Min, initial));
-            if (row.LimitsEnabled && initial > row.Max)
-                differences.Add(new(row.Axis, "initialAboveMax", row.Max, initial));
+            if (row.LimitViolation(initial) is { } violation)
+                differences.Add(new(row.Axis, "initial" + violation.Suffix, violation.Bound, initial));
         }
         return new
         {
@@ -166,6 +172,8 @@ internal sealed class SwissAxisComparison
         Check("limitsEnabled", row.LimitsEnabled, joint.LimitsEnabled);
         Check("control", row.Control, joint.Control);
         if (row.Home is double home) Check("home", home, joint.Home);
+        if (row.LimitViolation(joint.Home) is { } violation)
+            differences.Add(new(role, "home" + violation.Suffix, violation.Bound, joint.Home));
         if (row.Design is double design) Check("design", design, joint.Design);
         if (row.Scale is double scale) Check("scale", scale, joint.Scale);
         if (row.Inverted is bool inverted) Check("inverted", inverted, joint.Inverted);

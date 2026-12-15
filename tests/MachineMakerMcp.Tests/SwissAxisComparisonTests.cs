@@ -87,6 +87,62 @@ public class SwissAxisComparisonTests
     }
 
     [Fact]
+    public void SharedHomeIsCheckedOncePerRoleEvenIfOmittedOrEqualToSpec()
+    {
+        var result = SharedHead(1001, -0.25, true);
+
+        Assert.False(result.GetProperty("matches").GetBoolean());
+        AssertDifferences(result, [
+            ("X1", "homeAboveMax", "1000", "1001"),
+            ("Y1", "homeBelowMin", "0", "-0.25")
+        ]);
+    }
+
+    [Theory]
+    [InlineData(0, 1000, true)]
+    [InlineData(1000, 0, true)]
+    [InlineData(1001, -0.25, false)]
+    public void InclusiveOrDisabledHomeLimitsPreserveMatches(double x, double y, bool limits)
+    {
+        var result = SharedHead(x, y, limits);
+        Assert.True(result.GetProperty("matches").GetBoolean());
+        AssertDifferences(result, []);
+    }
+
+    private static JsonElement SharedHead(double x, double y, bool limits)
+    {
+        var root = new SwissChainNode(Guid.NewGuid().ToString(), "Base", null, "Unset", null, null);
+        SwissChainNode Linear(string name, double home, double[] direction) =>
+            new(Guid.NewGuid().ToString(), name, name, "Linear", null,
+                new("mm", 0, 1000, limits, home, 0, 1, false, "Continues", direction));
+        var y1 = Linear("Y1", y, [0, 1, 0]);
+        var x1 = Linear("X1", x, [1, 0, 0]);
+        var chains = new SwissChains([root, y1, x1], [root, y1, x1], [root], [root]);
+        var rows = JsonSerializer.SerializeToElement(new object[]
+        {
+            new { role = "X1", parentRole = "Y1", axis = "X1", connection = "Linear",
+                directionInBaseAtHome = new[] { 1, 0, 0 }, units = "mm", min = 0, max = 1000,
+                limitsEnabled = limits, control = "Continues" },
+            new { role = "Y1", parentRole = "Base", axis = "Y1", connection = "Linear",
+                directionInBaseAtHome = new[] { 0, 1, 0 }, units = "mm", min = 0, max = 1000,
+                limitsEnabled = limits, control = "Continues", home = y }
+        });
+        return JsonSerializer.SerializeToElement(SwissAxisComparison.Parse(rows).Compare(chains), JsonSerializerOptions.Web);
+    }
+
+    [Fact]
+    public void RotaryHomeIsComparedToTheSpecifiedBoundAndExplicitHomeSeparately()
+    {
+        var result = Compare(C2, X1, WithJointFields(B.Replace("\"max\":90", "\"max\":45"), "\"home\":30"));
+        Assert.False(result.GetProperty("matches").GetBoolean());
+        AssertDifferences(result, [
+            ("B", "max", "45", "90"),
+            ("B", "home", "30", "45.25"),
+            ("B", "homeAboveMax", "45", "45.25")
+        ]);
+    }
+
+    [Fact]
     public void ComparisonReportsExactJointDifferencesWithUnchangedDirections()
     {
         var result = Compare(includeY2: true,

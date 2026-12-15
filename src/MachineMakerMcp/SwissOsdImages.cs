@@ -69,7 +69,8 @@ public static partial class OsdTools
         [Description("Необязательная таблица осей для сравнения с каркасом. Массив объектов с полями role, " +
             "parentRole, axis, connection, directionInBaseAtHome (единичный вектор из трёх чисел), units, " +
             "min, max, limitsEnabled, control. Дополнительно можно проверить home и design в единицах оси, " +
-            "scale и inverted. Строка с role=Y2 включает проверку отдельной ветви Y2. " +
+            "scale и inverted. При limitsEnabled=true сервер проверяет Home каркаса по заданным пределам " +
+            "даже без home. Строка с role=Y2 включает проверку отдельной ветви Y2. " +
             "Расхождения в axisComparison не меняют сборку.")] JsonElement? expectedAxes = null,
         [Description("Две дополнительные OSD-модели, по одной для C1 и C2. Массив объектов " +
             "{axis,path,sourceSha256,frame,units,allowEmptyAxis?}. Matrix уже в локальной системе оси, " +
