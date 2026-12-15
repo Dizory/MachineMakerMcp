@@ -43,17 +43,10 @@ internal static class SwissWorker
     internal static bool SupportedAngles(double initial, double design) =>
         ExactAngle(initial) && ExactAngle(design);
 
-    private static bool ExactAngle(double degrees)
-    {
-        // Check each field, even when two losses would cancel in the effective rotation.
-        // Both joints store Single. MachineCore emits zero below 0.001 and otherwise
-        // serializes the Single with invariant formatting, which can shorten the decimal.
-        float stored = (float)degrees;
-        if (degrees is not (>= 0 and <= 90) || stored != degrees || stored is > 0 and < 0.001f)
-            return false;
-        string xml = stored.ToString(CultureInfo.InvariantCulture);
-        return double.Parse(xml, CultureInfo.InvariantCulture) == degrees;
-    }
+    private static bool ExactAngle(double degrees) => degrees is >= 0 and <= 90 && ExactJointValue(degrees);
+
+    // Both rotary and linear joints store Single before the XML writer formats the value.
+    internal static bool ExactJointValue(double value) => (float)value == value && ExactDimension(value);
 
     internal static bool SupportedDimensions(double[] centerInX1Mm, double thicknessMm) =>
         centerInX1Mm.Length == 3 && centerInX1Mm.All(ExactDimension) &&
