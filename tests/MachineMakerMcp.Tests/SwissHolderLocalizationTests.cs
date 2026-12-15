@@ -108,8 +108,39 @@ public class SwissHolderLocalizationTests
     }
 
     [Theory]
+    [InlineData("1.0000000000000001")]
+    [InlineData("1e-500")]
+    public void RejectsRoundedPointCoordinates(string number)
+    {
+        for (int i = 0; i < 6; i++)
+        {
+            string[] values = ["3", "-1", "-2", "-2", "-1", "-3"];
+            values[i] = number;
+            CheckError(ZeroAngleSetup, $$"""
+                {"frame":"X1","units":"mm","lathe7":[{{string.Join(",", values[..3])}}],
+                 "axial11":[{{string.Join(",", values[3..])}}]}
+                """, "SWISS_HOLDER_PRECISION");
+        }
+    }
+
+    [Fact]
+    public void ReorderedEquivalentNumbersMatchComputedPointLocalization()
+    {
+        using var result = Localize(ZeroAngleSetup, """
+            {"axial11":[-20e-1,-1.00,-3],"lathe7":[-0.00e-25,-100e-3,-2],"units":"mm","frame":"X1"}
+            """);
+        using var setup = JsonDocument.Parse(ZeroAngleSetup);
+        var points = new SwissTools.HolderPoints("X1", "mm", [0, -0.1, -2], [-2, -1, -3]);
+        var computed = SwissTools.LocalizeHolderPoints(setup.RootElement, points, out var candidate);
+        Assert.NotNull(candidate);
+        Assert.True(JsonElement.DeepEquals(result.RootElement,
+            JsonSerializer.SerializeToElement(computed, JsonSerializerOptions.Web)));
+    }
+
+    [Theory]
     [InlineData("null")]
     [InlineData("[]")]
+    [InlineData("""{"frame":"X1","units":"inch","lathe7":[1e-500,-1,-2],"axial11":[-2,-1,-3]}""")]
     [InlineData("""{"frame":"X1","units":"mm","lathe7":[3,-1,-2]}""")]
     [InlineData("""{"frame":"X1","units":"mm","axial11":[-2,-1,-3]}""")]
     [InlineData("""{"units":"mm","lathe7":[3,-1,-2],"axial11":[-2,-1,-3]}""")]
@@ -140,6 +171,7 @@ public class SwissHolderLocalizationTests
 
     [Theory]
     [InlineData("""{"frame":"X1","units":"mm","lathe7":[1e999,-1,-2],"axial11":[-2,-1,-3]}""")]
+    [InlineData("""{"frame":"X1","units":"mm","lathe7":[1e-500,-1,-2],"axial11":[-2,-1,1e999]}""")]
     [InlineData("""{"frame":"X1","units":"mm","lathe7":[3,-1,-2],"axial11":[-2,-1,-1e999]}""")]
     public void NonfinitePointsReturnHolderRangeError(string points)
     {

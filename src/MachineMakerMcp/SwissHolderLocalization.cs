@@ -19,14 +19,15 @@ public static partial class SwissTools
         [Description("initialDeg и designDeg от 0 до 90°, три координаты centerInX1Mm, " +
             "положительная толщина thicknessMm. Поле holderPositionsMm должно отсутствовать.")] JsonElement setup,
         [Description("Объект с frame=X1, units=mm и двумя тройками XYZ lathe7 и axial11 " +
-            "при заданном положении ручной оси B.")] JsonElement points)
+            "при заданном положении ручной оси B. Потеря точности при чтении координаты из JSON " +
+            "даёт SWISS_HOLDER_PRECISION.")] JsonElement points)
     {
         var (p, basis) = ReadHolderLocalizationSetup(setup);
         if (points.ValueKind != JsonValueKind.Object) throw new McpException(HolderFormat);
         HolderPoints requested;
         try { requested = points.Deserialize<HolderPoints>(Input) ?? throw new JsonException(); }
         catch (JsonException) { throw new McpException(HolderFormat); }
-        return JsonSerializer.Serialize(LocalizeHolderPoints(p, basis, requested, out _), JsonSerializerOptions.Web);
+        return JsonSerializer.Serialize(LocalizeHolderPoints(p, basis, requested, out _, points), JsonSerializerOptions.Web);
     }
 
     internal static object LocalizeHolderPoints(JsonElement setup, HolderPoints points, out HolderPositions? roundedCandidate)
@@ -43,10 +44,19 @@ public static partial class SwissTools
         return (p, CalculateManualB(p, new HolderPositions([0, 0, 0], [0, 0, 0])));
     }
 
-    private static object LocalizeHolderPoints(Setup p, ManualB basis, HolderPoints requested, out HolderPositions? roundedCandidate)
+    private static object LocalizeHolderPoints(Setup p, ManualB basis, HolderPoints requested,
+        out HolderPositions? roundedCandidate, JsonElement? sourcePoints = null)
     {
         if (requested is not { Frame: "X1", Units: "mm", Lathe7.Length: 3, Axial11.Length: 3 })
             throw new McpException(HolderFormat);
+        // Only caller-supplied JSON has an original decimal value. Snap points are computed in X1.
+        if (sourcePoints is { } source)
+        {
+            if (!requested.Lathe7.All(double.IsFinite) || !requested.Axial11.All(double.IsFinite))
+                throw new McpException(HolderRange);
+            if (!JsonElement.DeepEquals(source, JsonSerializer.SerializeToElement(requested, Input)))
+                throw new McpException(SwissWorker.HolderPrecisionError);
+        }
 
         var positions = new HolderPositions(ToBlock(basis.Lathe7, requested.Lathe7),
             ToBlock(basis.Axial11, requested.Axial11));
