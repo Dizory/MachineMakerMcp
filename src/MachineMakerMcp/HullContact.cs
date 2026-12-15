@@ -2,7 +2,7 @@ using ModelContextProtocol;
 
 namespace MachineMakerMcp;
 
-internal static class HullContact
+internal static partial class HullContact
 {
     private const int MaxVertices = 4096;
     private const int MaxTriangles = 8192;
