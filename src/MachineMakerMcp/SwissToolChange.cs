@@ -23,7 +23,8 @@ internal sealed record SwissToolChange(decimal X1, decimal Z1, decimal Z2)
                 var number = field.Value.GetDecimal();
                 if (number is < -1_000_000_000 or > 1_000_000_000 ||
                     (double)number != field.Value.GetDouble()) throw new McpException(Invalid);
-                if (number == 0 && field.Value.GetRawText().Split('e', 'E')[0].Any(c => c is >= '1' and <= '9'))
+                // Decimal can silently round a coordinate just outside a travel limit onto the boundary.
+                if (!JsonElement.DeepEquals(field.Value, JsonSerializer.SerializeToElement(number)))
                     throw new McpException(Invalid);
             }
             return value;

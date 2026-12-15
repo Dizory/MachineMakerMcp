@@ -60,12 +60,21 @@ public sealed class SwissNativeTravelTests
                 axis["max"] = range.Max;
             }
 
+            assembly["generateCh"] = true;
+            assembly["toolChangeMm"] = new JsonObject { ["x1"] = 0, ["z1"] = -100, ["z2"] = 0 };
             var result = await Call("assemble_swiss_osd_package", assembly);
+            Assert.False(result.AsObject().ContainsKey("templateToolChangeOutsideLimits"));
+            Assert.Equal(21, result["inventory"]!["files"]!.AsArray().Count);
+            var hulls = result["generatedCh"]!.AsArray();
+            Assert.Equal(10, hulls.Count);
+            Assert.All(hulls, ch => Assert.Equal(1, (int)ch!["geometry"]!["mode"]!));
+            Assert.Equal(640, hulls.Sum(ch => (int)ch!["geometry"]!["hulls"]!));
             Assert.True((bool)result["skeleton"]!["machineCoreVerified"]!);
             Assert.False((bool)result["machineCoreVerified"]!);
             Assert.True((bool)result["axisComparison"]!["matches"]!);
             Assert.Equal(9, (int)result["axisComparison"]!["actualCount"]!);
             var audit = await Call("audit_machine_files", result["headAuditArguments"]!);
+            Assert.True((bool)audit["complete"]!);
             Assert.True((bool)audit["imageComparison"]!["matches"]!);
             Assert.Equal(10, (int)audit["linkCount"]!);
             Assert.True((bool)audit["xmlAxisComparison"]!["matches"]!);
@@ -88,10 +97,13 @@ public sealed class SwissNativeTravelTests
             assembly.Remove("expectedAxes");
             assembly.Remove("nodeImages");
             assembly.Remove("spindleImages");
+            assembly.Remove("generateCh");
+            assembly.Remove("toolChangeMm");
             assembly["linearLimitsMm"] = JsonNode.Parse("""
                 [{"role":"Y2","min":-15,"max":30.25},{"role":"Z2","min":-120.5,"max":20}]
                 """);
             var partial = await Call("assemble_swiss_osd_package", assembly);
+            Assert.Equal(new[] { "Z2" }, partial["templateToolChangeOutsideLimits"]!.Deserialize<string[]>());
             var y2 = partial["skeleton"]!["kinematicChains"]!["y2"]![1]!;
             Assert.Equal("Y2", (string?)y2["axis"]);
             Assert.Equal(30.25, (double)y2["joint"]!["max"]!);

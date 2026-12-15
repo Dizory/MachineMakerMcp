@@ -23,6 +23,8 @@ internal static class ChWorker
     private const string MakerDigest = "24ae439b4bdc290c3fc64792f50ac69ff8883e980fa255fb568412dde187bb55";
     private const string Vhacd19Digest = "4136e36ddf707110b2d6d990ebf488fa56e4065e405c4ccf1045655ec276a3e2";
     private const string Vhacd20Digest = "a1aaa6d78be3d509247b0769a90ae287cb36289de482bc86107e0ea12c978078";
+    // Another signed Sprut-Technology build distributed with MachineMaker 20.
+    private const string Vhacd20AlternateDigest = "9e4561013afb98c3fb2c4615bc48bf2615e3c1722dde40188c9f81e2ae596fec";
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.I1)]
@@ -129,7 +131,7 @@ internal static class ChWorker
                 string makerPath = LocalSnapshot.LocalPath(Path.Combine(folder, "CHMaker.dll"), InstallationError);
                 string vhacdPath = LocalSnapshot.LocalPath(Path.Combine(folder, "VHACD_Flat.dll"), InstallationError);
                 makerLock = LockLibrary(makerPath, MakerDigest);
-                vhacdLock = LockLibrary(vhacdPath, Vhacd19Digest, Vhacd20Digest);
+                vhacdLock = LockLibrary(vhacdPath, Vhacd19Digest, Vhacd20Digest, Vhacd20AlternateDigest);
 
                 // Preload the verified dependency for any unqualified load by CHMaker.
                 var assembly = typeof(ChWorker).Assembly;
@@ -158,7 +160,7 @@ internal static class ChWorker
         }
     }
 
-    private static FileStream LockLibrary(string path, string digest, string? otherDigest = null)
+    private static FileStream LockLibrary(string path, params string[] digests)
     {
         var stream = File.OpenRead(path);
         try
@@ -167,7 +169,7 @@ internal static class ChWorker
                 File.GetAttributes(stream.SafeFileHandle).HasFlag(FileAttributes.ReparsePoint))
                 throw new InvalidDataException(InstallationError);
             string actual = Convert.ToHexStringLower(SHA256.HashData(stream));
-            if (actual != digest && actual != otherDigest)
+            if (!digests.Contains(actual, StringComparer.Ordinal))
                 throw new InvalidDataException(InstallationError);
             return stream;
         }

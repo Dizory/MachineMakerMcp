@@ -1095,6 +1095,8 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 Передайте `headAuditArguments` в `audit_machine_files`. Для этого примера ожидается `complete=true`. Вершины CH уже учитывают Matrix из OSD. Для `check_ch_pair` задавайте позы родительских узлов. Сама сборка не запускает симуляцию и оставляет `chChecked`, `motionChecked` и `camVerified` равными `false`.
 
+Для [контрольного запроса с шестью ходами](https://github.com/Dizory/MachineMaker19-Research/blob/integration/mm-tools-v1/contracts/swiss/type-a-split-travel.json) в версиях 19 и 20 получено по 640 оболочек. Все десять файлов CH на каждой установке совпали побайтно с отдельным вызовом CHMaker pmLow на тех же OSD. Для версии 20 проверена также подписанная сборка VHACD с SHA-256 `9e4561013afb98c3fb2c4615bc48bf2615e3c1722dde40188c9f81e2ae596fec`.
+
 Поле `toolChangeMm` независимо от генерации оболочек. Нужны все три координаты в мм. MCP сверяет их с включёнными ограничениями повторно загруженного каркаса. Выход за предел возвращает `SWISS_TOOL_CHANGE_OUT_OF_RANGE`. Без параметра сохраняется штатная позиция Type A X1 = 40, Z1 = 0, Z2 = 200 мм. Если переданы `linearLimitsMm` и позиция шаблона выходит за пределы, в ответе появится `templateToolChangeOutsideLimits` со списком осей. Проверка координат не учитывает путь инструмента.
 
 #### Ходы линейных осей
@@ -1389,7 +1391,7 @@ $env:MM_TEST_SWISS_NATIVE = "1"
 dotnet test -c Release --filter "FullyQualifiedName~SwissNativeTravelTests"
 ```
 
-Этот тест запускает собираемый сервер и MachineCore во временном каталоге. Сам SprutCAM не запускается.
+Этот тест запускает собираемый сервер, MachineCore и CHMaker во временном каталоге. Проверяются комплект из XML, десяти OSD и десяти CH, повторный аудит и отдельная сборка без изображения Y2. Сам SprutCAM не запускается.
 
 ## Выпуск новой версии
 
