@@ -1,48 +1,15 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using ModelContextProtocol.Client;
-using ModelContextProtocol.Protocol;
 
 namespace MachineMakerMcp.Tests;
 
+[Collection(nameof(SwissNativeServer))]
 public sealed class SwissNativeTravelTests
 {
-    private sealed class NativeFactAttribute : FactAttribute
-    {
-        public NativeFactAttribute()
+    [SwissNativeFact]
+    public Task RoundTripsLinearTravelThroughMachineCoreAndAuditsTheFinalXml() =>
+        SwissNativeServer.Run(async Call =>
         {
-            if (Environment.GetEnvironmentVariable("MM_TEST_SWISS_NATIVE") != "1")
-                Skip = "Set MM_TEST_SWISS_NATIVE=1, MM19_HOME and MM_CAM_EXE to test installed MachineCore.";
-        }
-    }
-
-    [NativeFact]
-    public async Task RoundTripsLinearTravelThroughMachineCoreAndAuditsTheFinalXml()
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-        var token = timeout.Token;
-        var folder = Directory.CreateTempSubdirectory("mm-native-travel-");
-        try
-        {
-            await using var client = await McpClient.CreateAsync(new StdioClientTransport(new()
-            {
-                Name = "Swiss travel", Command = "dotnet", Arguments = [typeof(OsdTools).Assembly.Location],
-                WorkingDirectory = folder.FullName,
-                EnvironmentVariables = new Dictionary<string, string?>
-                {
-                    ["TEMP"] = folder.FullName, ["TMP"] = folder.FullName, ["TMPDIR"] = folder.FullName
-                }
-            }), cancellationToken: token);
-
-            async Task<JsonNode> Call(string name, JsonNode args)
-            {
-                var response = await client.CallToolAsync(name, args.Deserialize<Dictionary<string, object?>>()!,
-                    cancellationToken: token);
-                string body = Assert.Single(response.Content.OfType<TextContentBlock>()).Text!;
-                Assert.False(response.IsError == true, body);
-                return JsonNode.Parse(body)!;
-            }
-
             var example = await Call("prepare_swiss_control_example",
                 new JsonObject { ["splitHead"] = true, ["initialDeg"] = 37.5 });
             var assembly = example["assemblyArguments"]!.AsObject();
@@ -123,7 +90,5 @@ public sealed class SwissNativeTravelTests
                 Assert.Equal(max, (double)row["max"]!);
                 Assert.Equal(0, (double)row["initialValue"]!);
             }
-        }
-        finally { folder.Delete(true); }
-    }
+        });
 }
