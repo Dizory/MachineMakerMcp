@@ -78,7 +78,8 @@ public static partial class OsdTools
                         throw new McpException("SWISS_B_FORMAT");
                     if (degrees is not (>= 0 and <= 90)) throw new McpException("SWISS_B_RANGE");
                     var setup = split["setup"]!;
-                    if (!SwissWorker.SupportedAngles(degrees, setup["designDeg"]!.GetValue<double>()))
+                    if (!SwissAxisComparison.ExactScalar(angle, degrees) ||
+                        !SwissWorker.SupportedAngles(degrees, setup["designDeg"]!.GetValue<double>()))
                         throw new McpException(SwissWorker.PrecisionError);
                     setup["initialDeg"] = degrees;
                     var b = split["expectedAxes"]!.AsArray().Single(row => row!["axis"]!.GetValue<string>() == "B");

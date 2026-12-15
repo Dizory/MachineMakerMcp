@@ -35,8 +35,10 @@ internal sealed class SwissAxisComparison
 
     // Keep the original JSON value for checks at axis limits. Directions use a geometric tolerance.
     internal static bool ExactScalar(JsonElement item, string field, double? value) =>
-        value is null || double.IsFinite(value.Value) &&
-            JsonElement.DeepEquals(item.GetProperty(field), JsonSerializer.SerializeToElement(value.Value));
+        value is null || ExactScalar(item.GetProperty(field), value.Value);
+
+    internal static bool ExactScalar(JsonElement number, double value) =>
+        double.IsFinite(value) && JsonElement.DeepEquals(number, JsonSerializer.SerializeToElement(value));
 
     internal static SwissAxisComparison Parse(JsonElement input)
     {

@@ -48,6 +48,7 @@ public sealed class SwissSplitHeadTests
     [InlineData("0", 0d)]
     [InlineData("37.5", 37.5)]
     [InlineData("90", 90d)]
+    [InlineData("45250e-3", 45.25)]
     public async Task PreparesPinnedSplitHeadPackageAndArguments(string? initialDegJson, double expectedInitialDeg)
     {
         using var initialDeg = initialDegJson is null ? null : JsonDocument.Parse(initialDegJson);
@@ -308,6 +309,21 @@ public sealed class SwissSplitHeadTests
         var error = await Assert.ThrowsAsync<McpException>(() =>
             OsdTools.PrepareSwissControlExample(splitHead: true, initialDeg: document.RootElement));
         Assert.Equal(expectedError, error.Message);
+    }
+
+    [Theory]
+    [InlineData("90.000000000000001", false)]
+    [InlineData("90.000000000000001", true)]
+    [InlineData("-1e-500", false)]
+    [InlineData("-1e-500", true)]
+    [InlineData("45.250000000000001", false)]
+    [InlineData("45.250000000000001", true)]
+    public async Task SplitHeadRejectsInitialDegRoundedByJsonConversion(string json, bool acceptanceSetup)
+    {
+        using var document = JsonDocument.Parse(json);
+        var error = await Assert.ThrowsAsync<McpException>(() => OsdTools.PrepareSwissControlExample(
+            splitHead: true, initialDeg: document.RootElement, acceptanceSetup: acceptanceSetup));
+        Assert.Equal("SWISS_ANGLE_PRECISION", error.Message);
     }
 
     [Theory]
