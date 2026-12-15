@@ -27,14 +27,16 @@ public static partial class OsdTools
     }
 
     private static async Task<KinematicPlan> PrepareKinematics(JsonElement definition, string id, Guid guid,
-        bool generateCh, CancellationToken token)
+        bool generateCh, CancellationToken token, bool editorReady = false)
     {
         if (definition.ValueKind == JsonValueKind.Object && definition.TryGetProperty("swiss", out _))
             return KinematicSwiss.Build(definition, id, guid);
         if (definition.ValueKind != JsonValueKind.Object || !definition.TryGetProperty("template", out _))
         {
             var tree = KinematicTree.Parse(definition);
-            return new(KinematicXml.Build(tree, definition, id, guid), tree.Name, tree.Group, "AbstractMachine",
+            var reports = new Dictionary<string, KinematicHarmonicApproximation>();
+            var generated = KinematicXml.Build(tree, definition, id, guid, approximations: reports);
+            return new(generated, tree.Name, tree.Group, "AbstractMachine",
                 KinematicXml.Group(tree), tree.Nodes.Length, tree.Nodes.Count(n => n.Address != null || n.Drive?.OutputAddress != null),
                 tree.Nodes.Where(n => n.Image != null).ToDictionary(n => n.Id, n => n.Image!),
                 KinematicPoses.ImageTransforms(tree))
@@ -43,7 +45,14 @@ public static partial class OsdTools
                 NonlinearDrives = tree.Nodes.Where(n => n.Drive?.Nonlinear == true).Select(n => new
                 {
                     nodeId = n.Id, n.Drive!.Source, n.Drive.OutputAddress,
-                    mode = n.Drive.OutputAddress == null ? "rotaryChain" : "externalCoordinates",
+                    mode = reports.ContainsKey(n.Id) ? "harmonicApproximation" :
+                        n.Drive.OutputAddress == null ? "rotaryChain" : "externalCoordinates",
+                    approximation = reports.TryGetValue(n.Id, out var report) ? new
+                    {
+                        requestedToleranceMm = n.Drive.XmlTolerance, maximumErrorMm = report.MaximumError,
+                        rootId = n.Drive.RootId, report.Minimum, report.Maximum, harmonics = report.Harmonics.Length,
+                        errorScope = "mathematicalXmlChain"
+                    } : null,
                     law = n.Drive.Law?.Definition, ratio = n.Drive.Law == null ? (double?)n.Drive.Ratio : null,
                     offset = n.Drive.Law == null ? (double?)n.Drive.Offset : null
                 }).ToArray()
@@ -55,11 +64,12 @@ public static partial class OsdTools
         string hash = KinematicTree.ReadText(template["sha256"], "template.sha256");
         var xml = await Snapshot(path, hash.ToLowerInvariant(), token, ".xml", limit: LinksXmlLimit);
         ParseLinks(xml, token, includeSchemaPaths: true);
-        return PrepareTemplate(LoadDraftXml(xml), fields, definition, id, guid, generateCh, Path.GetDirectoryName(Path.GetFullPath(path))!);
+        return PrepareTemplate(LoadDraftXml(xml), fields, definition, id, guid, generateCh,
+            Path.GetDirectoryName(Path.GetFullPath(path))!, editorReady);
     }
 
     private static KinematicPlan PrepareTemplate(XDocument doc, Dictionary<string, JsonElement> fields,
-        JsonElement definition, string id, Guid guid, bool generateCh, string folder)
+        JsonElement definition, string id, Guid guid, bool generateCh, string folder, bool editorReady)
     {
         string name = KinematicTree.ReadText(fields["name"], "name");
         if (doc.Root is not { } root || root.Name != "SCCollection" ||
@@ -71,10 +81,18 @@ public static partial class OsdTools
             machine.Elements("Schema").ToArray() is not [var schema] ||
             machine.Elements("MachineStateParameters").ToArray() is not [var state])
             throw new McpException("KINEMATIC_TEMPLATE_LAYOUT");
+        // The editor's preview PNG is disposable. Remove its reference below without
+        // opening it. Importing an attached CAD project would require a separate profile.
+        if (editorReady && root.Descendants("SCType").Where(e => (string?)e.Attribute("ID") == "CADFiles")
+                .Any(e => e.HasElements || !string.IsNullOrWhiteSpace(e.Value) ||
+                    e.Attributes().Any(a => a.Name.LocalName is not ("ID" or "Type" or "Enabled") &&
+                        !string.IsNullOrWhiteSpace(a.Value))))
+            throw new McpException(KinematicTemplateEditor.Error);
         root.SetAttributeValue("ID", "");
         root.Elements("SCType").Where(e => (string?)e.Attribute("ID") == "SchemeContentHash").Remove();
         machine.SetAttributeValue("ID", id);
         machine.SetAttributeValue("Caption", name);
+        if (editorReady) machine.SetAttributeValue("Enabled", "True");
         foreach (var (key, value) in new[] { ("GUID", guid.ToString("B")), ("Name", name) })
         {
             if (machine.Elements(key).ToArray() is not [var field]) throw new McpException("KINEMATIC_TEMPLATE_LAYOUT");
@@ -153,6 +171,7 @@ public static partial class OsdTools
             "AbstractArticulatedRobot" => "Robot",
             _ => "Inherited"
         };
+        if (editorReady) KinematicTemplateEditor.Validate(doc, id);
         return new(doc, name, type == "SwissLathe2ChannelTemplate" ? fallbackGroup : group ?? fallbackGroup, type, group,
             schema.DescendantsAndSelf().Count(e => e == schema || e.Element("ImageFile") != null ||
                 TemplateXmlType(e) is "TMachineAxis" or "TMachineNode" or "TToolHolderNode"

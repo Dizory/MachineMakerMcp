@@ -8,12 +8,12 @@ namespace MachineMakerMcp;
 
 internal static class KinematicEditor
 {
-    internal sealed record Job(JsonElement Definition, Guid Guid, string[] Hulls);
+    internal sealed record Job(JsonElement? Definition, Guid Guid, string[] Hulls, byte[]? NormalizedTemplate = null);
     internal sealed record Result(byte[] Xml, string Version, int RestoredNodes);
     private const string Changed = "KINEMATIC_EDITOR_DATA_LOSS";
     private const string Unsupported = "KINEMATIC_EDITOR_MECHANISM_UNSUPPORTED";
     internal static string ErrorCode(string message) => message is EditorBuild.Error or Changed or Unsupported
-        or "CAM_PATH_REQUIRED" ? message : "KINEMATIC_EDITOR_READBACK_FAILED";
+        or KinematicTemplateEditor.Error or "CAM_PATH_REQUIRED" ? message : "KINEMATIC_EDITOR_READBACK_FAILED";
 
     internal static byte[] Bytes(XDocument doc)
     {
@@ -24,10 +24,19 @@ internal static class KinematicEditor
 
     internal static Task<Result> Save(JsonElement definition, Guid guid, XDocument doc, CancellationToken token)
     {
+        if (definition.TryGetProperty("template", out _))
+        {
+            KinematicTemplateEditor.Validate(doc, "MM_" + guid.ToString("N"));
+            return Save(new Job(null, guid, [], Bytes(doc)), doc, token);
+        }
         SetMechanismType(doc);
         var hulls = doc.Descendants("ImageFile").Where(e => e.Attribute("CHFileName") != null)
             .Select(e => (string)e.Attribute("DefaultValue")!).ToArray();
-        return DraftProcess.Run(false, new Job(definition, guid, hulls), TimeSpan.FromSeconds(60), token,
+        return Save(new Job(definition, guid, hulls), doc, token);
+    }
+
+    private static Task<Result> Save(Job job, XDocument doc, CancellationToken token) =>
+        DraftProcess.Run(false, job, TimeSpan.FromSeconds(60), token,
             (text, _, _) =>
             {
                 var result = JsonSerializer.Deserialize<Result>(text) ?? throw new McpException(Changed);
@@ -36,7 +45,6 @@ internal static class KinematicEditor
                 Verify(doc, result.Xml);
                 return Task.FromResult(result);
             }, keepWorkspace: false);
-    }
 
     // MachineCore 19 can merge two workpiece holders under LatheMillingMachine.
     // Keep the generic loader in that case and verify each connector on its owner.
@@ -71,18 +79,31 @@ internal static class KinematicEditor
     internal static async Task Run()
     {
         var job = await JsonSerializer.DeserializeAsync<Job>(Console.OpenStandardInput()) ?? throw new InvalidDataException();
-        // Rebuild from the typed definition. No external XML, template, OSD or CH path
-        // supplied by the caller is opened by the native process.
+        // The worker rebuilds typed definitions or accepts a checked, standalone tree.
+        // The editor never receives caller paths to source XML, OSD or CH files.
         string id = "MM_" + job.Guid.ToString("N");
-        bool swiss = job.Definition.TryGetProperty("swiss", out _);
-        KinematicTree tree;
-        var doc = swiss ? KinematicSwiss.Build(job.Definition, id, job.Guid, out tree).Doc :
-            KinematicXml.Build(tree = KinematicTree.Parse(job.Definition), job.Definition, id, job.Guid);
-        SetMechanismType(doc);
-        foreach (var image in doc.Descendants("ImageFile"))
+        KinematicTree? tree = null;
+        XElement? template = null;
+        XDocument doc;
+        bool swiss;
+        if (job.NormalizedTemplate is { } normalized)
         {
-            string model = (string)image.Attribute("DefaultValue")!;
-            if (job.Hulls.Contains(model)) image.SetAttributeValue("CHFileName", Path.ChangeExtension(model, ".ch"));
+            doc = OsdTools.LoadDraftXml(normalized);
+            template = KinematicTemplateEditor.Validate(doc, id);
+            swiss = KinematicTemplateEditor.Type(template) == "SwissLathe2ChannelTemplate";
+        }
+        else
+        {
+            var definition = job.Definition ?? throw new InvalidDataException(Changed);
+            swiss = definition.TryGetProperty("swiss", out _);
+            doc = swiss ? KinematicSwiss.Build(definition, id, job.Guid, out tree).Doc :
+                KinematicXml.Build(tree = KinematicTree.Parse(definition), definition, id, job.Guid);
+            SetMechanismType(doc);
+            foreach (var image in doc.Descendants("ImageFile"))
+            {
+                string model = (string)image.Attribute("DefaultValue")!;
+                if (job.Hulls.Contains(model)) image.SetAttributeValue("CHFileName", Path.ChangeExtension(model, ".ch"));
+            }
         }
         var host = new MachineCoreHost(CamPath());
         string version = host.EditorVersion ?? throw new InvalidDataException(EditorBuild.Error);
@@ -134,9 +155,16 @@ internal static class KinematicEditor
         await (Task)task;
         if (task.Result.Count != 1) throw new InvalidDataException(Unsupported);
         dynamic mechanism = task.Result[0];
-        var exported = KinematicDriveExport.Expand(tree);
-        CheckRestored(exported, (object)mechanism);
-        Console.WriteLine(JsonSerializer.Serialize(new Result(bytes, version, exported.Nodes.Length)));
+        int restored;
+        if (template != null)
+            restored = KinematicTemplateEditor.CheckRestored(template, (object)mechanism, swiss);
+        else
+        {
+            var exported = KinematicDriveExport.Expand(tree!);
+            CheckRestored(exported, (object)mechanism);
+            restored = exported.Nodes.Length;
+        }
+        Console.WriteLine(JsonSerializer.Serialize(new Result(bytes, version, restored)));
     }
 
     private static void CheckRestored(KinematicTree tree, dynamic mechanism)

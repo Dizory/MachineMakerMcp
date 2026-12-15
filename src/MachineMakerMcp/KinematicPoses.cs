@@ -23,7 +23,7 @@ internal static class KinematicPoses
                 drive = node.Drive is { } drive ? new
                     { source = drive.Source, ratio = drive.Law == null ? (double?)drive.Ratio : null,
                       offset = drive.Law == null ? (double?)drive.Offset : null, rootId = drive.RootId,
-                      law = drive.Law?.Definition, drive.OutputAddress } : null,
+                      law = drive.Law?.Definition, drive.OutputAddress, drive.XmlTolerance } : null,
                 channel = node.Kind is "fixed" or "base" ? (int?)null : node.Channel,
                 number = node.Number == 0 ? (int?)null : node.Number,
                 spindleAxis = node.SpindleAxis,

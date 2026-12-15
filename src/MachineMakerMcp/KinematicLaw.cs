@@ -18,6 +18,31 @@ internal sealed class KinematicLaw
     internal double Frequency => _frequency;
     internal double Amplitude => _amplitude;
 
+    internal IEnumerable<double> Breakpoints => _points.Select(point => point.X);
+
+    internal double EndpointSlope(double x, bool fromRight)
+    {
+        ValidateInterval(x, x);
+        if (_points.Length == 0) return Derivative(x);
+        int index = Array.BinarySearch(_points, (x, 0d), BySource);
+        index = index < 0 ? ~index : index + (fromRight ? 1 : 0);
+        index = Math.Clamp(index, 1, _points.Length - 1);
+        var left = _points[index - 1];
+        var right = _points[index];
+        return CheckedValue((right.Y - left.Y) / (right.X - left.X));
+    }
+
+    internal double CurvatureBound(double min, double max)
+    {
+        ValidateInterval(min, max);
+        // The caller partitions tables at every knot. A cubic has affine curvature.
+        if (_coefficients.Length < 3) return 0;
+        double c = 2 * _coefficients[2];
+        double d = _coefficients.Length == 4 ? 6 * _coefficients[3] : 0;
+        return CheckedValue(Math.Max(Math.Abs(Math.FusedMultiplyAdd(d, min, c)),
+            Math.Abs(Math.FusedMultiplyAdd(d, max, c))));
+    }
+
     internal double AngleAt(double x)
     {
         if (!IsSine)

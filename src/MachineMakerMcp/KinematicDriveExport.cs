@@ -2,18 +2,25 @@ using ModelContextProtocol;
 
 namespace MachineMakerMcp;
 
-// The schema exposes a common axis parameter and a constant Scale. Never serialize
-// a sampled or polynomial law as a constant ratio. An explicit output address
-// creates an independent axis that requires external synchronized coordinates.
+// The schema exposes a common axis parameter and a constant Scale.
 internal static class KinematicDriveExport
 {
-    internal static KinematicTree Expand(KinematicTree tree)
+    internal static KinematicTree Expand(KinematicTree tree,
+        IDictionary<string, KinematicHarmonicApproximation>? approximations = null, bool approximationsOnly = false)
     {
-        if (!tree.Nodes.Any(n => n.Drive?.Nonlinear == true)) return tree;
+        if (!tree.Nodes.Any(n => approximationsOnly ? n.Drive?.XmlTolerance != null : n.Drive?.Nonlinear == true))
+            return tree;
         var ids = tree.Nodes.Select(n => n.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var byId = tree.Nodes.ToDictionary(n => n.Id);
         var nodes = new List<KinematicNode>();
         var depths = new Dictionary<string, int>();
+        var descendantDepths = new Dictionary<string, int>();
+        foreach (var node in tree.Nodes.Reverse())
+        {
+            if (node.Parent is { } parent)
+                descendantDepths[parent] = Math.Max(descendantDepths.GetValueOrDefault(parent),
+                    1 + descendantDepths.GetValueOrDefault(node.Id));
+        }
         void Add(KinematicNode node)
         {
             int depth = node.Parent == null ? 0 : depths[node.Parent] + 1;
@@ -24,7 +31,11 @@ internal static class KinematicDriveExport
 
         foreach (var node in tree.Nodes)
         {
-            if (node.Drive is not { Nonlinear: true } drive) { Add(node); continue; }
+            if (node.Drive is not { Nonlinear: true } drive || approximationsOnly && drive.XmlTolerance == null)
+            {
+                Add(node);
+                continue;
+            }
             if (drive.OutputAddress is { } address)
             {
                 Add(node with { Drive = null, Address = address, ParameterId = node.Id + "Pos",
@@ -33,17 +44,30 @@ internal static class KinematicDriveExport
             }
 
             var root = byId[drive.RootId];
-            if (node.Kind != "linear" || root.Kind != "rotary" || drive.Law is not { IsSine: true } law ||
-                drive.Previous?.Nonlinear == true)
+            KinematicHarmonic[] harmonics;
+            if (node.Kind == "linear" && root.Kind == "rotary" && drive.Law is { IsSine: true } law &&
+                drive.Previous?.Nonlinear != true)
+            {
+                double frequency = law.Frequency * (drive.Previous?.RootRatio ?? 1);
+                double phase = law.AngleAt(byId[drive.Source].Design) / 180;
+                double amplitude = law.Amplitude;
+                if (!float.IsFinite((float)(2 * frequency)) || (float)frequency == 0 ||
+                    !float.IsFinite((float)amplitude) || (float)(amplitude / 2) == 0)
+                    throw new McpException("KINEMATIC_DRIVE_XML_RANGE: " + node.Id);
+                harmonics = [new(frequency, amplitude * double.CosPi(phase), amplitude * double.SinPi(phase))];
+            }
+            else if (node.Kind == "linear" && drive.XmlTolerance is { } tolerance)
+            {
+                int depth = depths[node.Parent!] + 1 + descendantDepths.GetValueOrDefault(node.Id);
+                int capacity = Math.Max(0, (128 - depth) / 3);
+                var approximation = KinematicHarmonics.Fit(node, root, tolerance, capacity);
+                harmonics = approximation.Harmonics;
+                approximations?.Add(node.Id, approximation);
+            }
+            else
                 throw new McpException("KINEMATIC_DRIVE_XML_UNSUPPORTED: " + node.Id +
-                    ". For externally coordinated motion specify drive.outputAddress. The XML alone cannot evaluate this law.");
-
-            double frequency = law.Frequency * (drive.Previous?.RootRatio ?? 1);
-            double phase = law.AngleAt(byId[drive.Source].Design) / 180;
-            double amplitude = law.Amplitude;
-            if (!float.IsFinite((float)(2 * frequency)) || (float)frequency == 0 ||
-                !float.IsFinite((float)amplitude) || (float)(amplitude / 2) == 0)
-                throw new McpException("KINEMATIC_DRIVE_XML_RANGE: " + node.Id);
+                    ". For table or polynomial slide motion specify drive.xmlTolerance in mm. " +
+                    "For externally coordinated motion specify drive.outputAddress.");
 
             // With d the slide direction, r perpendicular to it and n = r cross d,
             // Rn(t) v1 + Rn(-t) v2 - (v1 + v2) = A d [sin(phase+t) - sin(phase)].
@@ -52,8 +76,6 @@ internal static class KinematicDriveExport
             double length = double.Hypot(d[0], d[1]);
             double[] r = length == 0 ? [1,0,0] : [d[1] / length, -d[0] / length, 0];
             double[] normal = [r[1] * d[2], -r[0] * d[2], r[0] * d[1] - r[1] * d[0]];
-            double s = amplitude * double.SinPi(phase), c = amplitude * double.CosPi(phase);
-            double[] Arm(double sign) => Enumerable.Range(0, 3).Select(i => (s * d[i] + sign * c * r[i]) / 2).ToArray();
             string parent = node.Parent!;
             void Joint(int index, double scale, double[] origin)
             {
@@ -75,11 +97,20 @@ internal static class KinematicDriveExport
                     Home = scale * root.Home, Design = scale * root.Design, Image = null });
                 parent = id;
             }
-            Joint(1, frequency, node.Origin);
-            Joint(2, -2 * frequency, Arm(1));
-            Joint(3, frequency, Arm(-1));
+            double[] origin = node.Origin;
+            for (int i = 0; i < harmonics.Length; i++)
+            {
+                var harmonic = harmonics[i];
+                double[] Arm(double sign) => Enumerable.Range(0, 3)
+                    .Select(j => (harmonic.Cosine * d[j] + sign * harmonic.Sine * r[j]) / 2).ToArray();
+                Joint(3 * i + 1, harmonic.Frequency, origin);
+                Joint(3 * i + 2, -2 * harmonic.Frequency, Arm(1));
+                Joint(3 * i + 3, harmonic.Frequency, Arm(-1));
+                origin = d.Select(component => -harmonic.Cosine * component).ToArray();
+            }
             Add(node with { Parent = parent, Kind = "fixed", Drive = null, ParameterId = null,
-                Origin = d.Select(x => -s * x).ToArray(), OriginExpressions = null, Home = 0, Design = 0 });
+                Origin = origin, OriginExpressions = harmonics.Length == 0 ? node.OriginExpressions : null,
+                Home = 0, Design = 0 });
         }
         return tree with { Nodes = nodes.ToArray() };
     }

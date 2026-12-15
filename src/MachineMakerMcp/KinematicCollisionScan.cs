@@ -32,7 +32,7 @@ public static partial class OsdTools
         if (continuous && samples.GetArrayLength() < 2)
             throw new McpException("KINEMATIC_PATH_SEGMENT_REQUIRED");
 
-        var tree = KinematicTree.ForPreview(definition, out var xml);
+        var tree = KinematicTree.ForCollision(definition, out var xml, out var normalization, out var usesXmlApproximation);
         var byId = tree.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
         var active = tree.Nodes.Where(n => n.Image != null && !tree.Equipment.IsInactive(n.Id)).ToArray();
         var supplied = new Dictionary<string, KinematicPathBody>(StringComparer.Ordinal);
@@ -54,7 +54,6 @@ public static partial class OsdTools
                 waypoints.Add(poses.Values.Where(p => p.Position.HasValue).ToDictionary(p => p.Node.Id, p => p.Position!.Value));
         }
 
-        var normalization = tree.NativeSwiss ? new() : KinematicPoses.ImageTransforms(tree);
         var empty = new List<string>();
         var missing = new List<string>();
         var unavailable = new List<object>();
@@ -146,6 +145,7 @@ public static partial class OsdTools
         return new
         {
             schema = "mm.kinematic-collisions/1", tree.Name, units = "mm", angleUnits = "deg", toleranceMm,
+            usesXmlApproximation,
             sampleCount = frames.Count, sampledOnly = !continuous, interpolated = continuous,
             coverageComplete,
             separationProven = coverageComplete && checkedPairs > 0 && separated == checkedPairs &&

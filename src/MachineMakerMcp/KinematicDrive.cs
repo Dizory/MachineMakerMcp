@@ -13,6 +13,7 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
 
     internal KinematicLaw? Law { get; init; }
     internal string? OutputAddress { get; init; }
+    internal double? XmlTolerance { get; init; }
     internal KinematicDrive? Previous { get; init; }
     internal bool Nonlinear => Law != null || Previous != null;
     internal double Minimum { get; init; }
@@ -31,7 +32,7 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
     {
         if (input.ValueKind == JsonValueKind.Undefined) return null;
         string path = context + ".drive";
-        var fields = KinematicTree.Fields(input, path, "source", "ratio", "offset", "law", "outputAddress");
+        var fields = KinematicTree.Fields(input, path, "source", "ratio", "offset", "law", "outputAddress", "xmlTolerance");
         foreach (var key in new[] { "address", "parameterId", "home", "design", "channel", "scale", "control",
                      "increment", "hasBrake", "stations", "priority", "order", "rapidFeed", "supportShortestPathRotation" })
             if (node[key].ValueKind != JsonValueKind.Undefined)
@@ -40,11 +41,21 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
         var source = KinematicTree.ReadText(fields["source"], path + ".source");
         string? address = fields["outputAddress"].ValueKind == JsonValueKind.Undefined ? null :
             KinematicTree.ReadText(fields["outputAddress"], path + ".outputAddress");
+        double? tolerance = fields["xmlTolerance"].ValueKind == JsonValueKind.Undefined ? null :
+            KinematicSettings.Number(fields["xmlTolerance"], path + ".xmlTolerance");
+        if (tolerance.HasValue && (address != null || tolerance <= 0 ||
+            fields["law"].ValueKind == JsonValueKind.Undefined ||
+            KinematicTree.ReadText(node["kind"], context + ".kind") != "linear"))
+            throw Error(path, "xmlTolerance requires a positive displacement tolerance, a linear follower with law and no outputAddress");
         if (fields["law"].ValueKind != JsonValueKind.Undefined)
         {
             if (fields["ratio"].ValueKind != JsonValueKind.Undefined || fields["offset"].ValueKind != JsonValueKind.Undefined)
                 throw Error(path, "use either law or ratio and offset");
-            return new(source, 1, 0) { Law = KinematicLaw.Parse(fields["law"], path + ".law"), OutputAddress = address };
+            var law = KinematicLaw.Parse(fields["law"], path + ".law");
+            if (tolerance != null && law.IsSine)
+                throw Error(path, "xmlTolerance is for table or polynomial laws");
+            return new(source, 1, 0) { Law = law,
+                OutputAddress = address, XmlTolerance = tolerance };
         }
         var ratio = KinematicSettings.Number(fields["ratio"], path + ".ratio");
         if ((float)ratio == 0) throw Error(path, "expected a nonzero ratio within the MachineCore range");
@@ -82,6 +93,8 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
                     throw Error(follower.Id, "source axis must support continuous coordinates without shortest-path wrapping");
 
                 bool nonlinear = drive.Law != null || upstream?.Nonlinear == true;
+                if (drive.XmlTolerance != null && upstream?.Nonlinear == true)
+                    throw Error(follower.Id, "xmlTolerance requires an independent or affine source");
                 if (!nonlinear && drive.OutputAddress != null)
                     throw Error(follower.Id, "outputAddress is only for nonlinear coordinates");
                 if (nonlinear && root.Unlimited)
