@@ -17,8 +17,9 @@ public static partial class OsdTools
         "У держателя обязателен number, допустимы spindleAxis (id оси) и holderType (LeftLatheSpindle или RightLatheSpindle). " +
         "У workpiece номер и канал служат для предпросмотра, рабочий канал указывайте в submachines. " +
         "Для fixed и держателей допустим rotation:[rx,ry,rz] вокруг неподвижных X,Y,Z. " +
-        "Узлы кроме держателей допускают image:{path,sha256,allowEmptyAxis?}. " +
-        "OSD в локальной системе узла при design. Координаты в мм, углы в градусах. " +
+        "Узлы кроме держателей допускают image:{path,sha256,allowEmptyAxis?,frame?}. " +
+        "frame по умолчанию local для OSD в системе узла. Для OSD в общей системе станка укажите " +
+        "machineDesign при позе design или machineHome при позе home. Координаты в мм, углы в градусах. " +
         "submachines: массив {id,toolNode,workpieceNode,channel,caption?,xAxis?,yAxis?,zAxis?,toolAxis?,originG54BaseNode?}. " +
         "Ссылки на узлы по id. В каждой субмашине допустимы approach и retract как массивы адресов осей. " +
         "Кинематику задавайте явно по устройству станка.";
@@ -42,6 +43,7 @@ public static partial class OsdTools
     public static Task<string> CreateKinematicDraft(
         [Description(TreeContract)] JsonElement definition,
         [Description("Создать CH для поверхностей через локальный CHMaker. По умолчанию выключено.")] bool generateCh = false,
+        [Description("Создать переносимый ZIP с XML и всеми его OSD и CH. По умолчанию выключено.")] bool createArchive = false,
         CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
     {
         var tree = KinematicTree.Parse(definition);
@@ -54,6 +56,8 @@ public static partial class OsdTools
         {
             var files = new List<object>();
             var hulls = new List<SwissHulls.Result>();
+            var transforms = KinematicPoses.ImageTransforms(tree);
+            var assets = new Dictionary<string, string>(StringComparer.Ordinal);
             var links = doc.Descendants("ImageFile").ToDictionary(e => (string)e.Attribute("DefaultValue")!);
             foreach (var node in tree.Nodes)
             {
@@ -64,13 +68,14 @@ public static partial class OsdTools
                 if (bytes.Length < 105) throw new McpException($"OSD_INVALID: {node.Id}");
                 bool empty = MachineTools.IsMetadataOnly(bytes, new OsdLines(), cancellationToken);
                 if (empty && !image.AllowEmptyAxis) throw new McpException($"OSD_NO_PRIMITIVES: {node.Id}");
-                if (!empty && node.Kind == "rotary" && node.Direction is not [0, 0, 1])
-                    bytes = OsdRigid.Apply(bytes, KinematicXml.InverseBasis(node), cancellationToken);
+                if (!empty && transforms.TryGetValue(node.Id, out var delta))
+                    bytes = OsdRigid.Apply(bytes, delta, cancellationToken);
                 string hash = Hash(bytes);
                 string name = node.Id + ".osd";
                 images.Write(name, bytes, hash);
+                assets.Add("Images/" + name, hash);
                 files.Add(new { nodeId = node.Id, model = "Images/" + name, sourceSha256 = image.Sha256,
-                    sha256 = hash, metadataOnly = empty });
+                    sha256 = hash, sourceFrame = image.Frame, metadataOnly = empty });
                 if (generateCh && !empty && OsdExchange.Read(bytes, cancellationToken, out _).surfaceVertices >= 3)
                 {
                     var placed = new Dictionary<string, byte[]> { [node.Id] = bytes };
@@ -85,6 +90,12 @@ public static partial class OsdTools
             var xml = stream.ToArray();
             string filename = id + ".xml", sha256 = Hash(xml);
             folder.Write(filename, xml, sha256);
+            KinematicArchive.Result? archive = null;
+            if (createArchive)
+            {
+                foreach (var hull in hulls) assets.Add(hull.Model, hull.Sha256);
+                archive = await KinematicArchive.Create(folder.Path, id, sha256, assets, cancellationToken);
+            }
             return new
             {
                 format = "mm.kinematic-draft/1", id, tree.Name, tree.Group, folder = folder.Path,
@@ -92,7 +103,7 @@ public static partial class OsdTools
                 path = Path.Combine(folder.Path, filename), sourceSha256 = sha256,
                 nodes = tree.Nodes.Length, axes = tree.Nodes.Count(n => n.Address != null),
                 submachines = doc.Descendants("SubMachinesList").Elements().Count(),
-                images = files, hulls, machineCoreVerified = false, editorVerified = false,
+                images = files, hulls, archive, machineCoreVerified = false, editorVerified = false,
                 camVerified = false, motionChecked = false
             };
         }

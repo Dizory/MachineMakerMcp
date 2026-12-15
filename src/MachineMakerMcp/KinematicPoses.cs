@@ -91,6 +91,41 @@ internal static class KinematicPoses
         return result;
     }
 
+    // OSD geometry exported in machine coordinates must be expressed in its
+    // owner's frame before the XML-specific joint basis is applied.
+    internal static Dictionary<string, double[]> ImageTransforms(KinematicTree tree)
+    {
+        var transforms = new Dictionary<string, double[]>(StringComparer.Ordinal);
+        foreach (var frame in new[] { "machineDesign", "machineHome" })
+        {
+            if (!tree.Nodes.Any(n => n.Image?.Frame == frame)) continue;
+            var world = new Dictionary<string, double[]>(StringComparer.Ordinal);
+            foreach (var node in tree.Nodes)
+            {
+                var local = LocalMatrix(node, frame == "machineHome" ? node.Home - node.Design : 0);
+                var pose = node.Parent is null ? local : Multiply(world[node.Parent], local);
+                world.Add(node.Id, pose);
+                if (node.Image?.Frame != frame) continue;
+
+                // Inverse of [R,t] is [transpose(R), -transpose(R)*t].
+                double[] inverse =
+                [
+                    pose[0], pose[4], pose[8], 0,
+                    pose[1], pose[5], pose[9], 0,
+                    pose[2], pose[6], pose[10], 0,
+                    0, 0, 0, 1
+                ];
+                for (int i = 0; i < 12; i += 4)
+                    inverse[i + 3] = -(inverse[i]*pose[3] + inverse[i+1]*pose[7] + inverse[i+2]*pose[11]);
+                transforms.Add(node.Id, Multiply(KinematicXml.InverseBasis(node), inverse));
+            }
+        }
+        foreach (var node in tree.Nodes)
+            if (node.Image?.Frame == "local" && node.Kind == "rotary" && node.Direction is not [0, 0, 1])
+                transforms.Add(node.Id, KinematicXml.InverseBasis(node));
+        return transforms;
+    }
+
     private static double[] LocalMatrix(KinematicNode node, double displacement)
     {
         var origin = node.Origin;
