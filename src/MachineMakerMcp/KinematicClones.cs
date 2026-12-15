@@ -92,6 +92,78 @@ internal static class KinematicClones
         source.AddAfterSelf(staged);
     }
 
+    // The generic MM19 loader recognizes linked TMachineAxis siblings by donor ID.
+    // It recreates them about parent Z at the origin, regardless of the stored matrices.
+    internal static void Linked(XElement schema, XElement source, JsonElement count, HashSet<string> retired)
+    {
+        if (count.ValueKind != JsonValueKind.Number || !count.TryGetInt32(out int copies) || copies is < 0 or > 512 ||
+            !CanLink(source) || source.Attribute("IsClonedByNode") != null ||
+            schema.Descendants().Count(n => OsdTools.IsBranchElement(n) &&
+                Id(n).Equals(Id(source), StringComparison.OrdinalIgnoreCase)) != 1)
+            throw Error("linkedCopies requires a unique fixed leaf and count 0..512");
+        // PrepareNodes creates clones before applying the donor's XML Matrix.
+        // An offset donor would reopen with a different pose on the generated copies.
+        if (copies != 0 && source.Elements("Matrix").Any(m => m.HasElements))
+            throw Error("MM19 linked copies require a neutral frame. Use clone for an offset or rotated leaf");
+        string donor = Id(source);
+        var previous = schema.Descendants().Where(n => (string?)n.Attribute("IsClonedByNode") == donor).ToArray();
+        int i = 0;
+        foreach (var old in previous)
+        {
+            string id = donor + "_" + (++i).ToString(CultureInfo.InvariantCulture);
+            if (old.Parent != source.Parent || Id(old) != id || !CanLink(old))
+                throw Error("unexpected linked copy " + Id(old));
+            if (i > copies)
+            {
+                KinematicDrawing.RenameNode(schema, old, null);
+                retired.Add(id);
+            }
+        }
+        previous.Remove();
+        if (copies == 0) return;
+        var fields = new Dictionary<string, JsonElement> { ["count"] = count, ["center"] = default };
+        Apply(schema, source, fields, retired);
+        foreach (var sibling in source.ElementsAfterSelf().Take(copies))
+            sibling.SetAttributeValue("IsClonedByNode", donor);
+    }
+
+    private static bool CanLink(XElement node) => KinematicTemplateEditor.Type(node) == "TMachineAxis" &&
+        !node.Descendants().Any(OsdTools.IsBranchElement) &&
+        node.Element("ParameterName") == null && (string?)node.Element("AxisType")?.Attribute("DefaultValue") is null or "Fixed" &&
+        node.Element("Matrix")?.Elements().Where(e => KinematicTemplateEditor.Type(e)?.StartsWith("TRotate", StringComparison.Ordinal) == true)
+            .GroupBy(KinematicTemplateEditor.Type).Any(g => g.Skip(1).Any()) != true;
+
+    internal static XElement Donor(XElement node)
+    {
+        string id = (string)node.Attribute("IsClonedByNode")!;
+        if (!CanLink(node) || node.ElementsBeforeSelf().Where(e => Id(e) == id && CanLink(e) &&
+                e.Attribute("IsClonedByNode") == null).ToArray() is not [var donor])
+            throw Error("missing donor before linked copy " + Id(node));
+        return donor;
+    }
+
+    internal static void BindLinked(XElement schema, Dictionary<string, KinematicImage> bindings, HashSet<string> available)
+    {
+        foreach (var node in schema.Descendants().Where(n => n.Attribute("IsClonedByNode") != null && CanLink(n)))
+        {
+            var donor = Donor(node);
+            if (donor.Elements("Matrix").Any(m => m.HasElements))
+                throw Error("offset donor on linked copy " + Id(node));
+            if (node.Element("ImageFile") == null && donor.Element("ImageFile") == null) continue;
+            if (node.Element("ImageFile") == null || donor.Element("ImageFile") == null ||
+                !bindings.TryGetValue(Id(donor), out var image)) throw Error("missing image on " + Id(donor));
+            if (bindings.TryGetValue(Id(node), out var supplied))
+            {
+                if (supplied.Sha256 != image.Sha256) throw Error("different image on linked copy " + Id(node));
+            }
+            else
+            {
+                bindings.Add(Id(node), image);
+                available.Add(Id(node));
+            }
+        }
+    }
+
     private static XElement[] BranchNodes(XElement root) =>
         root.DescendantsAndSelf().Where(OsdTools.IsBranchElement).ToArray();
 
@@ -154,6 +226,8 @@ internal static class KinematicClones
         var matrix = KinematicPoses.Orientation(Frame(origin, rotation));
         return (origin, [matrix[2], matrix[6], matrix[10]]);
     }
+
+    internal static double[] Matrix(XElement source) => KinematicPoses.JointMatrix(ReadFrame(source), 0, false);
 
     private static KinematicNode ReadFrame(XElement source)
     {

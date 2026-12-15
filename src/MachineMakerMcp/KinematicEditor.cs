@@ -166,7 +166,9 @@ internal static class KinematicEditor
             ? Call(host.Core(Scheme + "MachineSchemeData.SwissTypeMachineData"), "LoadSwissTypeMachineFromXML", (object)load)
             : Call(host.Core(Scheme + "MachineSchemeDataConverter"), "LoadMechanismFromXML", (object)load.Schema, folder, true);
         await (Task)task;
-        if (task.Result.Count != 1) throw new InvalidDataException(Unsupported);
+        bool equipment = tree != null && doc.Descendants("SCType").Any(e =>
+            (string?)e.Attribute("Type") == "TMachineEquipmentBaseNode");
+        if (task.Result.Count < 1 || !equipment && task.Result.Count != 1) throw new InvalidDataException(Unsupported);
         dynamic mechanism = task.Result[0];
         int restored;
         if (template != null)
@@ -174,10 +176,98 @@ internal static class KinematicEditor
         else
         {
             var exported = KinematicDriveExport.Expand(tree!);
-            CheckRestored(exported, (object)mechanism);
+            if (equipment) CheckEquipment(exported, doc, ((System.Collections.IEnumerable)task.Result).Cast<object>().ToArray());
+            else CheckRestored(exported, (object)mechanism);
             restored = exported.Nodes.Length;
         }
+        VerifyLatheConnectors(host, doc.Root!.Element("SCType")!, (object)mechanism);
         Console.WriteLine(JsonSerializer.Serialize(new Result(bytes, version, restored)));
+    }
+
+    private static void CheckEquipment(KinematicTree tree, XDocument doc, object[] mechanisms)
+    {
+        var variants = doc.Descendants("SCType").Where(e => (string?)e.Attribute("Type") == "TMachineEquipmentBaseNode").ToArray();
+        if (variants.Length + 1 != mechanisms.Length) throw new InvalidDataException(Unsupported);
+        var connectors = variants.Select(e => KinematicCollisions.Id(e.Parent!.Parent!)).ToHashSet(StringComparer.Ordinal);
+        var owners = new Dictionary<string, object>(StringComparer.Ordinal) { ["Base"] = mechanisms[0] };
+        var parts = new Dictionary<string, List<KinematicNode>>(StringComparer.Ordinal) { ["Base"] = [] };
+        var selected = new Dictionary<string, string>(StringComparer.Ordinal);
+        var portOwner = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var variant in variants)
+        {
+            string id = KinematicCollisions.Id(variant);
+            string guid = (string)variant.Elements("SCType").Single(e => KinematicCollisions.Id(e) == "MechanismGuid")
+                .Attribute("DefaultValue")!;
+            if (mechanisms.Skip(1).Where(m => (string)((dynamic)m).GUID == guid).ToArray() is not [var matched])
+                throw new InvalidDataException(Unsupported);
+            dynamic loaded = matched;
+            bool active = (string?)variant.Parent!.Element("ActiveNode")?.Attribute("DefaultValue") == id;
+            if ((bool)loaded.IsVisible != active || loaded.IncomingBaseConnectionPlace?.Connection?.Parent == null)
+                throw new InvalidDataException(Unsupported);
+            owners.Add(id, matched);
+            parts.Add(id, []);
+        }
+        foreach (var node in tree.Nodes)
+        {
+            if (connectors.Contains(node.Id))
+            {
+                if (node.Parent == null || !selected.TryGetValue(node.Parent, out var partition))
+                    throw new InvalidDataException(Unsupported);
+                portOwner.Add(node.Id, partition);
+                continue;
+            }
+            if (owners.ContainsKey(node.Id))
+            {
+                if (node.Parent != null)
+                {
+                    if (!portOwner.TryGetValue(node.Parent, out var owner)) throw new InvalidDataException(Unsupported);
+                    dynamic parent = ((dynamic)owners[node.Id]).IncomingBaseConnectionPlace.Connection.Parent;
+                    var parentId = tree.Nodes.Single(n => n.Id == node.Parent).Parent!;
+                    if (!ReferenceEquals(parent.Owner.Owner, owners[owner]) ||
+                        (parentId == owner ? !ReferenceEquals(parent.Owner, ((dynamic)owners[owner]).BaseNode) :
+                            (string)parent.Owner.Name != parentId)) throw new InvalidDataException(Unsupported);
+                }
+                selected.Add(node.Id, node.Id);
+                parts[node.Id].Add(node with { Parent = null, Kind = "base" });
+                continue;
+            }
+            if (node.Parent == null || !selected.TryGetValue(node.Parent, out var key))
+                throw new InvalidDataException(Unsupported);
+            selected.Add(node.Id, key);
+            parts[key].Add(node);
+        }
+        foreach (var (id, nodes) in parts)
+        {
+            if (nodes.Count == 0 || nodes.Any(n => n.Drive != null && selected.GetValueOrDefault(n.Drive.RootId) != id))
+                throw new InvalidDataException(Unsupported);
+            CheckRestored(tree with { Nodes = nodes.ToArray() }, owners[id]);
+        }
+    }
+
+    private static void VerifyLatheConnectors(MachineCoreHost host, XElement machine, dynamic mechanism)
+    {
+        var schema = machine.Element("Schema")!;
+        var ports = schema.Descendants().Where(KinematicLatheConnectors.IsNativeConnector).ToArray();
+        if (ports.Length == 0) return;
+        var parameter = host.Core(Model + "Connectors.ConnectionPlaceParameterName");
+        dynamic idKey = Enum.Parse(parameter, "ConnectorSCTypeId");
+        var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        foreach (var port in ports)
+        {
+            string key = (string?)port.Attribute("IsChuckConnectorNode") == "True" ? "IsChuckConnector" : "IsTurretHeadConnector";
+            dynamic flag = Enum.Parse(parameter, key);
+            int matches = 0;
+            foreach (dynamic place in mechanism.Connectors)
+            {
+                if (!place.HasParameter(flag) || (string)place.GetParameterValue(idKey) != KinematicCollisions.Id(port) ||
+                    place.Caption != (string?)port.Attribute("Caption")) continue;
+                if (port.Parent == schema ? !ReferenceEquals(place.Owner, mechanism.BaseNode) :
+                    place.Owner.Name != (string?)port.Parent!.Attribute("Caption")) continue;
+                if (!seen.Add((object)place)) throw new InvalidDataException(Unsupported);
+                matches++;
+            }
+            if (matches != 1) throw new InvalidDataException(Unsupported);
+        }
     }
 
     private static void CheckRestored(KinematicTree tree, dynamic mechanism)

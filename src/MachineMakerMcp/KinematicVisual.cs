@@ -11,15 +11,28 @@ internal static class KinematicVisual
     private const string ModelColors = "Use3DModelColors";
     private static readonly string[] Components = ["R", "G", "B"];
 
-    internal static void Apply(XElement machine, JsonElement input, IReadOnlyCollection<XElement>? inheritedNodes = null)
+    internal static void Apply(XElement machine, JsonElement input, IReadOnlyCollection<XElement>? inheritedNodes = null,
+        IReadOnlyCollection<KinematicPalettes.Palette>? palettes = null)
     {
         if (input.ValueKind == JsonValueKind.Undefined) return;
         if (inheritedNodes == null && KinematicTemplateEditor.Type(machine) != "AbstractMachine")
             throw new McpException(Error + ": expand the inherited template before editing colors");
-        var fields = KinematicTree.Fields(input, "visual", "color", "nodes");
+        var fields = KinematicTree.Fields(input, "visual", "color", "palette", "nodes");
         if (machine.Elements("Schema").ToArray() is not [var schema]) throw new McpException(Error + ": Schema");
         var candidates = SelectNodes(schema, inheritedNodes).ToArray();
         var assignments = new Dictionary<XElement, float[]?>();
+        if (fields["palette"].ValueKind != JsonValueKind.Undefined)
+        {
+            if (fields["color"].ValueKind != JsonValueKind.Undefined)
+                throw new McpException(Error + ": use visual.palette or visual.color");
+            string name = KinematicTree.ReadText(fields["palette"], "visual.palette");
+            var mode = PaletteMode(machine);
+            var definitions = palettes ?? KinematicPalettes.Load();
+            if (definitions.Where(p => p.AssemblyMode == mode && p.Name == name).ToArray() is not [var palette])
+                throw new McpException(Error + ": palette unavailable for " + mode + ": " + name);
+            foreach (var (node, rgb) in PaletteColors(schema, candidates, palette))
+                assignments.Add(node, IsModelColor(rgb) ? null : rgb);
+        }
         if (fields["color"].ValueKind != JsonValueKind.Undefined)
         {
             var color = ParseColor(fields["color"], "visual.color");
@@ -43,7 +56,7 @@ internal static class KinematicVisual
                 assignments[node] = ParseColor(options["color"], "visual.nodes.color");
             }
         }
-        if (assignments.Count == 0) throw new McpException(Error + ": set color or node colors");
+        if (assignments.Count == 0) throw new McpException(Error + ": set a palette, color or node colors");
 
         // Check the entire request before altering the tree or replacing a prior color.
         var edits = assignments.Select(entry =>
@@ -122,6 +135,82 @@ internal static class KinematicVisual
         }).ToArray();
         if (IsModelColor(rgb)) throw new McpException(Error + ": MM19 reserves RGB [0.6,0.6,0.6] for model colors");
         return rgb;
+    }
+
+    private static KinematicPalettes.Mode PaletteMode(XElement machine) =>
+        (KinematicTemplateEditor.Type(machine), (string?)machine.Element("Group")?.Attribute("DefaultValue")) switch
+        {
+            ("SwissLathe2ChannelTemplate", _) => throw new McpException(Error + ": Swiss uses direct visual colors"),
+            (_, "Robot") => KinematicPalettes.Mode.Robot,
+            (_, "Milling") => KinematicPalettes.Mode.Milling,
+            (_, "LatheMilling") => KinematicPalettes.Mode.LatheMilling,
+            _ => throw new McpException(Error + ": unknown palette mode for the machine")
+        };
+
+    private static IEnumerable<(XElement Node, float[] Rgb)> PaletteColors(XElement schema, XElement[] candidates,
+        KinematicPalettes.Palette palette)
+    {
+        if (palette.AssemblyMode == KinematicPalettes.Mode.Robot)
+        {
+            // Stock six-axis profiles can contain rails and tool attachments outside this chain.
+            if (candidates.Where(candidate => KinematicCollisions.Id(candidate) == "RobotFrame" &&
+                KinematicTemplateEditor.Type(candidate) == "TMachineNode").ToArray() is not [var frame])
+                throw new McpException(Error + ": a palette requires an explicit six-axis RobotFrame");
+            yield return (frame, palette.First);
+            var node = frame;
+            for (int i = 1; i <= 6; i++)
+            {
+                string id = "AxisA" + i.ToString(CultureInfo.InvariantCulture);
+                if (candidates.Where(child => child.Parent == node && KinematicCollisions.Id(child) == id &&
+                    KinematicTemplateEditor.Type(child) == "TMachineAxis").ToArray() is not [var axis] ||
+                    !string.Equals((string?)axis.Element("AxisType")?.Attribute("DefaultValue"), "Rotary", StringComparison.OrdinalIgnoreCase))
+                    throw new McpException(Error + ": missing six-axis robot joint " + id);
+                yield return (axis, i == 6 ? palette.Last : palette.RobotLink(i));
+                node = axis;
+            }
+            yield break;
+        }
+
+        yield return (schema, palette.First);
+        int rotary = 0;
+        foreach (var node in candidates.Where(element => element != schema && !element.AncestorsAndSelf().Any(part =>
+            KinematicTemplateEditor.Type(part) is "TCaseNode" or "TMachineEquipmentBaseNode")))
+        {
+            string? type = KinematicTemplateEditor.Type(node);
+            string? axisType = (string?)node.Element("AxisType")?.Attribute("DefaultValue");
+            int linear = -1;
+            if (type is "TToolAxisX" or "TToolAxisY" or "TToolAxisZ" ||
+                string.Equals(axisType, "Linear", StringComparison.OrdinalIgnoreCase)) linear = LinearAxis(node, type);
+            if (linear >= 0) yield return (node, palette.LinearAxes[linear]);
+            else if (string.Equals(axisType, "Rotary", StringComparison.OrdinalIgnoreCase) && rotary < palette.AdditionalAxes.Length)
+                yield return (node, palette.AdditionalAxes[rotary++]);
+            else yield return (node, palette.Enclosure);
+        }
+    }
+
+    private static int LinearAxis(XElement node, string? type)
+    {
+        if (!TryChild(node, "Direction", out var direction)) throw new McpException(Error + ": ambiguous axis direction");
+        if (direction == null) return type switch { "TToolAxisX" => 0, "TToolAxisY" => 1, "TToolAxisZ" => 2, _ => -1 };
+        var vector = new double[3];
+        for (int i = 0; i < vector.Length; i++)
+        {
+            if (!TryChild(direction, "XYZ"[i].ToString(), out var coordinate) || coordinate != null &&
+                (!double.TryParse((string?)coordinate.Attribute("DefaultValue"), NumberStyles.Float,
+                    CultureInfo.InvariantCulture, out vector[i]) || !double.IsFinite(vector[i])))
+                throw new McpException(Error + ": palette requires a literal axis direction");
+        }
+        for (int axis = 0; axis < vector.Length; axis++)
+        {
+            double distance = 0;
+            for (int i = 0; i < vector.Length; i++)
+            {
+                double component = i == axis ? Math.Abs(vector[i]) - 1 : vector[i];
+                distance += component * component;
+            }
+            if (distance < 1e-10) return axis;
+        }
+        return -1;
     }
 
     private static bool IsModelColor(float[] color)

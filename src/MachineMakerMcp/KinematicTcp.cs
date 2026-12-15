@@ -12,8 +12,9 @@ public static partial class OsdTools
         "Без аргументов возвращает каталог. Результат содержит локальную матрицу и правки definition.edits.")]
     public static string CalculateRobotTcp(
         [Description("Точный ID штатного шаблона из каталога.")] string? template = null,
-        [Description("Объект {position,rotation,toolLength,toolOrientation?,ownerInConnector?}. Позиция и длина в мм. " +
-            "Формат rotation зависит от шаблона. ownerInConnector — матрица родителя 4×4 по строкам.")] JsonElement? tcp = null,
+        [Description("Объект {position,rotation,toolLength,toolOrientation?,ownerInConnector?} или " +
+            "{calibration:{calibrationType,dx,dy,dz,r11,r12,r13,r21,r22,r23,r31,r32,r33},toolOrientation?,ownerInConnector?}. " +
+            "Калибровка TCP обнуляет длину. Позиция и длина в мм. ownerInConnector — матрица родителя 4×4 по строкам.")] JsonElement? tcp = null,
         [Description("ID либо путь Schema/… к узлу TCP в явном дереве, чей родитель совпадает с системой ввода.")] string? nodeId = null) =>
         JsonSerializer.Serialize(KinematicTcp.Calculate(template, tcp, nodeId), JsonSerializerOptions.Web);
 }
@@ -38,7 +39,10 @@ internal static class KinematicTcp
     ];
 
     private static readonly string[] Orientations = ["Default", "XPositive", "XNegative", "YPositive", "YNegative", "ZNegative"];
+    private static readonly string[] CalibrationMatrixKeys = ["r11", "r12", "r13", "r21", "r22", "r23", "r31", "r32", "r33"];
     private const string ToolData = "MachineDimensions/ToolData/";
+    private const double Degrees = 180 / Math.PI;
+    private const double CalibrationSingularity = 1e-6;
 
     internal static object Calculate(string? template, JsonElement? tcp, string? nodeId)
     {
@@ -50,16 +54,20 @@ internal static class KinematicTcp
             {
                 schema, units = "mm", toolOrientations = Orientations,
                 templates = Profiles.Select(profile => new { profile.Template, profile.Brand, profile.RotationFields, profile.RotationUnits }),
-                description = "Указывайте координаты и компоненты поворота из панели TCP, в порядке rotationFields."
+                description = "Укажите координаты и поворот из панели TCP в порядке rotationFields либо передайте результат калибровки TCP."
             };
         }
 
         var profile = Profiles.SingleOrDefault(item => item.Template == template) ?? throw Error("unsupported template " + template);
         var fields = KinematicTree.Fields(tcp ?? default, "tcp", "position", "rotation", "toolLength",
-            "toolOrientation", "ownerInConnector");
-        var position = Vector(fields["position"], "position", 3);
-        var angles = Vector(fields["rotation"], "rotation", profile.RotationFields.Length);
-        double toolLength = KinematicSettings.Number(fields["toolLength"], "tcp.toolLength");
+            "toolOrientation", "ownerInConnector", "calibration");
+        bool calibrationImported = fields["calibration"].ValueKind != JsonValueKind.Undefined;
+        if (calibrationImported && (fields["position"].ValueKind != JsonValueKind.Undefined ||
+            fields["rotation"].ValueKind != JsonValueKind.Undefined))
+            throw Error("calibration replaces manual position and rotation");
+        var (position, angles) = calibrationImported ? ReadCalibration(profile, fields["calibration"]) :
+            (Vector(fields["position"], "position", 3), Vector(fields["rotation"], "rotation", profile.RotationFields.Length));
+        double toolLength = calibrationImported ? 0 : KinematicSettings.Number(fields["toolLength"], "tcp.toolLength");
         string orientation = KinematicTree.ReadText(fields["toolOrientation"], "tcp.toolOrientation", "Default");
         double[] orientationAngles = orientation switch
         {
@@ -122,17 +130,115 @@ internal static class KinematicTcp
                 .Zip(position.Append(toolLength).Concat(angles),
                     (field, value) => new { op = "value", path = ToolData + field, value }).ToArray() : null;
         var frameEdit = nodeId == null ? null : new { op = "frame", id = FrameId(nodeId), origin, rotation = Euler(tcpInOwner) };
+        bool universalCalibration = calibrationImported && profile.Brand == "Universal";
+        var calibrationConversion = calibrationImported ? new
+        {
+            extractedRotation = new { components = angles, units = universalCalibration ? "deg" : profile.RotationUnits },
+            panelRotation = new { fields = profile.RotationFields, components = angles, units = profile.RotationUnits },
+            physicalVerified = false
+        } : null;
+        string[] notes =
+        [
+            "templateEdits меняет только существующие числовые поля ToolData штатного шаблона. Сверьте пути через inspect_kinematic_template.",
+            "frameEdit задаёт вычисленную позу относительно родителя узла в явном дереве. Поворот и длина уже учтены.",
+            "tcpVisualInConnector дополнительно учитывает правила размещения модели для марки робота.",
+            .. (universalCalibration ? new[]
+            {
+                "При импорте Universal MM19 передаёт численные значения углов Эйлера в поля радианного вектора без пересчёта."
+            } : Array.Empty<string>())
+        ];
         return new
         {
             schema, template, profile.Brand, toolOrientation = orientation, toolLengthMm = toolLength,
+            calibrationImported, calibrationConversion,
             matrixLayout = "rowMajor", vectorConvention = "column", tcpInOwner, tcpVisualInConnector, templateEdits, frameEdit,
-            notes = new[]
-            {
-                "templateEdits меняет только существующие числовые поля ToolData штатного шаблона. Сверьте пути через inspect_kinematic_template.",
-                "frameEdit задаёт вычисленную позу относительно родителя узла в явном дереве. Поворот и длина уже учтены.",
-                "tcpVisualInConnector дополнительно учитывает правила размещения модели для марки робота."
-            }
+            notes
         };
+    }
+
+    private static (double[] Position, double[] Angles) ReadCalibration(Profile profile, JsonElement calibration)
+    {
+        const string path = "tcp.calibration";
+        var fields = KinematicTree.Fields(calibration, path,
+            ["calibrationType", "id", "connectionId", "createdAtTimestamp", "updatedAtTimestamp",
+             "dx", "dy", "dz", "x", "y", "z", "X", "Y", "Z", .. CalibrationMatrixKeys,
+             .. CalibrationMatrixKeys.Select(key => key.ToUpperInvariant())]);
+        var type = fields["calibrationType"];
+        string? kind = type.ValueKind switch
+        {
+            JsonValueKind.String => type.GetString(),
+            JsonValueKind.Number when type.TryGetInt32(out int code) => code == 0 ? "TCP" : code == 1 ? "FRAME" : null,
+            _ => null
+        };
+        if (kind == "FRAME") throw Error("FRAME calibration is not a TCP result");
+        if (kind != "TCP") throw Error("expected calibrationType TCP or 0");
+
+        double Read(params string[] names)
+        {
+            var supplied = names.Where(name => fields[name].ValueKind != JsonValueKind.Undefined).ToArray();
+            if (supplied is not [var name]) throw Error(path + "." + names[0] + " requires exactly one value");
+            return KinematicSettings.Number(fields[name], path + "." + name);
+        }
+
+        double[] position = [Read("dx", "x", "X"), Read("dy", "y", "Y"), Read("dz", "z", "Z")];
+        var matrix = new double[16];
+        matrix[15] = 1;
+        for (int i = 0; i < CalibrationMatrixKeys.Length; i++)
+        {
+            string key = CalibrationMatrixKeys[i];
+            matrix[i + i / 3] = Read(key, key.ToUpperInvariant());
+        }
+        if (!AssemblyTools.IsRigid(matrix, 1e-6)) throw Error(path + " requires a proper rotation matrix");
+        if (profile.Brand == "Abb") return (position, QuaternionComponents(matrix));
+
+        // TcpTransforms reads the non-quaternion calibration rows as columns.
+        var transposed = Transpose(matrix);
+        if (profile.Brand == "Universal") return (position, CalibrationXyz(transposed));
+        // Intrinsic ZYX and extrinsic XYZ share the same decomposition. MM19
+        // presents the components in ABC and WPR field order, respectively.
+        var zyx = CalibrationZyx(transposed);
+        return (position, profile.Brand == "Kuka" ? zyx : [zyx[2], zyx[1], zyx[0]]);
+    }
+
+    private static double[] CalibrationZyx(double[] matrix)
+    {
+        double hypot = double.Hypot(matrix[9], matrix[10]);
+        double middle = Math.Atan2(-matrix[8], hypot) * Degrees;
+        if (hypot >= CalibrationSingularity)
+            return [Math.Atan2(matrix[4], matrix[0]) * Degrees, middle, Math.Atan2(matrix[9], matrix[10]) * Degrees];
+        var unmixed = KinematicPoses.Multiply(matrix, Turn([0, 1, 0], -middle));
+        return [Math.Atan2(unmixed[4], unmixed[0]) * Degrees, middle, 0];
+    }
+
+    private static double[] CalibrationXyz(double[] matrix)
+    {
+        double hypot = double.Hypot(matrix[0], matrix[1]);
+        double middle = Math.Atan2(matrix[2], hypot) * Degrees;
+        if (hypot >= CalibrationSingularity)
+            return [Math.Atan2(-matrix[6], matrix[10]) * Degrees, middle, Math.Atan2(-matrix[1], matrix[0]) * Degrees];
+        var unmixed = KinematicPoses.Multiply(matrix, Turn([0, 1, 0], -middle));
+        return [Math.Atan2(unmixed[9], unmixed[5]) * Degrees, middle, 0];
+    }
+
+    private static double[] QuaternionComponents(double[] matrix)
+    {
+        double trace = matrix[0] + matrix[5] + matrix[10];
+        if (trace > 0)
+        {
+            double root = 2 * Math.Sqrt(1 + trace);
+            return [(matrix[9] - matrix[6]) / root, (matrix[2] - matrix[8]) / root,
+                (matrix[4] - matrix[1]) / root, root / 4];
+        }
+        // Match MM19's dominant diagonal and its tie order for half turns.
+        int axis = matrix[0] > matrix[5] && matrix[0] > matrix[10] ? 0 : matrix[5] > matrix[10] ? 1 : 2;
+        int second = (axis + 1) % 3, third = (axis + 2) % 3;
+        double scale = 2 * Math.Sqrt(1 + matrix[5 * axis] - matrix[5 * second] - matrix[5 * third]);
+        var components = new double[4];
+        components[axis] = scale / 4;
+        components[second] = (matrix[4 * axis + second] + matrix[4 * second + axis]) / scale;
+        components[third] = (matrix[4 * axis + third] + matrix[4 * third + axis]) / scale;
+        components[3] = (matrix[4 * third + second] - matrix[4 * second + third]) / scale;
+        return components;
     }
 
     private static double[] Vector(JsonElement value, string key, int length)
@@ -182,12 +288,11 @@ internal static class KinematicTcp
     private static double[] Euler(double[] matrix)
     {
         double cosY = double.Hypot(matrix[0], matrix[4]);
-        const double degrees = 180 / Math.PI;
         return
         [
-            (cosY > 1e-12 ? Math.Atan2(matrix[9], matrix[10]) : Math.Atan2(-matrix[6], matrix[5])) * degrees,
-            Math.Atan2(-matrix[8], cosY) * degrees,
-            (cosY > 1e-12 ? Math.Atan2(matrix[4], matrix[0]) : 0) * degrees
+            (cosY > 1e-12 ? Math.Atan2(matrix[9], matrix[10]) : Math.Atan2(-matrix[6], matrix[5])) * Degrees,
+            Math.Atan2(-matrix[8], cosY) * Degrees,
+            (cosY > 1e-12 ? Math.Atan2(matrix[4], matrix[0]) : 0) * Degrees
         ];
     }
 

@@ -104,6 +104,13 @@ internal static partial class KinematicTemplateEditor
 
             foreach (var a in e.Attributes())
             {
+                if (a.Name == "IsClonedByNode" && Identifier().IsMatch(a.Value) &&
+                    e.Ancestors().Contains(machine.Element("Schema")!))
+                {
+                    KinematicClones.Donor(e);
+                    continue;
+                }
+                if (KinematicLatheConnectors.IsConnectorAttribute(e, a)) continue;
                 if (KinematicFloor.IsActivation(e, a)) continue;
                 if (a.Name == "DefaultValue" && key is "LineColor" or "TextColor" &&
                     Type(e) == "String" && e.Parent?.Parent is { } drawing && Id(drawing) == "DrawingDimensions" &&

@@ -68,7 +68,7 @@ public static partial class OsdTools
                 NonlinearDrives = DescribeDrives(tree, reports)
             };
         }
-        var fields = KinematicTree.Fields(definition, "definition", "name", "template", "images", "axes", "collisionPairs", "hulls", "machineDimensions", "holders", "submachines", "toolChange", "edits", "properties", "floorCS", "assembly", "leads", "drawingDimensions", "visual");
+        var fields = KinematicTree.Fields(definition, "definition", "name", "template", "images", "axes", "collisionPairs", "hulls", "machineDimensions", "holders", "submachines", "toolChange", "edits", "properties", "floorCS", "assembly", "leads", "drawingDimensions", "visual", "latheConnectors");
         var template = KinematicTree.Fields(fields["template"], "template", "path", "standard", "sha256", "expand", "baseSha256");
         string hash = KinematicTree.ReadText(template["sha256"], "template.sha256");
         if (template["standard"].ValueKind != JsonValueKind.Undefined)
@@ -174,6 +174,7 @@ public static partial class OsdTools
         }
         if (type == "AbstractMachine" && (folder.Length == 0 || fields["template"].TryGetProperty("baseSha256", out _)))
             KinematicStandard.BindMillingImages(schema, fields["images"]);
+        KinematicClones.BindLinked(schema, bindings, available);
         var hulls = new Dictionary<string, (string Path, string Hash)>(StringComparer.Ordinal);
         if (fields["hulls"].ValueKind != JsonValueKind.Undefined)
         {
@@ -221,6 +222,7 @@ public static partial class OsdTools
         ApplyAxes(machine, state, fields["axes"], type == "AbstractMachine");
         KinematicSettings.ToolChange(machine, fields["toolChange"]);
         KinematicCollisions.Apply(machine, definition);
+        KinematicLatheConnectors.Apply(machine, fields["latheConnectors"]);
         KinematicDrawing.Apply(schema, fields["drawingDimensions"]);
         KinematicVisual.Apply(machine, fields["visual"]);
         KinematicLeads.Apply(machine, fields["leads"]);

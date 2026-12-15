@@ -46,7 +46,8 @@ public static partial class OsdTools
             if (id == "Schema") return schema;
             var node = id.Contains('/') ? BranchAtPath(schema, id) :
                 schema.Descendants().Where(n => IsBranchElement(n) && Id(n) == id).ToArray() is [var match] ? match : null;
-            if (node == null || node.Attribute("IsFloor") != null) throw Error("missing, ambiguous or protected node " + id);
+            if (node == null || node.Attribute("IsFloor") != null || node.Attribute("IsClonedByNode") != null ||
+                KinematicLatheConnectors.IsNativeConnector(node)) throw Error("missing, ambiguous or protected node " + id);
             return node;
         }
 
@@ -87,6 +88,7 @@ public static partial class OsdTools
                     "image" => ["op", "id", "enabled"],
                     "visibility" => ["op", "id", "holder"],
                     "clone" => ["op", "id", "count", "center"],
+                    "linkedCopies" => ["op", "id", "count"],
                     _ => throw Error("unknown op " + op)
                 };
                 var f = KinematicTree.Fields(edit, "edits." + op, keys);
@@ -156,12 +158,13 @@ public static partial class OsdTools
                 var branch = WithFrame(node);
                 if (driveNodes.Contains(branch) || op == "remove" && branch.Descendants().Any(driveNodes.Contains))
                     throw Error("set the drive geometry in edits.add.nodes");
-                if (op == "clone")
+                if (op is "clone" or "linkedCopies")
                 {
                     if (branch.Parent == null || branch.Parent != schema && !IsBranchElement(branch.Parent))
                         throw Error("missing clone parent");
                     foreach (var e in branch.Ancestors().TakeWhile(n => n != machine)) affectedParents.Add(Id(e));
-                    KinematicClones.Apply(schema, branch, f, removed);
+                    if (op == "linkedCopies") KinematicClones.Linked(schema, branch, f["count"], removed);
+                    else KinematicClones.Apply(schema, branch, f, removed);
                     continue;
                 }
                 if (op == "axis") EditAxis(node, f);
