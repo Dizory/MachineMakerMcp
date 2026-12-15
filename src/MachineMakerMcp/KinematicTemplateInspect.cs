@@ -63,11 +63,12 @@ public static partial class OsdTools
         }
         Visit(machine, "", 0);
         string? Value(XElement e, string key) => (string?)e.Element(key)?.Attribute("DefaultValue");
-        bool IsNode(XElement e) => e == schema || IsBranchElement(e) || e.Element("ImageFile") != null;
+        bool IsNode(XElement e) => e == schema || IsBranchElement(e) && !KinematicLatheConnectors.IsNativeConnector(e) || e.Element("ImageFile") != null;
         return new
         {
             format = "mm.template-inspection/1", template,
             name = Value(machine, "Name"), xmlType = TemplateXmlType(machine),
+            latheConnectors = KinematicLatheConnectors.Describe(machine),
             drawingDimensions = KinematicDrawing.Describe(schema), visual = KinematicVisual.Describe(machine),
             leads = KinematicLeads.Describe(machine),
             floorCS = KinematicFloor.Describe(machine), assembly = KinematicAssembly.Describe(machine),
@@ -78,6 +79,7 @@ public static partial class OsdTools
                 parent = n.Ancestors().FirstOrDefault(IsNode) is { } p ? KinematicCollisions.Id(p) : null,
                 path = expandedStandard ? string.Join('/', n.AncestorsAndSelf().TakeWhile(e => e != machine)
                     .Reverse().Select(KinematicCollisions.Id)) : null,
+                clonedBy = (string?)n.Attribute("IsClonedByNode"),
                 visibleWithTool = (string?)n.Element("VisualProperties")?.Element("Visible")?.Attribute("VisToolHolderID"),
                 applications = n.Elements().FirstOrDefault(e => KinematicCollisions.Id(e) == "SupportedToolTypes")?.Elements()
                     .Where(e => bool.TryParse((string?)e.Attribute("DefaultValue"), out bool active) && active)

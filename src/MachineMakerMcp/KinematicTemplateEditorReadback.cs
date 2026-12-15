@@ -39,7 +39,7 @@ internal static partial class KinematicTemplateEditor
         // MachineCore folds a holder's positioning frame into the connection place.
         // A frame containing other mechanism nodes must still be restored as a node.
         static bool IsNode(XElement e) => Type(e) is "TMachineAxis" or "TToolAxisX" or "TToolAxisY" or "TToolAxisZ" ||
-            Type(e) == "TMachineNode" && (string?)e.Attribute("IsFloor") != "True" &&
+            Type(e) == "TMachineNode" && (string?)e.Attribute("IsFloor") != "True" && !KinematicLatheConnectors.IsNativeConnector(e) &&
             (!e.Elements().Any(c => Type(c) == "TWorkpieceHolderNode") ||
                 e.Elements().Any(c => Type(c) is "TMachineNode" or "TMachineAxis"));
         // MachineCore uses the caption for Name. Match by actual parent and
@@ -51,6 +51,30 @@ internal static partial class KinematicTemplateEditor
         foreach (var expected in schema.Descendants().Where(IsNode))
         {
             object parent = Resolve(Owner(expected));
+            if (expected.Attribute("IsClonedByNode") != null)
+            {
+                var donor = KinematicClones.Donor(expected);
+                object original = Resolve(donor);
+                var siblings = donor.ElementsAfterSelf().Where(n => (string?)n.Attribute("IsClonedByNode") == Id(donor)).ToArray();
+                var copies = ((IEnumerable)mechanism.GetClonedNodesByNode((dynamic)original)).Cast<object>().ToArray();
+                if (copies.Length != siblings.Length) throw new InvalidDataException(unsupported);
+                object copy = copies[Array.IndexOf(siblings, expected)];
+                // MachineCore stores the generated copies in ClonedNodesDictionary, separately from Nodes.
+                dynamic linked = copy;
+                if (!ReferenceEquals(linked.GetParent(), parent) || !linked.IsClonedNode ||
+                    matches.Values.Any(n => ReferenceEquals(n, copy))) throw new InvalidDataException(unsupported);
+                var pose = KinematicClones.Matrix(expected);
+                dynamic actual = linked.Location.MatrixD;
+                for (int i = 0; i < 12; i++)
+                {
+                    double v = actual[i / 4, i % 4];
+                    if (!double.IsFinite(v) || Math.Abs(v - pose[i]) > 1e-6 * Math.Max(1, Math.Abs(pose[i])))
+                        throw new InvalidDataException(unsupported);
+                }
+                if (candidates.RemoveAll(c => ReferenceEquals(c.Node, copy)) == 0) count++;
+                matches.Add(expected, copy);
+                continue;
+            }
             string caption = (string?)expected.Attribute("Caption") ?? "";
             string? parameter = Value(expected, "ParameterName");
             var field = parameter is { Length: > 0 } ? state.Elements().SingleOrDefault(e => Id(e) == parameter) : null;

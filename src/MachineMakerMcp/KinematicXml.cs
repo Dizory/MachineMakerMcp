@@ -189,6 +189,7 @@ internal static class KinematicXml
         KinematicSubmachines.Append(machine, tree, definition);
         KinematicCollisions.Apply(machine, definition, tree);
         tree.Equipment.Apply(elements, guid);
+        if (definition.TryGetProperty("latheConnectors", out var connectors)) KinematicLatheConnectors.Apply(machine, connectors, allowSelector: true);
         if (definition.TryGetProperty("drawingDimensions", out var drawing)) KinematicDrawing.Apply(schema, drawing);
         if (definition.TryGetProperty("visual", out var visual)) KinematicVisual.Apply(machine, visual);
         if (definition.TryGetProperty("leads", out var leads)) KinematicLeads.Apply(machine, leads);
