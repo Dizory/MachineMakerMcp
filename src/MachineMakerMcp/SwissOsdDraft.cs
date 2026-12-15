@@ -49,6 +49,23 @@ internal static class SwissOsdDraft
     internal sealed record Job(byte[] Manifest, byte[][] Images, JsonElement Setup, JsonElement AssemblyToX1,
         JsonElement Bindings);
 
+    // Both paths have already validated the setup and built the same local placement plan.
+    internal sealed class XmlParameters(JsonElement setup)
+    {
+        internal double Initial { get; } = setup.GetProperty("initialDeg").GetDouble();
+        internal double Design { get; } = setup.GetProperty("designDeg").GetDouble();
+        internal double Thickness { get; } = setup.GetProperty("thicknessMm").GetDouble();
+        internal double[] Center { get; } = setup.GetProperty("centerInX1Mm").EnumerateArray()
+            .Select(v => v.GetDouble()).ToArray();
+
+        internal IEnumerable<string> PrecisionErrors(SwissTools.HolderPositions holders)
+        {
+            if (!SwissWorker.SupportedAngles(Initial, Design)) yield return SwissWorker.PrecisionError;
+            if (!SwissWorker.SupportedDimensions(Center, Thickness)) yield return SwissWorker.DimensionPrecisionError;
+            if (!SwissWorker.SupportedHolders(holders)) yield return SwissWorker.HolderPrecisionError;
+        }
+    }
+
     internal static SwissWorker.Plan Prepare(Job job, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -65,15 +82,9 @@ internal static class SwissOsdDraft
         var plan = SwissTools.BuildOsdLocalPlan(job.Setup, job.AssemblyToX1, job.Bindings, Parts, matrices);
         if (plan.Placements[0].Branch != "fixed" || plan.Placements[1].Branch != "rotating")
             throw new McpException(ProfileError);
-        double initial = job.Setup.GetProperty("initialDeg").GetDouble();
-        double design = job.Setup.GetProperty("designDeg").GetDouble();
-        double thickness = job.Setup.GetProperty("thicknessMm").GetDouble();
-        double[] center = job.Setup.GetProperty("centerInX1Mm").EnumerateArray().Select(v => v.GetDouble()).ToArray();
-        if (!SwissWorker.SupportedAngles(initial, design)) throw new McpException(SwissWorker.PrecisionError);
-        if (!SwissWorker.SupportedDimensions(center, thickness))
-            throw new McpException(SwissWorker.DimensionPrecisionError);
-        if (!SwissWorker.SupportedHolders(plan.Setup.Holders))
-            throw new McpException(SwissWorker.HolderPrecisionError);
+        var xml = new XmlParameters(job.Setup);
+        if (xml.PrecisionErrors(plan.Setup.Holders).FirstOrDefault() is { } error)
+            throw new McpException(error);
 
         var images = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         for (int i = 0; i < Parts.Length; i++)
@@ -81,6 +92,6 @@ internal static class SwissOsdDraft
             var part = plan.Placements[i];
             images.Add(part.ParentId, OsdRigid.SetPose(job.Images[i], part.LocalMatrixRowMajor, token));
         }
-        return new(initial, design, center, thickness, plan.Placements, images, plan.Setup);
+        return new(xml.Initial, xml.Design, xml.Center, xml.Thickness, plan.Placements, images, plan.Setup);
     }
 }

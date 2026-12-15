@@ -35,7 +35,9 @@ public static partial class OsdTools
     [McpServerTool(Name = "create_swiss_osd_images", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Подготовить AxisX1.osd и AxisB.osd для Swiss Type A (X2 - Y) в новом временном каталоге. " +
         "По умолчанию два вхождения с OSD в mm.assembly/1, исходные позы в assembly-zero, мм. " +
-        "Сохраняет Snap и пустые модели. Локальная Matrix уже записана. Без XML, MachineCore и CAM.")]
+        "Сохраняет Snap и пустые модели. Локальная Matrix уже записана. Без XML, MachineCore и CAM. " +
+        "Если значения setup потеряют точность при записи XML, xmlPrecisionErrors перечислит причины. " +
+        "Для расчёта OSD используются исходные значения.")]
     public static Task<string> CreateSwissOsdImages(
         [Description("Локальный путь к *.mm.json. Для всех моделей нужен SHA-256.")] string path,
         [Description("SHA-256 исходных байтов манифеста.")] string manifestSha256,
@@ -272,8 +274,11 @@ public static partial class OsdTools
                 manifestSha256, directory = output.Path, temporary = true, images, document.Diagnostics,
                 machineCoreVerified = false, camVerified = false, motionChecked = false, chChecked = false
             };
-            if (holders is null && heads is null) return imageResult;
+            var precisionErrors = new SwissOsdDraft.XmlParameters(setup).PrecisionErrors(plan.Setup.Holders).ToArray();
+            if (holders is null && heads is null && precisionErrors.Length == 0) return imageResult;
             var details = JsonSerializer.SerializeToNode(imageResult, JsonSerializerOptions.Web)!.AsObject();
+            if (precisionErrors.Length != 0)
+                details["xmlPrecisionErrors"] = JsonSerializer.SerializeToNode(precisionErrors);
             if (heads != null)
             {
                 if (swissHeadAnglesDeg is null)

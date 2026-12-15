@@ -15,6 +15,42 @@ public sealed class SwissOsdImageTests
     private const int PointSnapSize = 49;
     private static readonly double[] SourcePose = [1,0,0,3, 0,1,0,-7, 0,0,1,11, 0,0,0,1];
 
+    [Theory]
+    [InlineData(0.1, 0.1, 0.1, 0.1, "SWISS_ANGLE_PRECISION")]
+    [InlineData(45.25, 0, 0.0005, 0.1, "SWISS_DIMENSION_PRECISION")]
+    [InlineData(45.25, 0, 0.1, 0.123456789, "SWISS_HOLDER_PRECISION")]
+    [InlineData(45.25, 0.1, 0.0005, 0.123456789,
+        "SWISS_ANGLE_PRECISION,SWISS_DIMENSION_PRECISION,SWISS_HOLDER_PRECISION")]
+    [InlineData(45.25, 0, 0.1, 0.1, "")]
+    public async Task ImagesReportXmlPrecisionWithoutChangingTheRequestedPose(
+        double initial, double design, double centerX, double latheX, string errors)
+    {
+        using var package = new Package();
+        var setup = JsonSerializer.SerializeToElement(new
+        {
+            initialDeg = initial, designDeg = design, centerInX1Mm = new[] { centerX, -2, 5 }, thicknessMm = 7,
+            holderPositionsMm = new { lathe7 = new[] { latheX, 2, 3 }, axial11 = new[] { 4, 5, 6 } }
+        });
+        var (_, pose) = Inputs(0, 0, false);
+        using var images = new Output(await OsdTools.CreateSwissOsdImages(package.ManifestPath, package.Pin,
+            setup, pose, Bindings("fixed"), swissHeadAnglesDeg: [initial]));
+        var head = images.Root.GetProperty("swissHeads")[0];
+        Assert.Equal(initial - design, head.GetProperty("effectiveDeg").GetDouble());
+        Assert.Equal(-latheX, head.GetProperty("holders").GetProperty("lathe7")[7].GetDouble());
+        Assert.Equal(2, images.Root.GetProperty("images").GetArrayLength());
+        Assert.False(images.Root.GetProperty("machineCoreVerified").GetBoolean());
+        if (errors.Length == 0)
+        {
+            Assert.False(images.Root.TryGetProperty("xmlPrecisionErrors", out _));
+            return;
+        }
+        var expected = errors.Split(',');
+        Assert.Equal(expected, images.Root.GetProperty("xmlPrecisionErrors").EnumerateArray()
+            .Select(item => item.GetString()));
+        var error = Assert.Throws<McpException>(() => SwissControlPair.Prepare(new(setup, false, []), default));
+        Assert.Equal(expected[0], error.Message);
+    }
+
     [Fact]
     public void SkeletonUsesOnlyThePinnedPairAndKeepsManualBSettings()
     {
