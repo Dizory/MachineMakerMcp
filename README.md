@@ -825,9 +825,13 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 ### Ручная B на пакете OSD
 
-`preview_swiss_osd_package(path, manifestSha256, setup, assemblyToX1, bindings, holderSnaps?)` рассчитывает статические позы Swiss Type A (X2 - Y) без MachineMaker. Используйте исходный пакет в мм при равных углах. Matrix каждого OSD должна размещать его геометрию в общей системе сборки. Параметры `setup` те же, что у `preview_swiss_manual_b`. Объект `assemblyToX1` содержит `frame="X1"`, `units="mm"` и жёсткую `matrixRowMajor`. Передайте до 256 привязок `{nodeId,branch}`, по одной на каждое вхождение с моделью.
+`preview_swiss_osd_package(path, manifestSha256, setup, assemblyToX1, bindings, holderSnaps?, basePose?)` рассчитывает статические позы Swiss Type A (X2 - Y) без MachineMaker. Используйте исходный пакет в мм при равных углах. Matrix каждого OSD должна размещать его геометрию в общей системе сборки. Параметры `setup` те же, что у `preview_swiss_manual_b`. Объект `assemblyToX1` содержит `frame="X1"`, `units="mm"` и жёсткую `matrixRowMajor`. Передайте до 256 привязок `{nodeId,branch}`, по одной на каждое вхождение с моделью.
 
 Ветка `fixed` остаётся на AxisX1, ветка `rotating` следует за AxisB. `neutralMatrixRowMajor` равна произведению assemblyToX1 и Matrix файла, `matrixRowMajor` даёт итоговую позу в X1 при разнице углов initialDeg − designDeg. В `snapPreview` показаны первые восемь привязок в X1. Для следующего угла используйте исходный пакет. Расчёт не создаёт XML и не проверяет движение в CAM.
+
+Для размещения всех деталей головки относительно основания добавьте `basePose` с теми же полями, что у [preview_swiss_manual_b](#положение-головки-в-системе-основания). В `basePose.placements` для каждого вхождения в порядке манифеста возвращаются `nodeId`, `parentId`, `branch` и `matrixRowMajor`. Эта матрица переводит локальные точки исходного OSD прямо в Base. В ней уже учтены Matrix файла, поза сборки, положение ручной B и переносы осей. На верхнем уровне `placements` остаётся в X1.
+
+При одновременном выборе `holderSnaps` смотрите точки модели в `basePose.selectedPoints.lathe7` и `basePose.selectedPoints.axial11`. Матрицы `basePose.lathe7ToBase` и `basePose.axial11ToBase` показывают положения гнёзд для исходного `setup`. Чтобы посмотреть гнёзда в выбранных точках, после проверки округления повторите запрос с `setup.holderPositionsMm` из `holderSelection.localization.xmlCandidate` и без `holderSnaps`. Параметр `basePose` применяется только при просмотре. Не переносите его в создание OSD и сборку XML.
 
 ### Центры крепления по точкам Snap
 

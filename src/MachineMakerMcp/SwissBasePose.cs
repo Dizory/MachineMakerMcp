@@ -5,10 +5,33 @@ namespace MachineMakerMcp;
 
 public static partial class SwissTools
 {
+    internal const string BasePoseDescription = "Необязательно, статическая поза в системе основания. " +
+        "Укажите frame=Base, units=mm, x1ToBaseAtHome (жёсткая матрица 4×4 по строкам), " +
+        "абсолютные x1Mm, y1Mm и expectedAxes с полными строками Base → Y1 → X1 из спецификации, " +
+        "включая home, design, scale=1, inverted=false. " +
+        "Матрицы X1, B и гнёзд №7 и №11 в Base вернутся отдельно в basePose.";
+
     private sealed record BasePoseRequest(string Frame, string Units, double[] X1ToBaseAtHome,
         double X1Mm, double Y1Mm, JsonElement ExpectedAxes);
 
-    private static object HeadInBase(ManualB head, JsonElement input)
+    internal sealed record HeadBasePose(string Frame, string Units, double X1Mm, double Y1Mm,
+        double[] OffsetFromHomeMm, double[] X1ToBase, double[] AxisBToBase, double[] Lathe7ToBase,
+        double[] Axial11ToBase)
+    {
+        public bool CamVerified => false;
+        public bool MotionChecked => false;
+        public bool ChChecked => false;
+
+        internal double[] PlaceImage(double[] osdToX1) => ComposeInBase(X1ToBase, osdToX1);
+
+        internal HolderPoints PlacePoints(HolderPoints points)
+        {
+            try { return new(Frame, Units, TransformPoint(X1ToBase, points.Lathe7), TransformPoint(X1ToBase, points.Axial11)); }
+            catch (McpException ex) when (ex.Message == "POSE_MATRIX") { throw new McpException("SWISS_BASE_RANGE"); }
+        }
+    }
+
+    internal static HeadBasePose HeadInBase(ManualB head, JsonElement input)
     {
         BasePoseRequest request;
         try { request = input.Deserialize<BasePoseRequest>(Input) ?? throw new JsonException(); }
@@ -23,20 +46,14 @@ public static partial class SwissTools
         if (!x1ToBase.All(double.IsFinite)) throw new McpException("SWISS_BASE_RANGE");
 
         // The socket matrices already include their block and B transforms in X1.
-        try
-        {
-            return new
-            {
-                request.Frame, request.Units, request.X1Mm, request.Y1Mm, offsetFromHomeMm = offset,
-                x1ToBase, axisBToBase = ApplyRotation(x1ToBase, head.AxisB),
-                lathe7ToBase = ApplyRotation(x1ToBase, head.Lathe7),
-                axial11ToBase = ApplyRotation(x1ToBase, head.Axial11),
-                camVerified = false, motionChecked = false, chChecked = false
-            };
-        }
-        catch (McpException ex) when (ex.Message == "POSE_MATRIX")
-        {
-            throw new McpException("SWISS_BASE_RANGE");
-        }
+        return new(request.Frame, request.Units, request.X1Mm, request.Y1Mm, offset, x1ToBase,
+            ComposeInBase(x1ToBase, head.AxisB), ComposeInBase(x1ToBase, head.Lathe7),
+            ComposeInBase(x1ToBase, head.Axial11));
+    }
+
+    private static double[] ComposeInBase(double[] x1ToBase, double[] pose)
+    {
+        try { return ApplyRotation(x1ToBase, pose); }
+        catch (McpException ex) when (ex.Message == "POSE_MATRIX") { throw new McpException("SWISS_BASE_RANGE"); }
     }
 }

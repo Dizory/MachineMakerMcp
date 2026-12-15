@@ -46,10 +46,14 @@ public static partial class OsdTools
         [Description("Массив {nodeId,branch} по всем вхождениям с OSD. branch равна fixed или rotating.")]
         JsonElement bindings, CancellationToken cancellationToken = default,
         [Description(HolderSnapDescription)]
-        JsonElement? holderSnaps = null) => Run(cancellationToken, async () =>
+        JsonElement? holderSnaps = null,
+        [Description(SwissTools.BasePoseDescription + " В basePose.placements указаны матрицы из OSD в Base. " +
+            "При выборе holderSnaps в basePose.selectedPoints видны выбранные точки без замены гнёзд setup.")]
+        JsonElement? basePose = null) => Run(cancellationToken, async () =>
     {
         var selection = ReadHolderSnaps(holderSnaps, setup);
         var manual = SwissTools.CalculateManualB(setup);
+        var head = basePose is { } input ? SwissTools.HeadInBase(manual, input) : null;
         var (_, document, models) = await ReadPackage(path, manifestSha256, "assembly-zero",
             cancellationToken, sampleSnaps: true, selectedSnaps: selection?.Picks);
         var occurrences = document.Nodes.Where(n => n.Model != null).ToArray();
@@ -76,13 +80,30 @@ public static partial class OsdTools
             manifestSha256, manual.EffectiveDeg, manual.AxisB, placements, document.Diagnostics,
             camVerified = false, motionChecked = false, chChecked = false
         };
-        if (selection is null) return result;
+        if (selection is null && head is null) return result;
 
-        var holders = ResolveHolderSnaps(setup, selection, placements.Select(p =>
-            new HolderOccurrence(p.nodeId, p.branch, p.parentId, models[p.Model!], p.matrixRowMajor, p.SnapPreview)));
         var response = JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web)!.AsObject();
-        response["holderSelection"] = JsonSerializer.SerializeToNode(
-            new { holderSnaps = selection, holders.Points, holders.Localization }, JsonSerializerOptions.Web);
+        ResolvedHolders? holders = null;
+        if (selection != null)
+        {
+            holders = ResolveHolderSnaps(setup, selection, placements.Select(p =>
+                new HolderOccurrence(p.nodeId, p.branch, p.parentId, models[p.Model!], p.matrixRowMajor, p.SnapPreview)));
+            response["holderSelection"] = JsonSerializer.SerializeToNode(
+                new { holderSnaps = selection, holders.Points, holders.Localization }, JsonSerializerOptions.Web);
+        }
+        if (head != null)
+        {
+            var pose = JsonSerializer.SerializeToNode(head, JsonSerializerOptions.Web)!.AsObject();
+            // Both the placed OSDs and the selected SnapPoints are already at the requested B angle in X1.
+            pose["placements"] = JsonSerializer.SerializeToNode(placements.Select(p => new
+            {
+                p.nodeId, p.parentId, p.branch, matrixRowMajor = head.PlaceImage(p.matrixRowMajor)
+            }), JsonSerializerOptions.Web);
+            if (holders != null)
+                pose["selectedPoints"] = JsonSerializer.SerializeToNode(
+                    head.PlacePoints(holders.Points), JsonSerializerOptions.Web);
+            response["basePose"] = pose;
+        }
         return response;
     });
 

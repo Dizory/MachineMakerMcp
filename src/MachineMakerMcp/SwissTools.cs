@@ -52,10 +52,7 @@ public static partial class SwissTools
             "Необязательный объект holderPositionsMm содержит lathe7 и axial11, по три координаты в мм " +
             "в локальной системе соответствующего блока. Если объект опущен, обе позиции равны [1, 2, 3].")]
         JsonElement setup,
-        [Description("Необязательно, статическая поза в системе основания. Укажите frame=Base, units=mm, " +
-            "x1ToBaseAtHome (жёсткая матрица 4×4 по строкам), абсолютные x1Mm, y1Mm и expectedAxes " +
-            "с полными строками Base → Y1 → X1 из спецификации, включая home, design, scale=1, inverted=false. " +
-            "Матрицы X1, B и гнёзд №7 и №11 в Base вернутся отдельно в basePose.")]
+        [Description(BasePoseDescription)]
         JsonElement? basePose = null)
     {
         var result = CalculateManualB(setup);
