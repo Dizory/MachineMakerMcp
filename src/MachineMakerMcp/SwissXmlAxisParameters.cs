@@ -22,16 +22,17 @@ public static partial class OsdTools
     {
         string[] axes = ["X1", "Y1", "Z1", "C1", "X2", "Y2", "Z2", "C2", "B"];
         var state = Direct(machine, "MachineStateParameters", out var conflict);
-        if (conflict || state is null)
-            return axes.Select(axis => new XmlAxisParameter(axis, conflict ? "ambiguous" : "missing")).ToArray();
         var dimensions = Direct(machine, "MachineDimensions", out _);
-        return axes.Select(axis => Read(state, dimensions, axis)).ToArray();
+        return axes.Select(Read).ToArray();
 
-        XmlAxisParameter Read(XElement state, XElement? dimensions, string axis)
+        XmlAxisParameter Read(string axis)
         {
-            var block = Direct(state, $"Axis{axis}Pos", out var ambiguous);
-            if (ambiguous) return new(axis, "ambiguous");
-            // Swiss Type A stores the Y2 switch outside the numeric parameters.
+            var ambiguous = conflict;
+            var block = state is null ? null : Direct(state, $"Axis{axis}Pos", out ambiguous);
+            if (!standalone && (state is null || ambiguous))
+                return new(axis, ambiguous ? "ambiguous" : "missing");
+
+            // In a standalone audit, B and Y2 switches survive missing or ambiguous numeric blocks.
             // These declarations say nothing about enforcement of travel limits.
             var flag = axis switch
             {
@@ -41,7 +42,7 @@ public static partial class OsdTools
                 "X1" or "Y1" or "X2" or "Z1" or "Z2" when block != null => Direct(block, "Enabled", out _),
                 _ => null
             };
-            var values = ReadNumbers(block, axis);
+            var values = ambiguous ? new XmlAxisParameter(axis, "ambiguous") : ReadNumbers(block, axis);
             // A requested write needs affirmative evidence. The ordinary audit remains descriptive.
             if (requireLinearSettings && axis is not ("B" or "C1" or "C2") && block != null)
             {

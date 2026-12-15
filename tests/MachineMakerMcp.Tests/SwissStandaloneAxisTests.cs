@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Xml.Linq;
 using ModelContextProtocol;
 
 namespace MachineMakerMcp.Tests;
@@ -116,4 +117,45 @@ public sealed class SwissStandaloneAxisTests : IDisposable
     }
 
     public void Dispose() => folder.Delete(true);
+}
+
+public sealed class SwissStandaloneAxisParameterTests
+{
+    private const string DisabledB = "<BAxis><Enabled DefaultValue='False'/></BAxis>";
+    private const string DisabledY2 = "<Y2Axis DefaultValue='False'/>";
+
+    [Theory]
+    [InlineData("", "missing")]
+    [InlineData("<MachineStateParameters/><MachineStateParameters/>", "ambiguous")]
+    [InlineData("<MachineStateParameters><AxisBPos/><AxisBPos/><AxisY2Pos/><AxisY2Pos/></MachineStateParameters>", "ambiguous")]
+    public void StandalonePreservesExplicitDisableWhenNumbersAreUnavailable(string state, string status)
+    {
+        var machine = XElement.Parse($"<SCType><MachineDimensions>{DisabledB}{DisabledY2}</MachineDimensions>{state}</SCType>");
+        var standalone = OsdTools.ReadSwissAxisParameters(machine, standalone: true);
+        var ordinary = OsdTools.ReadSwissAxisParameters(machine);
+
+        foreach (string axis in new[] { "B", "Y2" })
+        {
+            var expected = new OsdTools.XmlAxisParameter(axis, status);
+            Assert.Equal(expected with { ExplicitlyDisabled = true }, Assert.Single(standalone, row => row.Axis == axis));
+            Assert.Equal(expected, Assert.Single(ordinary, row => row.Axis == axis));
+        }
+    }
+
+    [Theory]
+    [InlineData("<MachineDimensions>" + DisabledB + DisabledB + DisabledY2 + "</MachineDimensions>", false, true)]
+    [InlineData("<MachineDimensions><BAxis><Enabled DefaultValue='False'/><Enabled DefaultValue='False'/></BAxis>"
+        + DisabledY2 + "</MachineDimensions>", false, true)]
+    [InlineData("<MachineDimensions>" + DisabledB + DisabledY2 + DisabledY2 + "</MachineDimensions>", true, false)]
+    [InlineData("<MachineDimensions>" + DisabledB + DisabledY2 + "</MachineDimensions><MachineDimensions/>", false, false)]
+    public void StandaloneRequiresAnUnambiguousDisableSwitch(string dimensions, bool bDisabled, bool y2Disabled)
+    {
+        var machine = XElement.Parse($"<SCType>{dimensions}</SCType>");
+        var rows = OsdTools.ReadSwissAxisParameters(machine, standalone: true);
+
+        Assert.Equal(new OsdTools.XmlAxisParameter("B", "missing") { ExplicitlyDisabled = bDisabled },
+            Assert.Single(rows, row => row.Axis == "B"));
+        Assert.Equal(new OsdTools.XmlAxisParameter("Y2", "missing") { ExplicitlyDisabled = y2Disabled },
+            Assert.Single(rows, row => row.Axis == "Y2"));
+    }
 }
