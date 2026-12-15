@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 using System.Xml.Linq;
 
 namespace MachineMakerMcp;
@@ -6,7 +7,11 @@ namespace MachineMakerMcp;
 public static partial class OsdTools
 {
     internal sealed record XmlAxisParameter(string Axis, string Status, double? Min = null, double? Max = null,
-        double? InitialValue = null);
+        double? InitialValue = null)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool ReversedLimits => Status == "ok" && Min > Max;
+    }
 
     // Direct declarations in the saved Type A XML, independent of ImageFile and inherited joint settings.
     private static XmlAxisParameter[] ReadSwissAxisParameters(XElement machine)

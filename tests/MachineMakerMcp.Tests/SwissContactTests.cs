@@ -132,8 +132,11 @@ public sealed class SwissContactTests : IDisposable
         Assert.Equal(axes.Length, changed.GetArrayLength());
         for (int i = 0; i < 7; i++) AssertXmlAxisUnavailable(original[i], "missing");
         AssertXmlAxisValues(original[7], 12.125, -3.5, 45.25);
+        Assert.True(original[7].GetProperty("reversedLimits").GetBoolean());
         AssertXmlAxisValues(changed[7], -150.125, 1.25, -0.0625);
+        Assert.False(changed[7].TryGetProperty("reversedLimits", out _));
         AssertXmlAxisValues(original[8], 0, 90, 0);
+        Assert.False(original[8].TryGetProperty("reversedLimits", out _));
         for (int i = 0; i < axes.Length; i++)
         {
             Assert.Equal(axes[i], changed[i].GetProperty("axis").GetString());
@@ -353,6 +356,7 @@ public sealed class SwissContactTests : IDisposable
     private static void AssertXmlAxisUnavailable(JsonElement axis, string status)
     {
         Assert.Equal(status, axis.GetProperty("status").GetString());
+        Assert.False(axis.TryGetProperty("reversedLimits", out _));
         foreach (string field in new[] { "min", "max", "initialValue" })
             Assert.Equal(JsonValueKind.Null, axis.GetProperty(field).ValueKind);
     }
