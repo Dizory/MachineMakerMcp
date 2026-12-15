@@ -50,7 +50,8 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
         if (!byId.ContainsKey("Base"))
             throw Error(context + ".nodes", "missing root node Base");
 
-        var ordered = ParentFirst(inputOrder, byId);
+        var ordered = KinematicDrive.Resolve(ParentFirst(inputOrder, byId), byId);
+        byId = ordered.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
         var depths = new Dictionary<string, int>();
         foreach (var node in ordered)
         {
@@ -62,7 +63,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
                  index < axis.Min || index > axis.Max || (axis.Stations != null && !double.IsInteger(index))))
                 throw Error(node.Id + ".toolAxisValue", "expected a valid position of toolAxis");
             foreach (var (key, reference) in node.FeedAxes)
-                if (!byId.TryGetValue(reference, out var feed) || feed.Id != reference || feed.Kind != "linear")
+                if (!byId.TryGetValue(reference, out var feed) || feed.Id != reference || feed.Kind != "linear" || feed.Drive != null)
                     throw Error(node.Id + "." + key, "expected a linear axis ID");
             if (node.Parent is { } parent && byId[parent].Kind is ("tool" or "workpiece"))
                 throw Error(node.Id, "holders must be leaf nodes");
@@ -73,7 +74,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
                 throw Error(node.Id, "origin frame ID is already in use");
             if (node.SpindleAxis is { } spindle)
             {
-                if (!byId.TryGetValue(spindle, out var rotary) || rotary.Kind != "rotary" || rotary.Id != spindle)
+                if (!byId.TryGetValue(spindle, out var rotary) || rotary.Kind != "rotary" || rotary.Id != spindle || rotary.Drive != null)
                     throw Error(node.Id + ".spindleAxis", "expected a rotary node ID");
                 var ancestor = node.Parent;
                 while (ancestor != null && ancestor != spindle) ancestor = byId[ancestor].Parent;
@@ -93,17 +94,19 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
     internal KinematicEquipment Equipment { get; private set; } = new();
     internal bool NativeSwiss { get; init; }
 
-    internal static KinematicTree ForPreview(JsonElement definition)
+    internal static KinematicTree ForPreview(JsonElement definition) => ForPreview(definition, out _);
+
+    internal static KinematicTree ForPreview(JsonElement definition, out System.Xml.Linq.XDocument xml)
     {
         if (definition.ValueKind == JsonValueKind.Object && definition.TryGetProperty("template", out _))
             throw new McpException("KINEMATIC_TEMPLATE_PREVIEW_UNAVAILABLE");
         if (definition.ValueKind == JsonValueKind.Object && definition.TryGetProperty("swiss", out _))
         {
-            KinematicSwiss.Build(definition, "Preview", Guid.Empty, out var axes);
+            xml = KinematicSwiss.Build(definition, "Preview", Guid.Empty, out var axes).Doc;
             return axes;
         }
         var tree = Parse(definition);
-        KinematicXml.Build(tree, definition, "Preview", Guid.Empty);
+        xml = KinematicXml.Build(tree, definition, "Preview", Guid.Empty);
         return tree;
     }
 
@@ -153,7 +156,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             "spindleAxis", "holderType", "rotation", "toolType", "increment", "hasBrake",
             "holderClass", "toolAxis", "externalSpindle", "scale", "parameterId", "unlimited",
             "stations", "toolAxisValue", "xAxis", "yAxis", "zAxis", "priority", "order", "rapidFeed",
-            "defaultClampId", "inverseRotationDirection", "supportShortestPathRotation");
+            "defaultClampId", "inverseRotationDirection", "supportShortestPathRotation", "drive");
         string id = ReadText(fields["id"], context + ".id");
         CheckId(id, context + ".id");
         context += $" ({id})";
@@ -180,7 +183,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             if (key switch
             {
                 "direction" or "address" or "min" or "max" or "home" or "design" or "control"
-                    or "increment" or "hasBrake" or "scale" or "parameterId" or "priority" or "order" or "rapidFeed" => !axis,
+                    or "increment" or "hasBrake" or "scale" or "parameterId" or "priority" or "order" or "rapidFeed" or "drive" => !axis,
                 "unlimited" or "stations" or "supportShortestPathRotation" => kind != "rotary",
                 "toolType" or "holderClass" or "toolAxis" or "toolAxisValue" or "xAxis" or "yAxis" or "zAxis" => kind != "tool",
                 "externalSpindle" => kind != "workpiece",
@@ -210,7 +213,8 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
         var direction = Vector(fields["direction"], context + ".direction", axis ? null : [0, 0, 1]);
         Normalize(direction, context + ".direction");
 
-        string? address = axis ? ReadText(fields["address"], context + ".address") : null;
+        var drive = KinematicDrive.Parse(fields["drive"], fields, context);
+        string? address = axis && drive == null ? ReadText(fields["address"], context + ".address") : null;
         if (address != null && !Regex.IsMatch(address, @"\A[A-Za-z][A-Za-z0-9_]*\z"))
             throw Error(context + ".address", "expected an axis address such as X1 or B");
         bool Flag(string key) => fields[key].ValueKind switch
@@ -234,12 +238,12 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             throw Error(context, "axis values exceed the MachineCore range");
         if (min > max)
             throw Error(context + ".min", "must be less than or equal to max");
-        if (home < min || home > max)
+        if (drive == null && (home < min || home > max))
             throw Error(context + ".home", "outside [min, max]");
         // DesignTimeValue locates CAD geometry. It need not be a reachable operating pose.
         double scale = Real(fields["scale"], context + ".scale", 1);
         if (scale is not (1 or -1)) throw Error(context + ".scale", "expected 1 or -1");
-        string? parameterId = axis ? ReadText(fields["parameterId"], context + ".parameterId", id + "Pos") : null;
+        string? parameterId = axis && drive == null ? ReadText(fields["parameterId"], context + ".parameterId", id + "Pos") : null;
         if (parameterId != null) CheckId(parameterId, context + ".parameterId");
         bool external = Flag("externalSpindle");
         if (external && fields["spindleAxis"].ValueKind == JsonValueKind.Undefined)
@@ -307,7 +311,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             DefaultClampId = Has("defaultClampId") ? Integer(fields["defaultClampId"], context + ".defaultClampId", null, -1) : null,
             InverseRotation = Has("inverseRotationDirection") ? Flag("inverseRotationDirection") : null,
             ShortestPath = Has("supportShortestPathRotation") ? Flag("supportShortestPathRotation") : null,
-            ExplicitChannel = Has("channel"),
+            ExplicitChannel = Has("channel"), Drive = drive,
             HolderClass = holderClass, ExternalSpindle = external, Scale = scale, ParameterId = parameterId,
             Unlimited = unlimited, OriginExpressions = expressions,
             ToolAxis = fields["toolAxis"].ValueKind == JsonValueKind.Undefined ? null :
@@ -449,6 +453,12 @@ internal sealed record KinematicNode(string Id, string? Parent, string Kind, dou
     internal string? SpindleAxis { get; init; }
     internal string? ParameterId { get; init; }
     internal double Scale { get; init; } = 1;
+    internal KinematicDrive? Drive { get; init; }
+    internal bool IsMotion => Kind is "linear" or "rotary";
+    internal double XmlScale => Drive?.RootRatio ?? Scale;
+
+    internal double Displacement(double rootPosition) =>
+        (rootPosition - (Drive?.RootDesign ?? Design)) * XmlScale;
     internal bool Unlimited { get; init; }
     internal bool ExternalSpindle { get; init; }
     internal string?[]? OriginExpressions { get; init; }

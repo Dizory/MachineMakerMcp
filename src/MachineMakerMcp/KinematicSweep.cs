@@ -22,11 +22,12 @@ internal static class KinematicSweep
             foreach (var node in Joints)
             {
                 double offset = 0;
-                if (node.Address != null)
+                if (node.IsMotion)
                 {
-                    double from = start[node.Id], to = end[node.Id];
+                    string driveId = node.Drive?.RootId ?? node.Id;
+                    double from = start[driveId], to = end[driveId];
                     double value = t == 0 ? from : t == 1 ? to : double.Lerp(from, to, t);
-                    offset = (value - node.Design) * node.Scale;
+                    offset = node.Displacement(value);
                 }
                 pose = Multiply(JointMatrix(node, offset, NativeSwiss), pose);
             }
@@ -41,11 +42,13 @@ internal static class KinematicSweep
             bool rotates = false;
             foreach (var node in Joints)
             {
-                if (node.Address != null)
+                if (node.IsMotion)
                 {
-                    double from = start[node.Id], to = end[node.Id];
-                    double distance = Math.Abs((to - from) * node.Scale);
-                    double range = (Math.Max(Math.Abs(from), Math.Abs(to)) + Math.Abs(node.Design)) * Math.Abs(node.Scale);
+                    string driveId = node.Drive?.RootId ?? node.Id;
+                    double from = start[driveId], to = end[driveId];
+                    double distance = Math.Abs((to - from) * node.XmlScale);
+                    double design = node.Drive?.RootDesign ?? node.Design;
+                    double range = (Math.Max(Math.Abs(from), Math.Abs(to)) + Math.Abs(design)) * Math.Abs(node.XmlScale);
                     if (node.Kind == "rotary")
                     {
                         // Each descendant point is at most radius away from this axis.
@@ -57,7 +60,7 @@ internal static class KinematicSweep
                     else
                     {
                         speed += distance;
-                        radius += Math.Max(Math.Abs(from - node.Design), Math.Abs(to - node.Design)) * Math.Abs(node.Scale);
+                        radius += Math.Max(Math.Abs(node.Displacement(from)), Math.Abs(node.Displacement(to)));
                         magnitude += range;
                     }
                 }
@@ -76,6 +79,16 @@ internal static class KinematicSweep
         double[] firstAttachment, double[] secondAttachment, HullContact.Hull[] a, HullContact.Hull[] b,
         List<Dictionary<string, double>> waypoints, List<SwissTools.ContactPose> endpoints, double tolerance,
         long preparationCost, long remainingWork, CancellationToken token)
+    {
+        long remainingPreparation = 30_000_000 - preparationCost * endpoints.Count;
+        return Check(tree, first, second, firstAttachment, secondAttachment, a, b, waypoints, endpoints,
+            tolerance, preparationCost, ref remainingPreparation, ref remainingWork, token);
+    }
+
+    internal static Report Check(KinematicTree tree, KinematicNode first, KinematicNode second,
+        double[] firstAttachment, double[] secondAttachment, HullContact.Hull[] a, HullContact.Hull[] b,
+        List<Dictionary<string, double>> waypoints, List<SwissTools.ContactPose> endpoints, double tolerance,
+        long preparationCost, ref long remainingPreparation, ref long remainingWork, CancellationToken token)
     {
         var nodes = tree.Nodes.ToDictionary(n => n.Id);
         List<KinematicNode> Parents(KinematicNode leaf)
@@ -99,7 +112,7 @@ internal static class KinematicSweep
         var bodyA = Body(left, firstAttachment, a);
         var bodyB = Body(right, secondAttachment, b);
         var segments = new Segment[waypoints.Count - 1];
-        long evaluationsLeft = Math.Min(4096, 30_000_000 / preparationCost - endpoints.Count);
+        int evaluationsLeft = 4096;
         for (int i = 0; i < segments.Length; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -139,10 +152,12 @@ internal static class KinematicSweep
             {
                 if (!rotates)
                 {
-                    if (evaluationsLeft <= 0) unresolved = "work_limit";
+                    if (evaluationsLeft <= 0 || remainingPreparation < preparationCost || remainingWork <= 0)
+                        unresolved = "work_limit";
                     else
                     {
                         evaluationsLeft--;
+                        remainingPreparation -= preparationCost;
                         evaluations++;
                         var from = At(0);
                         var to = At(1);
@@ -178,12 +193,14 @@ internal static class KinematicSweep
                     while (pending.TryDequeue(out var interval))
                     {
                         token.ThrowIfCancellationRequested();
-                        if (evaluationsLeft <= 0 || evaluations >= 512)
+                        if (evaluationsLeft <= 0 || evaluations >= 512 ||
+                            remainingPreparation < preparationCost || remainingWork <= 0)
                         {
                             unresolved = "work_limit";
                             break;
                         }
                         evaluationsLeft--;
+                        remainingPreparation -= preparationCost;
                         evaluations++;
                         var (mid, half, depth) = interval;
                         var point = SwissTools.MeasureContactFrame(a, b, At(mid), tolerance, token, ref remainingWork);
@@ -210,6 +227,10 @@ internal static class KinematicSweep
             catch (McpException ex) when (ex.Message == "CH_CONTACT_LIMIT")
             {
                 unresolved = "work_limit";
+            }
+            catch (McpException ex) when (ex.Message is "CH_CONTACT_GEOMETRY" or "POSE_MATRIX")
+            {
+                unresolved = "contact_geometry";
             }
             catch (InvalidDataException) { unresolved = "numeric_precision"; }
             segments[i] ??= near != null ? near with { Evaluations = evaluations, Reason = unresolved } :

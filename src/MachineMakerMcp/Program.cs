@@ -3,6 +3,17 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using MachineMakerMcp;
 
+if (args is ["--kinematic-editor-worker"])
+{
+    try { await KinematicEditor.Run(); }
+    catch (Exception ex) when (ex is not OutOfMemoryException)
+    {
+        Console.Error.WriteLine(KinematicEditor.ErrorCode(ex.Message));
+        Environment.ExitCode = 1;
+    }
+    return;
+}
+
 if (args is ["--ch-worker"])
 {
     try { await ChWorker.Run(); }
@@ -94,7 +105,9 @@ builder.Services.AddMcpServer(options =>
         "Для произвольной схемы задайте явное дерево в preview_machine_kinematics, затем передайте " +
         "тот же definition в create_kinematic_draft. STEP даёт геометрию, связи осей задаются отдельно. " +
         "Для штатной двухканальной схемы задайте definition.swiss вместо nodes. Для револьвера задайте stations, " +
-        "для съёмного узла equipment. Для проверки пары из pathBodies в заданных позах используйте check_kinematic_path. " +
+        "для съёмного узла equipment, для ведомой оси drive. По запросу editorReady=true сохраните новую схему через MachineCore. " +
+        "Для проверки всех активных пар передайте pathBodies как bodies в check_kinematic_collisions. " +
+        "Смотрите coverageComplete и separationProven. Для одной пары используйте check_kinematic_path. " +
         "Чтобы проверить участки между позами при линейном изменении координат осей, передайте continuous=true. " +
         "Проверяйте sweep.separationProven и статусы участков. unresolved не исключает контакт. " +
         "Для своего доверенного STEP используйте inspect_step_source и convert_step_to_osd. " +

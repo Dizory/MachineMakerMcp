@@ -15,8 +15,9 @@ internal static class DraftProcess
     {
         cancellationToken.ThrowIfCancellationRequested();
         bool hull = request is ChWorker.Job;
-        string prefix = hull ? "CH" : swiss ? "SWISS" : "MILLING";
-        string mode = hull ? "--ch-worker" : !swiss ? "--milling-worker" :
+        bool editor = request is KinematicEditor.Job;
+        string prefix = editor ? "KINEMATIC_EDITOR" : hull ? "CH" : swiss ? "SWISS" : "MILLING";
+        string mode = editor ? "--kinematic-editor-worker" : hull ? "--ch-worker" : !swiss ? "--milling-worker" :
             request is SwissControlPair.SkeletonJob ? "--swiss-skeleton-worker" :
             request is SwissOsdDraft.Job ? "--swiss-osd-worker" :
             request is SwissFacetDraft.Job ? "--swiss-facet-worker" : "--swiss-worker";
@@ -64,6 +65,8 @@ internal static class DraftProcess
                 await worker.WaitForExitAsync(token);
                 string text = await output;
                 string error = (await errors).Trim();
+                if (worker.ExitCode != 0 && editor)
+                    throw new McpException(KinematicEditor.ErrorCode(error));
                 if (worker.ExitCode != 0 && hull)
                     throw new McpException(error is ChWorker.InstallationError or ChWorker.InputError
                         ? error : ChWorker.GenerationError);

@@ -17,6 +17,8 @@ internal static class KinematicPoses
                 path,
                 kind = node.Kind,
                 address = node.Address,
+                drive = node.Drive is { } drive ? new
+                    { source = drive.Source, ratio = drive.Ratio, offset = drive.Offset, rootId = drive.RootId } : null,
                 channel = node.Kind is "fixed" or "base" ? (int?)null : node.Channel,
                 number = node.Number == 0 ? (int?)null : node.Number,
                 spindleAxis = node.SpindleAxis,
@@ -55,16 +57,24 @@ internal static class KinematicPoses
 
     internal static IEnumerable<Pose> Solve(KinematicTree tree, JsonElement? positions)
     {
-        var axes = tree.Nodes.Where(node => node.Kind is "linear" or "rotary")
+        var axes = tree.Nodes.Where(node => node.Address != null)
             .ToDictionary(node => node.Address!, StringComparer.OrdinalIgnoreCase);
         var requested = ReadPositions(positions, axes);
+        var byId = axes.Values.ToDictionary(n => n.Id);
         var frames = new Dictionary<string, (string Path, double[] World)>(StringComparer.Ordinal);
         foreach (var node in tree.Nodes)
         {
-            double? position = node.Kind is "linear" or "rotary"
-                ? requested.GetValueOrDefault(node.Address!, node.Home)
-                : null;
-            double? displacement = (position - node.Design) * node.Scale;
+            double? position = null;
+            double? displacement = null;
+            if (node.IsMotion)
+            {
+                var axis = node.Drive is { } drive ? byId[drive.RootId] : node;
+                double command = requested.GetValueOrDefault(axis.Address!, axis.Home);
+                position = node.Drive?.Position(command) ?? command;
+                displacement = node.Displacement(command);
+                if (!double.IsFinite(position.Value))
+                    throw new McpException($"Position for '{node.Id}' exceeds the numeric range.");
+            }
             var local = JointMatrix(node, displacement ?? 0, tree.NativeSwiss);
             var path = node.Id;
             var world = local;
@@ -123,7 +133,7 @@ internal static class KinematicPoses
             var world = new Dictionary<string, double[]>(StringComparer.Ordinal);
             foreach (var node in tree.Nodes)
             {
-                var local = LocalMatrix(node, frame == "machineHome" ? (node.Home - node.Design) * node.Scale : 0);
+                var local = LocalMatrix(node, frame == "machineHome" ? node.Displacement(node.Drive?.RootHome ?? node.Home) : 0);
                 var pose = node.Parent is null ? local : Multiply(world[node.Parent], local);
                 world.Add(node.Id, pose);
                 if (node.Image?.Frame != frame) continue;

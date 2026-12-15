@@ -36,7 +36,7 @@ public static partial class OsdTools
 
         if (continuous && samples.GetArrayLength() < 2)
             throw new McpException("KINEMATIC_PATH_SEGMENT_REQUIRED");
-        var tree = KinematicTree.ForPreview(definition);
+        var tree = KinematicTree.ForPreview(definition, out var xml);
         var byId = tree.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
         KinematicNode Find(KinematicPathBody body) =>
             byId.TryGetValue(body.NodeId, out var node) && node.Image != null
@@ -46,21 +46,8 @@ public static partial class OsdTools
         if (tree.Equipment.IsInactive(firstNode.Id) || tree.Equipment.IsInactive(secondNode.Id))
             throw new McpException("KINEMATIC_PATH_BODY_INACTIVE");
         var normalization = tree.NativeSwiss ? new() : KinematicPoses.ImageTransforms(tree);
-        double[] Attachment(KinematicNode node, KinematicPathBody body)
-        {
-            double[] matrix = tree.NativeSwiss ? [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1] : KinematicXml.Basis(node);
-            if (body.DraftOsdSha256 == null && normalization.TryGetValue(node.Id, out var delta))
-                matrix = KinematicPoses.Multiply(matrix, delta);
-            return matrix;
-        }
-        var firstAttachment = Attachment(firstNode, firstBody);
-        var secondAttachment = Attachment(secondNode, secondBody);
-        static double[] ToBase(KinematicPoses.Pose pose, double[] attachment)
-        {
-            var matrix = KinematicPoses.Multiply(pose.World, attachment);
-            if (!AssemblyTools.IsRigid(matrix)) throw new McpException("POSE_MATRIX");
-            return matrix;
-        }
+        var firstAttachment = PathAttachment(tree, firstNode, firstBody, normalization);
+        var secondAttachment = PathAttachment(tree, secondNode, secondBody, normalization);
 
         var frames = new List<SwissTools.ContactFrame>();
         var waypoints = new List<Dictionary<string, double>>();
@@ -70,16 +57,14 @@ public static partial class OsdTools
             if (sample.ValueKind != JsonValueKind.Object)
                 throw new McpException($"KINEMATIC_PATH_SAMPLE: {frames.Count}");
             var pose = KinematicPoses.Solve(tree, sample).ToDictionary(frame => frame.Node.Id, StringComparer.Ordinal);
-            frames.Add(new(ToBase(pose[firstNode.Id], firstAttachment), ToBase(pose[secondNode.Id], secondAttachment)));
+            frames.Add(new(PathToBase(pose[firstNode.Id], firstAttachment), PathToBase(pose[secondNode.Id], secondAttachment)));
             if (continuous)
                 waypoints.Add(pose.Values.Where(p => p.Position.HasValue).ToDictionary(p => p.Node.Id, p => p.Position!.Value));
         }
 
         var a = await LoadPathBody(firstNode.Image!, firstBody, normalization.GetValueOrDefault(firstNode.Id), cancellationToken);
         var b = await LoadPathBody(secondNode.Image!, secondBody, normalization.GetValueOrDefault(secondNode.Id), cancellationToken);
-        static long PreparationCost(HullContact.Hull[] hulls) =>
-            hulls.Sum(h => (long)h.Vertices.Length * h.Triangles.Length);
-        long cost = PreparationCost(a) + PreparationCost(b) + (long)a.Length * b.Length;
+        long cost = PathPreparationCost(a) + PathPreparationCost(b) + (long)a.Length * b.Length;
         if (cost * frames.Count > 30_000_000)
             throw new McpException("CH_CONTACT_LIMIT");
         long remainingWork = 80_000_000;
@@ -104,17 +89,43 @@ public static partial class OsdTools
             schema = "mm.kinematic-path/1", tree.Name, units = "mm", angleUnits = "deg", toleranceMm,
             firstBody = new { firstBody.NodeId, osdSha256 = firstNode.Image!.Sha256, firstBody.DraftOsdSha256, firstBody.ChSha256, hullCount = a.Length },
             secondBody = new { secondBody.NodeId, osdSha256 = secondNode.Image!.Sha256, secondBody.DraftOsdSha256, secondBody.ChSha256, hullCount = b.Length },
-            excludedByDefinition = KinematicPathExcluded(definition, byId, firstNode.Id, secondNode.Id),
+            excludedByDefinition = IsCollisionExcluded(
+                CollisionExclusionMasks(definition, [firstNode.Id, secondNode.Id], xml), 0, 1),
             sampleCount = frames.Count, firstOverlapSample = firstOverlap, firstWithinToleranceSample = firstWithinTolerance, samples = results,
             sampledOnly = !continuous, interpolated = continuous, sweep, camVerified = false,
             shapeMatchChecked = false, definitionBranchActivityChecked = true
         };
     });
 
+    private static double[] PathAttachment(KinematicTree tree, KinematicNode node, KinematicPathBody body,
+        Dictionary<string, double[]> normalization)
+    {
+        var matrix = tree.NativeSwiss ? Identity : KinematicXml.Basis(node);
+        if (body.DraftOsdSha256 == null && normalization.TryGetValue(node.Id, out var delta))
+            matrix = KinematicPoses.Multiply(matrix, delta);
+        return matrix;
+    }
+
+    private static double[] PathToBase(KinematicPoses.Pose pose, double[] attachment)
+    {
+        var matrix = KinematicPoses.Multiply(pose.World, attachment);
+        if (!AssemblyTools.IsRigid(matrix)) throw new McpException("POSE_MATRIX");
+        return matrix;
+    }
+
+    private static long PathPreparationCost(HullContact.Hull[] hulls) =>
+        hulls.Sum(h => (long)h.Vertices.Length * h.Triangles.Length);
+
     private static async Task<HullContact.Hull[]> LoadPathBody(KinematicImage image, KinematicPathBody body,
         double[]? normalization, CancellationToken token)
     {
         var osd = await Snapshot(image.Path, image.Sha256, token, limit: ChWorker.OsdLimit);
+        return await DecodePathBody(osd, body, normalization, token);
+    }
+
+    private static async Task<HullContact.Hull[]> DecodePathBody(byte[] osd, KinematicPathBody body,
+        double[]? normalization, CancellationToken token, Func<int, bool>? chargeBytes = null)
+    {
         if (body.DraftOsdSha256 != null)
         {
             if (normalization != null) osd = OsdRigid.Apply(osd, normalization, token);
@@ -123,30 +134,9 @@ public static partial class OsdTools
         }
         var matrix = SwissHulls.ValidateOsd(osd, token);
         var ch = await Snapshot(body.ChPath, body.ChSha256, token, ".ch", limit: ChWorker.ChLimit);
+        if (chargeBytes != null && !chargeBytes(ch.Length)) throw new McpException("KINEMATIC_COLLISION_INPUT_LIMIT");
         var hulls = ChGeometry.Decode(ch, matrix, token);
         return hulls.Length > 0 ? hulls : throw new McpException("CH_CONTACT_GEOMETRY");
     }
 
-    private static bool KinematicPathExcluded(JsonElement definition, Dictionary<string, KinematicNode> nodes,
-        string first, string second)
-    {
-        if (!definition.TryGetProperty("collisionPairs", out var pairs))
-            return false;
-        foreach (var exclusion in pairs.EnumerateArray())
-            if ((Contains(exclusion, "1", first) && Contains(exclusion, "2", second)) ||
-                (Contains(exclusion, "1", second) && Contains(exclusion, "2", first)))
-                return true;
-        return false;
-
-        bool Contains(JsonElement exclusion, string side, string id)
-        {
-            string target = exclusion.GetProperty("node" + side).GetString()!;
-            if (id == target) return true;
-            if (!exclusion.TryGetProperty("withChildren" + side, out var include) || !include.GetBoolean())
-                return false;
-            for (var parent = nodes[id].Parent; parent != null; parent = nodes[parent].Parent)
-                if (parent == target) return true;
-            return false;
-        }
-    }
 }

@@ -12,6 +12,8 @@ public static partial class OsdTools
         "Объект {name,group?,nodes,submachines?,machineDimensions?,collisionPairs?,equipment?,toolChange?}. group: Milling (по умолчанию), Turning, MillTurn, Swiss. " +
         "Корень {id:'Base',kind:'base'}. Далее {id,parent,kind,origin?:[x,y,z]}. " +
         "kind fixed, linear, rotary, tool или workpiece. У оси обязательны address, direction:[x,y,z], min, max. " +
+        "Для ведомой оси вместо address задайте drive:{source:'ID узла',ratio:-2,offset:10}. Координата равна ratio * координата источника + offset. " +
+        "Тип осей одинаковый, min и max покрывают весь ход, home и design вычисляются. Командуйте только ведущей осью. " +
         "home и design по умолчанию 0, control CNC, Indexed или Manual, channel по умолчанию 1. " +
         "У оси допустимы increment, hasBrake, priority, order, rapidFeed, у rotary supportShortestPathRotation. У tool допустим toolType MillTool, LatheCutter или Both. " +
         "Револьвер: rotary со stations вместо min и max, адрес T. Позиции 0..stations-1. У tool укажите toolAxis (ID револьвера) и toolAxisValue (индекс). " +
@@ -57,13 +59,18 @@ public static partial class OsdTools
         [Description("Создать CH для поверхностей через локальный CHMaker. По умолчанию выключено.")] bool generateCh = false,
         [Description("Создать переносимый ZIP с XML и всеми его OSD и CH. По умолчанию выключено.")] bool createArchive = false,
         [Description("Режим CHMaker при generateCh=true. 1 — низкая детализация, 2 — средняя.")] int chPreset = 1,
+        [Description("Сохранить новую схему через установленный MachineCore с повторным чтением и проверкой настроек. Только nodes или swiss, без внешнего XML.")] bool editorReady = false,
         CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
     {
         if (chPreset is not (1 or 2) || !generateCh && chPreset != 1)
             throw new McpException("KINEMATIC_CH_PRESET");
+        if (editorReady && definition.ValueKind == JsonValueKind.Object && definition.TryGetProperty("template", out _))
+            throw new McpException("KINEMATIC_EDITOR_TEMPLATE_UNSUPPORTED");
         var guid = Guid.NewGuid();
         string id = "MM_" + guid.ToString("N");
         var plan = await PrepareKinematics(definition, id, guid, generateCh, cancellationToken);
+        if (editorReady && plan.XmlType == "SwissLathe2ChannelTemplate" && !plan.Bindings.ContainsKey("AxisX1"))
+            throw new McpException("KINEMATIC_EDITOR_X1_REQUIRED: images.AxisX1 requires an OSD. For an empty axis use allowEmptyAxis=true.");
         var doc = plan.Doc;
         var collisionPairs = KinematicCollisions.Inspect(doc);
         var folder = StepImageDirectory.CreateKinematicDraft();
@@ -112,9 +119,8 @@ public static partial class OsdTools
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            using var stream = new MemoryStream();
-            doc.Save(stream);
-            var xml = stream.ToArray();
+            var native = editorReady ? await KinematicEditor.Save(definition, guid, doc, cancellationToken) : null;
+            var xml = native?.Xml ?? KinematicEditor.Bytes(doc);
             string filename = id + ".xml", sha256 = Hash(xml);
             folder.Write(filename, xml, sha256);
             KinematicArchive.Result? archive = null;
@@ -134,7 +140,9 @@ public static partial class OsdTools
                 pathBodies = definition.TryGetProperty("template", out _) ? Array.Empty<KinematicPathBody>() :
                     hulls.Select(h => new KinematicPathBody(Path.GetFileNameWithoutExtension(h.Model),
                         Path.Combine(folder.Path, h.Model), h.Sha256, h.SourceOsdSha256)).ToArray(),
-                images = files, hulls, archive, machineCoreVerified = false, editorVerified = false,
+                images = files, hulls, archive, machineCoreVerified = native != null, editorVerified = false,
+                editorRoundTrip = native == null ? null : new { native.Version, native.RestoredNodes,
+                    scope = "xmlAndMechanism", contentHashVerified = true, visualFilesLoaded = false },
                 camVerified = false, motionChecked = false
             };
         }
