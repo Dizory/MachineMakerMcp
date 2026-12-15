@@ -107,6 +107,59 @@ public sealed class SwissOsdImageTests
     }
 
     [Fact]
+    public async Task ReportsRequestedSwissHeadAnglesWithOneUnchangedImageSet()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var package = new Package();
+        var bindings = Bindings("fixed");
+        const int design = 30;
+        double[] angles = [90, 0, 60, 30];
+        using var baseline = await Create(package, bindings, 45, design);
+        using var output = await Create(package, bindings, 45, design, swissHeadAnglesDeg: angles);
+
+        Assert.False(output.Root.TryGetProperty("swissHead", out _));
+        var heads = output.Root.GetProperty("swissHeads");
+        Assert.Equal(angles, heads.EnumerateArray().Select(head => head.GetProperty("angleDeg").GetDouble()));
+        Assert.True(JsonElement.DeepEquals(baseline.Root.GetProperty("images"), output.Root.GetProperty("images")));
+        Assert.Equal(["AxisB.osd", "AxisX1.osd"], Directory.GetFiles(output.Directory)
+            .Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        foreach (var image in baseline.Root.GetProperty("images").EnumerateArray())
+        {
+            string model = image.GetProperty("model").GetString()!;
+            Assert.Equal(image.GetProperty("sha256").GetString(),
+                Digest(File.ReadAllBytes(Path.Combine(output.Directory, model))));
+        }
+
+        for (int i = 0; i < angles.Length; i++)
+        {
+            using var single = await Create(package, bindings, (int)angles[i], design, checkSeparation: true);
+            Assert.Equal(angles[i] - design, heads[i].GetProperty("effectiveDeg").GetDouble());
+            Assert.True(JsonElement.DeepEquals(single.Root.GetProperty("swissHead"), heads[i]),
+                $"Swiss head angle {angles[i]}°");
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReportsNullSwissHeadBoundsAndSeparationForAnEmptyAxis(bool emptyRotating)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var package = emptyRotating ? GroupingPackage(emptySingleton: true) : new Package(metadataOnly: true);
+        using var output = await Create(package, Bindings("fixed", emptyRotating ? 3 : 2), 45, 30,
+            groupByBranch: emptyRotating, swissHeadAnglesDeg: [90]);
+
+        Assert.False(output.Root.TryGetProperty("swissHead", out _));
+        var head = Assert.Single(output.Root.GetProperty("swissHeads").EnumerateArray());
+        Assert.Equal(90d, head.GetProperty("angleDeg").GetDouble());
+        Assert.Equal(JsonValueKind.Null,
+            head.GetProperty(emptyRotating ? "rotatingBoundsMm" : "fixedBoundsMm").ValueKind);
+        Assert.Equal(JsonValueKind.Array,
+            head.GetProperty(emptyRotating ? "fixedBoundsMm" : "rotatingBoundsMm").ValueKind);
+        Assert.Equal(JsonValueKind.Null, head.GetProperty("surfaceSeparation").ValueKind);
+    }
+
+    [Fact]
     public async Task OverlappingSurfaceProjectionsAreInconclusive()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -791,12 +844,13 @@ public sealed class SwissOsdImageTests
 
     private static async Task<Output> Create(Package package, JsonElement bindings,
         int initial = 0, int design = 0, bool groupByBranch = false, bool rebaseTranslations = false,
-        bool identityAssembly = false, JsonElement? holderSnaps = null, bool checkSeparation = false)
+        bool identityAssembly = false, JsonElement? holderSnaps = null, bool checkSeparation = false,
+        double[]? swissHeadAnglesDeg = null)
     {
         var (setup, assemblyToX1) = Inputs(initial, design, identityAssembly);
         return new Output(await OsdTools.CreateSwissOsdImages(package.ManifestPath, package.Pin,
             setup, assemblyToX1, bindings, groupByBranch: groupByBranch, rebaseTranslations: rebaseTranslations,
-            holderSnaps: holderSnaps, checkSeparation: checkSeparation));
+            holderSnaps: holderSnaps, checkSeparation: checkSeparation, swissHeadAnglesDeg: swissHeadAnglesDeg));
     }
 
     private static double[] ReadVector(JsonElement vector) =>

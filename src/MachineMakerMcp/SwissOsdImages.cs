@@ -52,9 +52,14 @@ public static partial class OsdTools
         JsonElement? holderSnaps = null,
         [Description("Добавить swissHead с границами поверхностей и зазором проекций в X1 при начальном угле B. " +
             "В surfaceSeparation значение inconclusive не подтверждает контакт. Без поверхности результат null.")]
-        bool checkSeparation = false) => Run(cancellationToken, () =>
+        bool checkSeparation = false,
+        [Description("От 1 до 4 разных углов B от 0 до 90° включительно, отдельно от checkSeparation=true. " +
+            "Вернёт swissHeads с границами и зазорами проекций в X1 в порядке запроса для одной пары OSD. " +
+            "Только статические положения. Движение между ними не проверяется.")]
+        double[]? swissHeadAnglesDeg = null) => Run(cancellationToken, () =>
             PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, false, null, null, null,
-                cancellationToken, groupByBranch, rebaseTranslations, rebaseOrientations, holderSnaps, checkSeparation));
+                cancellationToken, groupByBranch, rebaseTranslations, rebaseOrientations, holderSnaps, checkSeparation,
+                swissHeadAnglesDeg));
 
     [McpServerTool(Name = "assemble_swiss_osd_package", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Собрать временный Swiss Type A (X2 - Y) из двух частей головки, с возможностью добавить " +
@@ -101,9 +106,10 @@ public static partial class OsdTools
         JsonElement assemblyToX1, JsonElement bindings, bool assemble, JsonElement? expectedAxes,
         JsonElement? spindleImages, JsonElement? nodeImages, CancellationToken cancellationToken, bool groupByBranch,
         bool rebaseTranslations, bool rebaseOrientations, JsonElement? holderSnaps = null,
-        bool checkSeparation = false)
+        bool checkSeparation = false, double[]? swissHeadAnglesDeg = null)
     {
         const string pairError = "SWISS_OSD_PAIR_REQUIRED";
+        ValidateSwissHeadAngles(swissHeadAnglesDeg, checkSeparation);
         if ((rebaseTranslations || rebaseOrientations) && !groupByBranch)
             throw new McpException("SWISS_OSD_GROUP_REQUIRED");
         if (rebaseOrientations && !rebaseTranslations)
@@ -123,8 +129,10 @@ public static partial class OsdTools
         if (groups.Length != 2) throw new McpException(pairError);
         var holders = selection is null ? null : ResolveHolderSnaps(setup, selection, plan.Placements.Select(p =>
             new HolderOccurrence(p.NodeId, p.Branch, p.ParentId, models[p.Model], p.OsdToX1!)));
-        var surfaces = checkSeparation ? new SwissSurfaceProjections(new(plan.Setup.FixedTransform,
-            plan.Setup.AxisB, setup.GetProperty("initialDeg").GetDouble(), plan.EffectiveDeg)) : null;
+        var heads = checkSeparation || swissHeadAnglesDeg != null
+            ? SwissTools.ImageHeadFrames(setup, plan.Setup, swissHeadAnglesDeg)
+                .Select(frame => new SwissSurfaceProjections(frame)).ToArray()
+            : null;
         var copies = new byte[groups.Length][];
         var images = groups.Select((group, index) =>
         {
@@ -149,8 +157,8 @@ public static partial class OsdTools
                 count = summary.snapCount;
             }
             // Project vertices during the final OSD read, after grouping and applying the file Matrix once.
-            copies[index] = OsdRigid.SetPose(raw, p.LocalMatrixRowMajor, cancellationToken,
-                p.ParentId == "AxisX1" ? surfaces?.Fixed : surfaces?.Rotating);
+            var projections = heads?.SelectMany(h => p.ParentId == "AxisX1" ? h.Fixed : h.Rotating).ToArray();
+            copies[index] = OsdRigid.SetPose(raw, p.LocalMatrixRowMajor, cancellationToken, projections);
             return new SwissBranchImage(p.Branch, p.ParentId, (assemble ? "Images/" : "") + p.ParentId + ".osd",
                 Hash(copies[index]), p.LocalMatrixRowMajor, count, source.Status,
                 new { snaps.Points, snaps.Lines, snaps.Arcs, snaps.RawSha256 },
@@ -259,21 +267,29 @@ public static partial class OsdTools
                 manifestSha256, directory = output.Path, temporary = true, images, document.Diagnostics,
                 machineCoreVerified = false, camVerified = false, motionChecked = false, chChecked = false
             };
-            if (holders is null && surfaces is null) return imageResult;
+            if (holders is null && heads is null) return imageResult;
             var details = JsonSerializer.SerializeToNode(imageResult, JsonSerializerOptions.Web)!.AsObject();
-            if (surfaces != null)
+            if (heads != null)
+            {
+                if (swissHeadAnglesDeg is null)
+                    details["swissHead"] = Describe(heads[0]);
+                else
+                    details["swissHeads"] = new JsonArray(heads.Select(Describe).ToArray());
+            }
+
+            JsonNode Describe(SwissSurfaceProjections surfaces)
             {
                 var pose = surfaces.Frame;
                 var fixedToX1 = SwissTools.PlaceHeadImage(pose.First,
                     images.Single(i => i.ParentId == "AxisX1").LocalMatrixRowMajor);
                 var rotatingToX1 = SwissTools.PlaceHeadImage(pose.Second,
                     images.Single(i => i.ParentId == "AxisB").LocalMatrixRowMajor);
-                details["swissHead"] = JsonSerializer.SerializeToNode(new
+                return JsonSerializer.SerializeToNode(new
                 {
                     frame = "X1", units = "mm", angleDeg = pose.Angle, effectiveDeg = pose.Effective,
                     fixedBoundsMm = surfaces.Fixed[0].Limits, rotatingBoundsMm = surfaces.Rotating[0].Limits,
                     surfaceSeparation = surfaces.Measure(fixedToX1, rotatingToX1)
-                }, JsonSerializerOptions.Web);
+                }, JsonSerializerOptions.Web)!;
             }
             if (holders is null) return details;
             // Assembly reuses the pinned source package. Only the audit refers to the two generated images.

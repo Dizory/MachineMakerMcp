@@ -52,5 +52,10 @@ public sealed class SwissHeadAngleInputTests
             swissHeadAnglesDeg: angles));
 
         Assert.Equal(code, error.Message);
+
+        var imagesError = await Assert.ThrowsAsync<McpException>(() => OsdTools.CreateSwissOsdImages(
+            "", new string('0', 64), default, default, default, checkSeparation: swissHeadDeg != null,
+            swissHeadAnglesDeg: angles));
+        Assert.Equal(code, imagesError.Message);
     }
 }

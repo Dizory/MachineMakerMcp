@@ -12,6 +12,15 @@ public static partial class OsdTools
 {
     private sealed record ImageDifference(string ParentId, string Status, string ExpectedSha256, string? ActualSha256);
 
+    private static void ValidateSwissHeadAngles(double[]? angles, bool singlePose)
+    {
+        if (angles is null) return;
+        if (singlePose || angles.Length is < 1 or > 4 || angles.Distinct().Count() != angles.Length)
+            throw new McpException("SWISS_HEAD_ANGLES");
+        if (angles.Any(angle => angle is not (>= 0 and <= 90)))
+            throw new McpException("SWISS_CONTACT_RANGE");
+    }
+
     private static bool ValidParentId(string? id) =>
         !string.IsNullOrWhiteSpace(id) && id.Length <= 255 && id.Trim() == id;
 
@@ -103,14 +112,7 @@ public static partial class OsdTools
              expectedImages.Any(pin => !ValidImagePin(pin)) ||
              expectedImages.Select(pin => pin.ParentId).Distinct(StringComparer.Ordinal).Count() != expectedImages.Length))
             throw new McpException("MACHINE_EXPECTED_IMAGES");
-        if (swissHeadAnglesDeg != null)
-        {
-            if (swissHeadDeg != null || swissHeadAnglesDeg.Length is < 1 or > 4 ||
-                swissHeadAnglesDeg.Distinct().Count() != swissHeadAnglesDeg.Length)
-                throw new McpException("SWISS_HEAD_ANGLES");
-            if (swissHeadAnglesDeg.Any(angle => angle is not (>= 0 and <= 90)))
-                throw new McpException("SWISS_CONTACT_RANGE");
-        }
+        ValidateSwissHeadAngles(swissHeadAnglesDeg, swissHeadDeg != null);
         if (swissSnapLimit is < 1 or > 32) throw new McpException("SWISS_SNAP_LIMIT");
         if ((expectedAxes != null || swissSnapLimit != null || swissHolderSnaps != null) &&
             swissHeadDeg == null && swissHeadAnglesDeg == null)
