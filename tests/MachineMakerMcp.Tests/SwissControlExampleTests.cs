@@ -56,6 +56,7 @@ public sealed class SwissControlExampleTests
     private static string CheckPackage(JsonElement result, string directory)
     {
         Assert.Equal("mm.swiss-control-example/1", ReadString(result, "schema"));
+        Assert.False(result.TryGetProperty("headImageArguments", out _));
         Assert.True(result.GetProperty("temporary").GetBoolean());
         foreach (string flag in new[] { "machineCoreVerified", "camVerified", "editorVerified", "motionChecked", "chChecked" })
             Assert.False(result.GetProperty(flag).GetBoolean(), flag);

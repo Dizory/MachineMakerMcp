@@ -14,13 +14,15 @@ internal sealed record SwissAuditArguments(string Path, string SourceSha256, str
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public JsonElement? ExpectedAxes { get; private init; }
 
+    internal static double[] HeadAngles(double initial) => initial is 0 or 90 ? [0, 90] : [0, initial, 90];
+
     internal SwissAuditArguments? ForHead(double initial, JsonElement? expectedAxes)
     {
         // A pinned image can be an empty axis. Only required bodies have surfaces.
         if (!RequiredBodies.Contains("AxisX1") || !RequiredBodies.Contains("AxisB")) return null;
         return this with
         {
-            SwissHeadAnglesDeg = initial is 0 or 90 ? [0, 90] : [0, initial, 90],
+            SwissHeadAnglesDeg = HeadAngles(initial),
             ExpectedAxes = expectedAxes
         };
     }

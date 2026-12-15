@@ -12,6 +12,8 @@ public static partial class OsdTools
     [McpServerTool(Name = "prepare_swiss_control_example", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Подготовить встроенный пример Swiss Type A с ручной B в новом временном каталоге. " +
         "Передайте previewArguments в preview_swiss_osd_package, imageArguments в create_swiss_osd_images. " +
+        "При splitHead=true передайте headImageArguments в create_swiss_osd_images, чтобы получить обе " +
+        "модели, положения гнёзд и зазоры при 0°, начальном угле B и 90° без повторов. " +
         "Отдельно для сборки с MachineMaker доступны assemblyArguments для assemble_swiss_osd_package. " +
         "При заданных measurements только сравнить координаты четырёх кубов без записи файлов. " +
         "Все режимы работают без запуска CAM.")]
@@ -141,7 +143,7 @@ public static partial class OsdTools
                 preview.Remove("groupByBranch");
                 preview.Remove("rebaseTranslations");
                 cancellationToken.ThrowIfCancellationRequested();
-                return Task.FromResult<object>(new
+                var result = new
                 {
                     schema = "mm.swiss-control-example/1", temporary = true, directory = output.Path,
                     source = splitHead
@@ -150,7 +152,15 @@ public static partial class OsdTools
                     manifestSha256, previewArguments = preview, imageArguments = images, assemblyArguments = assembly,
                     machineCoreVerified = false, editorVerified = false, camVerified = false,
                     motionChecked = false, chChecked = false
-                });
+                };
+                if (!splitHead) return Task.FromResult<object>(result);
+
+                var response = JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web)!.AsObject();
+                var headImages = images.DeepClone().AsObject();
+                var initial = images["setup"]!["initialDeg"]!.GetValue<double>();
+                headImages["swissHeadAnglesDeg"] = JsonSerializer.SerializeToNode(SwissAuditArguments.HeadAngles(initial));
+                response["headImageArguments"] = headImages;
+                return Task.FromResult<object>(response);
             }
             catch { output.Cleanup(); throw; }
         });

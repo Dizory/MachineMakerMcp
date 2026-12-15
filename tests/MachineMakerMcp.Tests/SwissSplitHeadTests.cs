@@ -71,6 +71,7 @@ public sealed class SwissSplitHeadTests
             foreach (var model in models)
                 Assert.Equal(ReadString(model, "sha256"), HashFile(Path.Combine(directory, ReadString(model, "path"))));
 
+            const string anglesField = "swissHeadAnglesDeg";
             foreach (string field in new[] { "previewArguments", "imageArguments", "assemblyArguments" })
             {
                 var args = result.GetProperty(field);
@@ -78,6 +79,7 @@ public sealed class SwissSplitHeadTests
                 Assert.Equal(ManifestPin, ReadString(args, "manifestSha256"));
                 Assert.False(args.TryGetProperty("groupByBranch", out _), field);
                 Assert.False(args.TryGetProperty("rebaseTranslations", out _), field);
+                Assert.False(args.TryGetProperty(anglesField, out _), field);
                 Assert.Equal(new[] { ("/Items/0", "fixed"), ("/Items/1", "rotating") },
                     args.GetProperty("bindings").EnumerateArray()
                         .Select(binding => (ReadString(binding, "nodeId"), ReadString(binding, "branch")))
@@ -98,6 +100,16 @@ public sealed class SwissSplitHeadTests
                 Assert.Equal(new[] { 1d, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 },
                     ReadVector(transform, "matrixRowMajor"));
             }
+
+            var imageArguments = result.GetProperty("imageArguments");
+            var headImageArguments = result.GetProperty("headImageArguments");
+            Assert.Equal(imageArguments.EnumerateObject().Select(property => property.Name)
+                    .Append(anglesField).Order(StringComparer.Ordinal),
+                headImageArguments.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+            foreach (var property in imageArguments.EnumerateObject())
+                Assert.True(JsonElement.DeepEquals(property.Value, headImageArguments.GetProperty(property.Name)), property.Name);
+            Assert.Equal(new[] { 0d, expectedInitialDeg, 90d }.Distinct(),
+                ReadVector(headImageArguments, anglesField));
 
             var assembly = result.GetProperty("assemblyArguments");
             var axes = assembly.GetProperty("expectedAxes").EnumerateArray().ToArray();
