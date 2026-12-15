@@ -36,7 +36,7 @@ public static partial class OsdTools
 
         if (continuous && samples.GetArrayLength() < 2)
             throw new McpException("KINEMATIC_PATH_SEGMENT_REQUIRED");
-        var tree = KinematicTree.ForPreview(definition, out var xml);
+        var tree = KinematicTree.ForCollision(definition, out var xml, out var normalization, out var usesXmlApproximation);
         var byId = tree.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
         KinematicNode Find(KinematicPathBody body) =>
             byId.TryGetValue(body.NodeId, out var node) && node.Image != null
@@ -45,7 +45,6 @@ public static partial class OsdTools
         var secondNode = Find(secondBody);
         if (tree.Equipment.IsInactive(firstNode.Id) || tree.Equipment.IsInactive(secondNode.Id))
             throw new McpException("KINEMATIC_PATH_BODY_INACTIVE");
-        var normalization = tree.NativeSwiss ? new() : KinematicPoses.ImageTransforms(tree);
         var firstAttachment = PathAttachment(tree, firstNode, firstBody, normalization);
         var secondAttachment = PathAttachment(tree, secondNode, secondBody, normalization);
 
@@ -87,6 +86,7 @@ public static partial class OsdTools
         return new
         {
             schema = "mm.kinematic-path/1", tree.Name, units = "mm", angleUnits = "deg", toleranceMm,
+            usesXmlApproximation,
             firstBody = new { firstBody.NodeId, osdSha256 = firstNode.Image!.Sha256, firstBody.DraftOsdSha256, firstBody.ChSha256, hullCount = a.Length },
             secondBody = new { secondBody.NodeId, osdSha256 = secondNode.Image!.Sha256, secondBody.DraftOsdSha256, secondBody.ChSha256, hullCount = b.Length },
             excludedByDefinition = IsCollisionExcluded(

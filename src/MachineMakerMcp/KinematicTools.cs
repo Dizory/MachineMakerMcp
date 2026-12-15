@@ -16,7 +16,9 @@ public static partial class OsdTools
         "При постоянном коэффициенте тип осей одинаковый. min и max покрывают весь ход, home и design вычисляются. Командуйте только ведущей осью. " +
         "Нелинейный привод drive:{source:'AxisC',law:{type:'sine',amplitude:10,frequency:1,phaseDeg:0,offset:0}}. " +
         "Допустимы law:{type:'table',points:[[0,0],[1,2],[2,1]]} и law:{type:'polynomial',coefficients:[0,1,2]}. " +
-        "Для XML синус поворотной оси в линейную передаётся тремя поворотами. В иных случаях drive.outputAddress создаёт " +
+        "Для XML синус поворотной оси в линейную передаётся тремя поворотами. Чтобы передать таблицу или полином для линейной ведомой оси, " +
+        "задайте drive.xmlTolerance в мм. MCP подберёт звенья на всём конечном ходе независимой оси или откажет. " +
+        "Предпросмотр показывает заданный закон, проверка CH учитывает приближение. Альтернатива drive.outputAddress создаёт " +
         "отдельную ось, для которой нужно извне задавать вычисленные axisPositions. XML сам эту связь не воспроизводит. " +
         "home и design по умолчанию 0, control CNC, Indexed или Manual, channel по умолчанию 1. " +
         "У оси допустимы increment, hasBrake, priority, order, rapidFeed, у rotary supportShortestPathRotation. У tool допустим toolType MillTool, LatheCutter или Both. " +
@@ -63,17 +65,15 @@ public static partial class OsdTools
         [Description("Создать CH для поверхностей через локальный CHMaker. По умолчанию выключено.")] bool generateCh = false,
         [Description("Создать переносимый ZIP с XML и всеми его OSD и CH. По умолчанию выключено.")] bool createArchive = false,
         [Description("Режим CHMaker при generateCh=true. 1 — низкая детализация, 2 — средняя.")] int chPreset = 1,
-        [Description("Сохранить новую схему через установленный MachineCore с повторным чтением и проверкой настроек. Только nodes или swiss, без внешнего XML.")] bool editorReady = false,
+        [Description("Сохранить схему через установленный MachineCore с повторным чтением и проверкой настроек. Для template разрешены только автономные проверенные схемы.")] bool editorReady = false,
         CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
     {
         if (chPreset is not (1 or 2) || !generateCh && chPreset != 1)
             throw new McpException("KINEMATIC_CH_PRESET");
-        if (editorReady && definition.ValueKind == JsonValueKind.Object && definition.TryGetProperty("template", out _))
-            throw new McpException("KINEMATIC_EDITOR_TEMPLATE_UNSUPPORTED");
         var guid = Guid.NewGuid();
         string id = "MM_" + guid.ToString("N");
-        var plan = await PrepareKinematics(definition, id, guid, generateCh, cancellationToken);
-        if (editorReady && plan.XmlType == "SwissLathe2ChannelTemplate" && !plan.Bindings.ContainsKey("AxisX1"))
+        var plan = await PrepareKinematics(definition, id, guid, generateCh, cancellationToken, editorReady);
+        if (editorReady && definition.TryGetProperty("swiss", out _) && !plan.Bindings.ContainsKey("AxisX1"))
             throw new McpException("KINEMATIC_EDITOR_X1_REQUIRED: images.AxisX1 requires an OSD. For an empty axis use allowEmptyAxis=true.");
         var doc = plan.Doc;
         var collisionPairs = KinematicCollisions.Inspect(doc);

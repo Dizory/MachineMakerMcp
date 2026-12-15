@@ -1,0 +1,115 @@
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+using ModelContextProtocol;
+
+namespace MachineMakerMcp;
+
+internal static partial class KinematicTemplateEditor
+{
+    internal const string Error = "KINEMATIC_EDITOR_TEMPLATE_PROFILE";
+    private static readonly HashSet<string> MachineTypes = new(StringComparer.Ordinal)
+    {
+        "AbstractMachine", "AbstractMillMachine", "AbstractWireEDMMachine",
+        "AbstractArticulatedRobot", "SwissLathe2ChannelTemplate"
+    };
+
+    private static readonly HashSet<string> FieldTypes = new(StringComparer.Ordinal)
+    {
+        "String", "Boolean", "Integer", "Double", "Float", "Real",
+        "SubMachine", "SubMachine5x", "TrevisanSubMachine",
+        "TAxisCPosition", "TAxisXPosition", "TAxisYPosition", "TAxisZPosition",
+        "TMachineAxis", "TMachineNode", "TMachineStateParameter", "TWorkpieceHolderNode",
+        "TToolHolderNode", "TLatheCutterHolder", "TMillToolHolder", "TCutter6DToolHolder",
+        "TMachineEquipmentBaseNode", "TCaseNode", "TComplexTransformation3d",
+        "TRotateX", "TRotateY", "TRotateZ", "TTranslateX", "TTranslateY", "TTranslateZ"
+    };
+
+    private static readonly HashSet<string> Attributes = new(StringComparer.Ordinal)
+    {
+        "ID", "Type", "type", "Caption", "DefaultValue", "Enabled", "Use3DModelColors", "IsFloor"
+    };
+
+    internal static string? Type(XElement element) =>
+        (string?)element.Attribute("Type") ?? (string?)element.Attribute("type");
+
+    private static string Id(XElement element) => (string?)element.Attribute("ID") ?? element.Name.LocalName;
+
+    [GeneratedRegex(@"\A[\p{L}_][\p{L}\p{Nd}_-]{0,127}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Identifier();
+
+    [GeneratedRegex(@"\A[\p{L}\p{M}\p{N}\p{Zs}_.,+*\-\[\](){},;=^%°\r\n\t]*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Literal();
+
+    [GeneratedRegex(@"\AImages\\[A-Za-z_][A-Za-z0-9_]{0,63}\.osd\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Model();
+
+    internal static XElement Validate(XDocument doc, string id)
+    {
+        if (doc.Nodes().SingleOrDefault(n => n is XElement) is not XElement root || root.Name != "SCCollection" ||
+            root.Attributes().ToArray() is not [var rootId] || rootId.Name != "ID" || rootId.Value != "" ||
+            root.Elements().ToArray() is not [var machine] || machine.Name != "SCType" ||
+            (string?)machine.Attribute("ID") != id || Type(machine) is not { } type || !MachineTypes.Contains(type) ||
+            (string?)machine.Attribute("Enabled") != "True" ||
+            machine.Attribute("Caption") == null ||
+            root.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value)) ||
+            machine.Elements("Schema").Count() != 1 || machine.Elements("MachineStateParameters").Count() != 1)
+            throw new McpException(Error);
+
+        // These are packaged logical names. The isolated reader has no OSD or CH files.
+        foreach (var e in root.Descendants())
+        {
+            if (e.Ancestors().Take(65).Count() >= 65 || e.Name.Namespace != XNamespace.None ||
+                !Identifier().IsMatch(e.Name.LocalName) || !Identifier().IsMatch(Id(e)) ||
+                e.Attribute("Type") is { } primary && e.Attribute("type") is { } alternate && primary.Value != alternate.Value ||
+                e != machine && (Type(e) is { } fieldType ? !FieldTypes.Contains(fieldType) : e.Name == "SCType") ||
+                e.Nodes().Any(n => n is not XElement and not XText and not XComment ||
+                    n is XText t && (e.HasElements ? !string.IsNullOrWhiteSpace(t.Value) : !Literal().IsMatch(t.Value))))
+                throw new McpException(Error);
+            string key = Id(e);
+            if (key.Equals("ImageFile", StringComparison.OrdinalIgnoreCase) && e.Name != "ImageFile" ||
+                key.Contains("Path", StringComparison.OrdinalIgnoreCase) && key != "SupportShortestPathRotation" ||
+                key != "ImageFile" && (key.Contains("File", StringComparison.OrdinalIgnoreCase) ||
+                key.Contains("Resource", StringComparison.OrdinalIgnoreCase) ||
+                key is "Include" or "Import" or "External" or "SchemeContentHash" or EditorBuild.Node ||
+                key.Equals("Ref", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("Reference", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("Src", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("Uri", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("Href", StringComparison.OrdinalIgnoreCase)))
+                throw new McpException(Error);
+
+            if (e.Name == "ImageFile")
+            {
+                string? model = (string?)e.Attribute("DefaultValue");
+                string? hull = (string?)e.Attribute("CHFileName");
+                if (e.HasElements || !string.IsNullOrWhiteSpace(e.Value) || model == null ||
+                    model.Length != 0 && !Model().IsMatch(model) ||
+                    hull != null && (model.Length == 0 || hull != model[..^4] + ".ch"))
+                    throw new McpException(Error);
+                if (model.Length != 0)
+                {
+                    string keyName = model[7..^4];
+                    if (keyName != Id(e.Parent!)) throw new McpException(Error);
+                    if (keyName != "Schema") KinematicTree.CheckId(keyName, "ImageFile");
+                }
+            }
+
+            foreach (var a in e.Attributes())
+            {
+                if (e.Name == "ImageFile" && (a.Name == "DefaultValue" || a.Name == "CHFileName")) continue;
+                if (a.Name.Namespace != XNamespace.None || !Attributes.Contains(a.Name.LocalName) || !Literal().IsMatch(a.Value))
+                    throw new McpException(Error);
+            }
+            if (key == "MechanismType" && (string?)e.Attribute("DefaultValue") is not
+                ("MillingMachine" or "LatheMillingMachine" or "SwissType2FBMachine") ||
+                key == "MechanismFamily" && (string?)e.Attribute("DefaultValue") != "CNCMachine")
+                throw new McpException(Error);
+        }
+        if (doc.DescendantNodes().OfType<XProcessingInstruction>().Any() || doc.DocumentType != null)
+            throw new McpException(Error);
+        if (type == "SwissLathe2ChannelTemplate" &&
+            machine.Element("Schema")!.Descendants("AxisX1").SelectMany(e => e.Elements("ImageFile")).Count() != 1)
+            throw new McpException(Error);
+        return machine;
+    }
+}

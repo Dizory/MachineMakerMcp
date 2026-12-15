@@ -103,6 +103,20 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
 
     internal static KinematicTree ForPreview(JsonElement definition) => ForPreview(definition, out _);
 
+    internal static KinematicTree ForCollision(JsonElement definition, out System.Xml.Linq.XDocument xml,
+        out Dictionary<string, double[]> normalization, out bool usesXmlApproximation)
+    {
+        var authored = ForPreview(definition, out xml);
+        // The draft normalizes OSD geometry in its authored reference pose, then
+        // moves it with the exported links. Keep external followers on their law.
+        normalization = authored.NativeSwiss ? new() : KinematicPoses.ImageTransforms(authored);
+        var motion = KinematicDriveExport.Expand(authored, approximationsOnly: true);
+        usesXmlApproximation = !ReferenceEquals(motion, authored);
+        if (usesXmlApproximation && motion.Nodes.Length > 512)
+            throw new McpException("KINEMATIC_PATH_INPUT: over 512 nodes including harmonic links");
+        return motion;
+    }
+
     internal static KinematicTree ForPreview(JsonElement definition, out System.Xml.Linq.XDocument xml)
     {
         if (definition.ValueKind == JsonValueKind.Object && definition.TryGetProperty("template", out _))

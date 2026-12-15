@@ -59,9 +59,10 @@ internal static class KinematicXml
         if (matrix.HasElements) element.Add(matrix);
     }
 
-    internal static XDocument Build(KinematicTree tree, JsonElement definition, string id, Guid guid, bool previewOnly = false)
+    internal static XDocument Build(KinematicTree tree, JsonElement definition, string id, Guid guid, bool previewOnly = false,
+        IDictionary<string, KinematicHarmonicApproximation>? approximations = null)
     {
-        if (!previewOnly) tree = KinematicDriveExport.Expand(tree);
+        if (!previewOnly) tree = KinematicDriveExport.Expand(tree, approximations);
         var schema = new XElement("Schema");
         var machine = Item(id, "AbstractMachine");
         machine.SetAttributeValue("Caption", tree.Name);
