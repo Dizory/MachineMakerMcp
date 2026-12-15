@@ -207,8 +207,11 @@ public static partial class OsdTools
                     machineCoreVerified = false, editorVerified = false, camVerified = false,
                     motionChecked = false, chChecked = false
                 };
-                if (comparison == null && !includeSpindles && nodes.Length == 0) return result;
+                bool home = SwissHomeFrame.Confirmed(frame.ReadBack);
+                if (comparison == null && !includeSpindles && nodes.Length == 0 && !home) return result;
                 var response = JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web)!.AsObject();
+                if (home)
+                    response["skeleton"]!["x1ToBaseAtHome"] = JsonSerializer.SerializeToNode(frame.ReadBack.X1ToBaseAtReadback);
                 if (comparison != null)
                     response["axisComparison"] = JsonSerializer.SerializeToNode(comparison, JsonSerializerOptions.Web);
                 if (includeSpindles)

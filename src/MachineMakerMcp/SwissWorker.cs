@@ -128,6 +128,7 @@ internal static class SwissWorker
         var result = JsonSerializer.Deserialize<Receipt>(text, Strict);
         if (result?.ReadBack?.HolderReadback?.IsValid() != true || !Path.IsPathFullyQualified(result.Directory) ||
             (result.ReadBack.X1ToBaseAtReadback is { } matrix && !AssemblyTools.IsRigid(matrix)) ||
+            (result.ReadBack.HomeCoreSha256 != null && !SwissHomeFrame.Confirmed(result.ReadBack)) ||
             !string.Equals(Path.GetDirectoryName(Path.GetFullPath(result.Directory)), workspace,
                 StringComparison.OrdinalIgnoreCase) || result.ReadBack.EditorVersion is not ("19.0.0.5" or "20.0.1.7"))
             throw new McpException("SWISS_READBACK_FAILED");

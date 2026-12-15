@@ -22,7 +22,9 @@ internal static class SwissNative
     internal sealed record ReadBack(string EditorVersion, bool TurnBlockEnabled, bool AxialBlockEnabled,
         HolderReadback HolderReadback, SwissChains? KinematicChains,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        double[]? X1ToBaseAtReadback = null);
+        double[]? X1ToBaseAtReadback = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        string? HomeCoreSha256 = null);
 
     internal static async Task<ReadBack> Save(string folder, string id, string guid, double initial,
         double design, double[] centerInX1Mm, double thicknessMm, SwissTools.ManualB expected, bool includeChains,
@@ -209,10 +211,11 @@ internal static class SwissNative
         // The block flags after loading are distinct from the Tool1.Enabled fields in XML.
         object? y2 = readY2 ? restored.GetNodeByNodeType((dynamic)Enum.Parse(roleType, "Y2")) : null;
         var chains = includeChains ? SwissChains.Read((object)restored, turn.Node, axial.Node, y2, frames) : null;
-        // A null position vector is not evidence that both linear axes are at Home.
         var x1ToBase = includeChains ? frames.RelativeTo((object)restored.BaseNode, (object)x1) : null;
+        var homeCore = chains == null ? null :
+            SwissHomeFrame.Confirm(host, (object)restored, (object)x1, chains, frames);
         return new ReadBack(editorVersion, restored.X1TurnBlockNode.Enabled, restored.BTools1BlockNode.Enabled,
-            report, chains, x1ToBase);
+            report, chains, x1ToBase, homeCore);
     }
 
     private static void SetPosition(object location, Type vector, double x, double y, double z)
