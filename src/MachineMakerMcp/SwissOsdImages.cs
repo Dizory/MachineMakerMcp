@@ -92,7 +92,8 @@ public static partial class OsdTools
             "frame=axis-local, units=mm. Для пустой оси задайте allowEmptyAxis=true.")] JsonElement? spindleImages = null,
         [Description("Дополнительные модели для Base, X2, Y1, Y2, Z1, Z2. От 1 до 6 объектов " +
             "{role,path,sourceSha256,frame,units,allowEmptyAxis?} с разными ролями. " +
-            "Matrix в локальной системе узла, frame=node-local, units=mm.")] JsonElement? nodeImages = null,
+            "Matrix в локальной системе узла, frame=node-local, units=mm. " +
+            "Модель с role=Y2 включает отдельную ветвь в skeleton.kinematicChains.")] JsonElement? nodeImages = null,
         CancellationToken cancellationToken = default,
         [Description(GroupDescription)] bool groupByBranch = false,
         [Description(RebaseDescription)] bool rebaseTranslations = false,
@@ -125,7 +126,7 @@ public static partial class OsdTools
         if (rebaseOrientations && !rebaseTranslations)
             throw new McpException("SWISS_OSD_TRANSLATIONS_REQUIRED");
         var spec = expectedAxes is { } rows ? SwissAxisComparison.Parse(rows) : null;
-        if (linearLimitsMm.HasValue) SwissLinearLimits.Parse(linearLimitsMm);
+        var limits = linearLimitsMm.HasValue ? SwissLinearLimits.Parse(linearLimitsMm) : null;
         var selection = ReadHolderSnaps(holderSnaps, setup);
         var (_, document, models) = await ReadPackage(path, manifestSha256, "assembly-zero",
             cancellationToken, keepSnapshots: true, selectedSnaps: selection?.Picks);
@@ -231,8 +232,12 @@ public static partial class OsdTools
                     throw new McpException("SWISS_ASSEMBLY_MISMATCH");
                 cancellationToken.ThrowIfCancellationRequested();
                 string xmlPath = Path.Combine(output.Path, xml);
+                var auditChains = frame.ReadBack.KinematicChains!;
+                // Preserve image pins without a schema location when only the Y2 model was requested.
+                if (spec?.IncludesY2 != true && limits?.IncludesY2 != true)
+                    auditChains = auditChains with { Y2 = null };
                 var auditArguments = SwissAuditArguments.Create(xmlPath, frame.XmlSha256,
-                    frame.ReadBack.KinematicChains!, images.Select(i => (i.ParentId, i.Sha256, i.Status))
+                    auditChains, images.Select(i => (i.ParentId, i.Sha256, i.Status))
                         .Concat(spindles.Concat(nodes).Select(i => (i.ParentId, i.Sha256, i.Status))));
                 var result = new
                 {

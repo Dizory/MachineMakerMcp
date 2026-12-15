@@ -8,20 +8,27 @@ namespace MachineMakerMcp.Tests;
 public sealed class SwissLinearLimitWorkerTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void OmittedLimitsPreserveExplicitY2Readback(bool readY2)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void OmittedLimitsAllowY2ReadbackFromComparisonOrImage(bool readY2, bool includeY2Image)
     {
-        var job = new SwissControlPair.SkeletonJob(Setup(), false, [], readY2);
+        string[] roles = includeY2Image ? ["Y2"] : ["Y1"];
+        var job = new SwissControlPair.SkeletonJob(Setup(), false, roles, readY2);
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(job);
         using var wire = JsonDocument.Parse(payload);
         Assert.False(wire.RootElement.TryGetProperty(nameof(job.LinearLimitsMm), out _));
 
-        var plan = SwissWorker.PrepareSkeleton(payload);
+        var parent = SwissControlPair.Prepare(job, default);
+        var worker = SwissWorker.PrepareSkeleton(payload);
 
-        Assert.Equal(readY2, plan.ReadY2);
-        Assert.DoesNotContain("AxisY2", plan.Images.Keys);
-        Assert.Null(plan.LinearLimits);
+        Assert.Equal(readY2 || includeY2Image, parent.ReadY2);
+        Assert.Equal(parent.ReadY2, worker.ReadY2);
+        Assert.Equal(includeY2Image, parent.Images.ContainsKey("AxisY2"));
+        Assert.Equal(includeY2Image, worker.Images.ContainsKey("AxisY2"));
+        Assert.Null(parent.LinearLimits);
+        Assert.Null(worker.LinearLimits);
     }
 
     public enum Role { X1 }

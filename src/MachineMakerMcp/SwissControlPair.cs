@@ -26,7 +26,9 @@ internal static class SwissControlPair
         return plan with
         {
             IncludeSpindles = request.IncludeSpindles, NodeRoles = request.NodeRoles,
-            LinearLimits = limits, ReadY2 = request.ReadY2 || limits?.IncludesY2 == true
+            LinearLimits = limits,
+            ReadY2 = request.ReadY2 || limits?.IncludesY2 == true ||
+                request.NodeRoles.Contains("Y2", StringComparer.Ordinal)
         };
     }
 
