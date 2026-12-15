@@ -73,6 +73,8 @@ public static partial class OsdTools
         "Поле auditArguments содержит стартовые параметры audit_machine_files при наличии тел. " +
         "Если у X1 и B есть поверхности, передайте headAuditArguments в audit_machine_files для проверки " +
         "при 0°, начальном угле B и 90° без повторов. Таблица expectedAxes передаётся при уникальных axis. " +
+        "Только для контрольной сборки с CH при B = 45,25° поле controlChPairArguments даёт запрос " +
+        "check_ch_pair для двух статических поз X1 и Y2. " +
         "При подтверждённом Home и совпадении полных строк Y1 и X1 поле basePose можно передать в предпросмотр. " +
         "Финальный комплект XML и OSD не проверен в MachineCore, редакторе и CAM.")]
     public static Task<string> AssembleSwissOsdPackage(
@@ -285,6 +287,14 @@ public static partial class OsdTools
                     response["generatedCh"] = JsonSerializer.SerializeToNode(hulls, JsonSerializerOptions.Web);
                 if (comparison != null)
                     response["axisComparison"] = JsonSerializer.SerializeToNode(comparison, JsonSerializerOptions.Web);
+                if (hulls is { Length: 10 } && !groupByBranch && frame.Initial == 45.25 &&
+                    response["axisComparison"]?["matches"]?.GetValue<bool>() == true &&
+                    SwissAcceptancePair.Create(xmlPath, inventory, JsonSerializer.SerializeToElement(new
+                    {
+                        path, manifestSha256, setup, assemblyToX1, bindings, expectedAxes, spindleImages,
+                        nodeImages, linearLimitsMm, generateCh, toolChangeMm
+                    })) is { } pair)
+                    response["controlChPairArguments"] = JsonSerializer.SerializeToNode(pair, JsonSerializerOptions.Web);
                 if (includeSpindles)
                     response["spindleImages"] = JsonSerializer.SerializeToNode(spindles.Select(s => new
                     {

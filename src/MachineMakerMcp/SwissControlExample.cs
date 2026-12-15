@@ -35,21 +35,16 @@ public static partial class OsdTools
         Run(cancellationToken, () =>
         {
             // Both heads use the same axis specification and eight additional models.
-            const string requestHash = "b3307c5d7a5c2aab109f18792f3c7cac4406867230623d42dc93a48c1e667fe4";
             const string manifestName = "assembly.mm.json";
             const string error = "SWISS_EXAMPLE_INVALID";
             byte[] Resource(string name, string? sha256)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                using var stream = typeof(OsdTools).Assembly.GetManifestResourceStream("swiss-control." + name)
-                    ?? throw new McpException(error);
-                var bytes = new byte[stream.Length];
-                stream.ReadExactly(bytes);
-                if (Hash(bytes) != sha256) throw new McpException(error);
-                return bytes;
+                return SwissControlPreset.Resource(name, sha256);
             }
 
-            var assembly = JsonNode.Parse(Resource("assemble.json", requestHash))!.AsObject();
+            cancellationToken.ThrowIfCancellationRequested();
+            var assembly = SwissControlPreset.Assembly();
             var manifestSha256 = assembly["manifestSha256"]!.GetValue<string>();
             var input = AssemblyTools.Argument(nameof(measurements), measurements, context);
             var angle = AssemblyTools.Argument(nameof(initialDeg), initialDeg, context);
@@ -68,10 +63,8 @@ public static partial class OsdTools
             var files = new Dictionary<string, byte[]>();
             if (splitHead)
             {
-                const string splitHash = "399948765cfbdebe06af52590f09f472fcb557fc815813913f9689d7e09094d2";
-                var split = JsonNode.Parse(Resource("type-a-split-head.json", splitHash))!.AsObject();
-                foreach (string key in new[] { "expectedAxes", "spindleImages", "nodeImages" })
-                    split[key] = assembly[key]!.DeepClone();
+                cancellationToken.ThrowIfCancellationRequested();
+                var split = SwissControlPreset.Split(assembly);
                 if (angle.ValueKind != JsonValueKind.Undefined)
                 {
                     if (angle.ValueKind != JsonValueKind.Number || !angle.TryGetDouble(out double degrees))
@@ -147,25 +140,7 @@ public static partial class OsdTools
                 var preview = images.DeepClone().AsObject();
                 preview.Remove("groupByBranch");
                 preview.Remove("rebaseTranslations");
-                if (acceptanceSetup)
-                {
-                    // Copy the pinned control ranges into separate request and comparison fields.
-                    // Never derive expected values from a generated skeleton or a caller's overrides.
-                    const string travelHash = "0ed1a13bee3a58577768c97291c81ab21b1c73c8e56b09d437fc8f8b8c9c74be";
-                    var travel = JsonNode.Parse(Resource("type-a-split-travel.json", travelHash))!;
-                    var limits = travel["linearLimitsMm"]!.AsArray();
-                    var axes = assembly["expectedAxes"]!.AsArray()
-                        .ToDictionary(row => row!["role"]!.GetValue<string>(), StringComparer.Ordinal);
-                    foreach (var range in limits)
-                    {
-                        var axis = axes[range!["role"]!.GetValue<string>()]!;
-                        axis["min"] = range["min"]!.DeepClone();
-                        axis["max"] = range["max"]!.DeepClone();
-                    }
-                    assembly["linearLimitsMm"] = limits.DeepClone();
-                    assembly["generateCh"] = true;
-                    assembly["toolChangeMm"] = new JsonObject { ["x1"] = 0, ["z1"] = -100, ["z2"] = 0 };
-                }
+                if (acceptanceSetup) SwissControlPreset.ApplyAcceptance(assembly);
                 cancellationToken.ThrowIfCancellationRequested();
                 var result = new
                 {
@@ -188,4 +163,49 @@ public static partial class OsdTools
             }
             catch { output.Cleanup(); throw; }
         });
+}
+
+// Use the same pinned JSON for preparation and recognition. No model files are needed here.
+internal static class SwissControlPreset
+{
+    internal static JsonObject Assembly() => JsonNode.Parse(Resource("assemble.json",
+        "b3307c5d7a5c2aab109f18792f3c7cac4406867230623d42dc93a48c1e667fe4"))!.AsObject();
+
+    internal static JsonObject Split(JsonObject assembly)
+    {
+        var split = JsonNode.Parse(Resource("type-a-split-head.json",
+            "399948765cfbdebe06af52590f09f472fcb557fc815813913f9689d7e09094d2"))!.AsObject();
+        foreach (string key in new[] { "expectedAxes", "spindleImages", "nodeImages" })
+            split[key] = assembly[key]!.DeepClone();
+        return split;
+    }
+
+    internal static void ApplyAcceptance(JsonObject assembly)
+    {
+        var travel = JsonNode.Parse(Resource("type-a-split-travel.json",
+            "0ed1a13bee3a58577768c97291c81ab21b1c73c8e56b09d437fc8f8b8c9c74be"))!;
+        var limits = travel["linearLimitsMm"]!.AsArray();
+        var axes = assembly["expectedAxes"]!.AsArray()
+            .ToDictionary(row => row!["role"]!.GetValue<string>(), StringComparer.Ordinal);
+        foreach (var range in limits)
+        {
+            var axis = axes[range!["role"]!.GetValue<string>()]!;
+            axis["min"] = range["min"]!.DeepClone();
+            axis["max"] = range["max"]!.DeepClone();
+        }
+        assembly["linearLimitsMm"] = limits.DeepClone();
+        assembly["generateCh"] = true;
+        assembly["toolChangeMm"] = new JsonObject { ["x1"] = 0, ["z1"] = -100, ["z2"] = 0 };
+    }
+
+    internal static byte[] Resource(string name, string? sha256)
+    {
+        const string error = "SWISS_EXAMPLE_INVALID";
+        using var stream = typeof(OsdTools).Assembly.GetManifestResourceStream("swiss-control." + name)
+            ?? throw new McpException(error);
+        var bytes = new byte[stream.Length];
+        stream.ReadExactly(bytes);
+        if (OsdTools.Hash(bytes) != sha256) throw new McpException(error);
+        return bytes;
+    }
 }

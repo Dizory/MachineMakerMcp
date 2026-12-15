@@ -1113,7 +1113,7 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 1. Вызовите `prepare_swiss_control_example` с `{"splitHead":true,"acceptanceSetup":true}`. По умолчанию угол B равен 45,25°. Для другого положения добавьте `initialDeg`. Подготовка создаёт только исходные модели и манифест.
 2. Передайте полученный объект `assemblyArguments` целиком в `assemble_swiss_osd_package`. Этот вызов запускает сборку с MachineMaker и генерацию CH. Границы шести осей в `expectedAxes` уже заполнены для контрольного станка.
 3. Передайте `headAuditArguments` из результата сборки в `audit_machine_files`. Для этого примера ожидается `complete=true`.
-4. Для контрольного Type A при B = 45,25° [проверьте пару X1 и Y2](#проверка-пары-x1-и-y2) через `check_ch_pair`.
+4. Для контрольного Type A при B = 45,25° передайте целиком `controlChPairArguments` из ответа шага 2 в `check_ch_pair`. [Результаты для X1 и Y2](#проверка-пары-x1-и-y2) приведены ниже.
 
 Параметр `acceptanceSetup` по умолчанию выключен. Для него нужны `splitHead=true` и отсутствие `measurements`. При несовместимых параметрах сервер вернёт `SWISS_EXAMPLE_MODE_CONFLICT`. Аргументы предпросмотра и создания изображений остаются прежними.
 
@@ -1148,7 +1148,9 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 Эти две позы относятся только к [контрольной сборке Type A](https://github.com/Dizory/MachineMaker19-Research/blob/88c2d0bbdcec323765787decb609a185778231be/contracts/swiss/MM-08.md#контрольная-пара-x1-и-y2-в-симуляторе-2041) с исходными моделями, ходами и углом B = 45,25°. Во второй позе специально задано пересечение. Используйте её только для статической проверки виртуальной модели. Для других сборок задайте собственные позы родителей в Base.
 
-Замените строки в угловых скобках значениями из ответа **шага 2**. Для XML возьмите `xmlPath` и `skeleton.xmlSha256`. Для тел найдите в `generatedCh` по одной записи с указанным значением `model`.
+В ветке разработки `assemble_swiss_osd_package` возвращает `controlChPairArguments`, только когда запрос совпадает с исходным примером, сверка осей прошла и совпал [контрольный хеш 10 OSD и 10 CH](https://github.com/Dizory/MachineMaker19-Research/blob/88c2d0bbdcec323765787decb609a185778231be/tools/verify_swiss_split_ch.py#L28). Сборка готовит аргументы. Саму проверку запускает отдельный вызов `check_ch_pair`. Если поле отсутствует, проверьте версию MCP, параметры и состав комплекта до использования контрольных поз.
+
+Для ручной сверки замените строки в угловых скобках значениями из ответа **шага 2**. Для XML возьмите `xmlPath` и `skeleton.xmlSha256`. Для тел найдите в `generatedCh` по одной записи с указанным значением `model`.
 
 | Обозначение в шаблоне | `model` | `parentId` в `links` аудита |
 |---|---|---|
