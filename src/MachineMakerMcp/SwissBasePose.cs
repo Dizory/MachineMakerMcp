@@ -41,6 +41,10 @@ public static partial class SwissTools
 
         var axes = SwissAxisComparison.ParseXmlExpectations(request.ExpectedAxes);
         var offset = axes.HeadOffsetInBase(request.X1Mm, request.Y1Mm);
+        // Keep existing range errors, but never accept a position rounded onto a valid boundary.
+        if (!SwissAxisComparison.ExactScalar(input, "x1Mm", request.X1Mm) ||
+            !SwissAxisComparison.ExactScalar(input, "y1Mm", request.Y1Mm))
+            throw new McpException("SWISS_BASE_PRECISION");
         double[] x1ToBase = [.. request.X1ToBaseAtHome];
         for (int i = 0; i < 3; i++) x1ToBase[4 * i + 3] += offset[i];
         if (!x1ToBase.All(double.IsFinite)) throw new McpException("SWISS_BASE_RANGE");

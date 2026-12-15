@@ -33,16 +33,16 @@ internal sealed class SwissAxisComparison
     internal bool HasUniqueAxisNames =>
         rows.Values.Select(r => r.Axis).Distinct(StringComparer.Ordinal).Count() == rows.Count;
 
+    // Keep the original JSON value for checks at axis limits. Directions use a geometric tolerance.
+    internal static bool ExactScalar(JsonElement item, string field, double? value) =>
+        value is null || double.IsFinite(value.Value) &&
+            JsonElement.DeepEquals(item.GetProperty(field), JsonSerializer.SerializeToElement(value.Value));
+
     internal static SwissAxisComparison Parse(JsonElement input)
     {
         const string error = "SWISS_EXPECTED_AXES_INVALID";
         static bool Invalid(string value) => string.IsNullOrWhiteSpace(value) || value.Length > 128 ||
             value.Any(char.IsControl) || value != value.Trim();
-        // Scalars are compared for equality. Reject rounding before it can hide a mismatch.
-        // Direction components use a separate geometric tolerance.
-        static bool Exact(JsonElement item, string field, double? value) =>
-            value is null || double.IsFinite(value.Value) &&
-                JsonElement.DeepEquals(item.GetProperty(field), JsonSerializer.SerializeToElement(value.Value));
 
         if (input.ValueKind != JsonValueKind.Array || input.GetArrayLength() is < 1 or > 256)
             throw new McpException(error);
@@ -54,9 +54,9 @@ internal sealed class SwissAxisComparison
                 var row = item.Deserialize<Row>(SwissTools.Input) ?? throw new JsonException();
                 // Only omission skips a check. Explicit null must not silently disable it.
                 if (item.EnumerateObject().Any(p => p.Value.ValueKind == JsonValueKind.Null) ||
-                    !Exact(item, "min", row.Min) || !Exact(item, "max", row.Max) ||
-                    !Exact(item, "home", row.Home) || !Exact(item, "design", row.Design) ||
-                    !Exact(item, "scale", row.Scale) ||
+                    !ExactScalar(item, "min", row.Min) || !ExactScalar(item, "max", row.Max) ||
+                    !ExactScalar(item, "home", row.Home) || !ExactScalar(item, "design", row.Design) ||
+                    !ExactScalar(item, "scale", row.Scale) ||
                     Invalid(row.Role) || Invalid(row.ParentRole) || Invalid(row.Axis) || Invalid(row.Connection) ||
                     Invalid(row.Units) || Invalid(row.Control) || row.Min > row.Max ||
                     row.DirectionInBaseAtHome.Length != 3 ||

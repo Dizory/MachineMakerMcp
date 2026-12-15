@@ -69,6 +69,36 @@ public sealed class SwissBasePoseInputTests
         AssertError("SWISS_BASE_RANGE", pose);
     }
 
+    [Theory]
+    [InlineData("x1Mm", "10.0000000000000001")]
+    [InlineData("y1Mm", "-10.0000000000000001")]
+    [InlineData("x1Mm", "1.0000000000000001")]
+    [InlineData("y1Mm", "1e-500")]
+    public void RejectsAbsolutePositionThatLosesPrecision(string axisPosition, string json)
+    {
+        var pose = CreatePose();
+        pose[axisPosition] = JsonNode.Parse(json);
+        AssertError("SWISS_BASE_PRECISION", pose);
+    }
+
+    [Theory]
+    [InlineData("1e1", "-10.0000", 10d, -10d)]
+    [InlineData("-10.00", "100e-1", -10d, 10d)]
+    [InlineData("-0.0", "0.1", 0d, 0.1d)]
+    public void AcceptsEquivalentAbsolutePositionLiterals(
+        string xJson, string yJson, double expectedX, double expectedY)
+    {
+        var pose = CreatePose();
+        pose["x1Mm"] = JsonNode.Parse(xJson);
+        pose["y1Mm"] = JsonNode.Parse(yJson);
+
+        using var preview = JsonDocument.Parse(
+            SwissTools.PreviewSwissManualB(CreateSetup(), JsonSerializer.SerializeToElement(pose)));
+        var matrix = preview.RootElement.GetProperty("basePose").GetProperty("x1ToBase");
+        Assert.Equal(expectedX, matrix[3].GetDouble());
+        Assert.Equal(expectedY, matrix[7].GetDouble());
+    }
+
     [Fact]
     public void RejectsHomeOutsideAxisLimits()
     {
@@ -136,16 +166,17 @@ public sealed class SwissBasePoseInputTests
     private static void AssertError(string code, JsonObject pose) =>
         AssertError(code, JsonSerializer.SerializeToElement(pose));
 
+    private static JsonElement CreateSetup() => JsonSerializer.SerializeToElement(new
+    {
+        initialDeg = 0,
+        designDeg = 0,
+        centerInX1Mm = new[] { 0, 0, 0 },
+        thicknessMm = 1
+    });
+
     private static void AssertError(string code, JsonElement pose)
     {
-        var setup = JsonSerializer.SerializeToElement(new
-        {
-            initialDeg = 0,
-            designDeg = 0,
-            centerInX1Mm = new[] { 0, 0, 0 },
-            thicknessMm = 1
-        });
-        var error = Assert.Throws<McpException>(() => SwissTools.PreviewSwissManualB(setup, pose));
+        var error = Assert.Throws<McpException>(() => SwissTools.PreviewSwissManualB(CreateSetup(), pose));
         Assert.Equal(code, error.Message);
     }
 }
