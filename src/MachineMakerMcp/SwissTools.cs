@@ -356,6 +356,12 @@ public static partial class SwissTools
             (!SwissAxisComparison.ExactScalar(setup, "initialDeg", p.InitialDeg) ||
              !SwissAxisComparison.ExactScalar(setup, "designDeg", p.DesignDeg)))
             throw new McpException(SwissWorker.PrecisionError);
+        // Check the JSON before localization as well as preview. XML precision is a separate constraint.
+        if (p.CenterInX1Mm.Length == 3 && p.CenterInX1Mm.All(double.IsFinite) &&
+            p.ThicknessMm > 0 && double.IsFinite(p.ThicknessMm) &&
+            (!SwissAxisComparison.ExactScalar(setup, "thicknessMm", p.ThicknessMm) ||
+             !JsonElement.DeepEquals(setup.GetProperty("centerInX1Mm"), JsonSerializer.SerializeToElement(p.CenterInX1Mm))))
+            throw new McpException(SwissWorker.DimensionPrecisionError);
         return p;
     }
 
@@ -370,6 +376,11 @@ public static partial class SwissTools
                 : p.HolderPositionsMm.Deserialize<HolderPositions>(Input) ?? throw new JsonException();
         }
         catch (JsonException) { throw new McpException("SWISS_B_FORMAT"); }
+        if (p.HolderPositionsMm.ValueKind != JsonValueKind.Undefined &&
+            holders.Lathe7.Length == 3 && holders.Axial11.Length == 3 &&
+            holders.Lathe7.All(double.IsFinite) && holders.Axial11.All(double.IsFinite) &&
+            !JsonElement.DeepEquals(p.HolderPositionsMm, JsonSerializer.SerializeToElement(holders, Input)))
+            throw new McpException(SwissWorker.HolderPrecisionError);
         return CalculateManualB(p, holders);
     }
 
