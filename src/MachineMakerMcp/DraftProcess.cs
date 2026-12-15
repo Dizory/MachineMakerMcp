@@ -14,8 +14,9 @@ internal static class DraftProcess
         bool keepWorkspace = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string prefix = swiss ? "SWISS" : "MILLING";
-        string mode = !swiss ? "--milling-worker" :
+        bool hull = request is ChWorker.Job;
+        string prefix = hull ? "CH" : swiss ? "SWISS" : "MILLING";
+        string mode = hull ? "--ch-worker" : !swiss ? "--milling-worker" :
             request is SwissControlPair.SkeletonJob ? "--swiss-skeleton-worker" :
             request is SwissOsdDraft.Job ? "--swiss-osd-worker" :
             request is SwissFacetDraft.Job ? "--swiss-facet-worker" : "--swiss-worker";
@@ -63,6 +64,9 @@ internal static class DraftProcess
                 await worker.WaitForExitAsync(token);
                 string text = await output;
                 string error = (await errors).Trim();
+                if (worker.ExitCode != 0 && hull)
+                    throw new McpException(error is ChWorker.InstallationError or ChWorker.InputError
+                        ? error : ChWorker.GenerationError);
                 if (worker.ExitCode != 0 && swiss)
                     throw new McpException(error is "SWISS_DRAFT_PROFILE" or SwissWorker.PrecisionError or
                         SwissWorker.DimensionPrecisionError or SwissWorker.HolderPrecisionError or EditorBuild.Error or "CAM_PATH_REQUIRED"

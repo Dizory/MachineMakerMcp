@@ -11,6 +11,34 @@ public sealed class SwissLinearLimitChainTests
     public void AcceptsAllSixRolesWithIndependentY2() => Plan(AllRoles).VerifyChains(Chains());
 
     [Fact]
+    public void ChecksToolChangeAgainstEachEffectiveJointIncludingEndpoints()
+    {
+        var chains = Chains();
+        Assert.Equal(["X1", "Z2"], SwissToolChange.Template.OutsideLimits(chains));
+        var setup = SwissToolChange.Parse(JsonSerializer.SerializeToElement(
+            new { x1 = -10.125, z1 = 60.75, z2 = 121.5 }));
+        Assert.Equal("X1(-10.125) Z1(60.75) Z2(121.5)", setup.State);
+        Assert.Empty(setup.OutsideLimits(chains));
+        Assert.Equal(["Z1"], (setup with { Z1 = -30.376m }).OutsideLimits(chains));
+        Assert.Equal(["Z2"], (setup with { Z2 = 121.501m }).OutsideLimits(chains));
+        Assert.Equal(["Z2"], (setup with { Z2 = 121.500000000000000001m }).OutsideLimits(chains));
+    }
+
+    [Theory]
+    [InlineData("""{"x1":0,"z1":0}""")]
+    [InlineData("""{"x1":0,"z1":0,"z2":"200"}""")]
+    [InlineData("""{"x1":0,"z1":0,"z2":0,"b":90}""")]
+    [InlineData("""{"x1":0,"z1":0,"z2":0,"z2":10}""")]
+    [InlineData("""{"x1":0,"z1":1e-500,"z2":0}""")]
+    [InlineData("""{"x1":0,"z1":-1e10,"z2":0}""")]
+    public void RejectsIncompleteOrAmbiguousToolChange(string body)
+    {
+        using var json = JsonDocument.Parse(body);
+        Assert.Equal(SwissToolChange.Invalid,
+            Assert.Throws<McpException>(() => SwissToolChange.Parse(json.RootElement)).Message);
+    }
+
+    [Fact]
     public void AcceptsMissingY2WhenUnrequested() =>
         Plan("X1", "Y1", "Z1", "X2", "Z2").VerifyChains(Chains() with { Y2 = null });
 

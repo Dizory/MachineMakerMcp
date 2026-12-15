@@ -3,6 +3,18 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using MachineMakerMcp;
 
+if (args is ["--ch-worker"])
+{
+    try { await ChWorker.Run(); }
+    catch (Exception ex) when (ex is not OutOfMemoryException)
+    {
+        Console.Error.WriteLine(ex is InvalidDataException e &&
+            e.Message is ChWorker.InstallationError or ChWorker.InputError ? e.Message : ChWorker.GenerationError);
+        Environment.ExitCode = 1;
+    }
+    return;
+}
+
 if (args is ["--step-worker", var version, var digest])
 {
     Environment.ExitCode = StepWorker.Run(version, digest);

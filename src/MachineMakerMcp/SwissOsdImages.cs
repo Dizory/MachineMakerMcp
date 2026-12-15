@@ -101,10 +101,16 @@ public static partial class OsdTools
         [Description("Задать пределы в мм для 1–6 разных ролей X1, Y1, Z1, X2, Y2, Z2. " +
             "Массив {role,min,max}. Диапазон включает 0, Home и Design остаются нулевыми. " +
             "Обе границы должны точно сохраняться в Single и XML. Для сравнения отдельно задайте expectedAxes.")]
-        JsonElement? linearLimitsMm = null) => Run(cancellationToken, () =>
+        JsonElement? linearLimitsMm = null,
+        [Description("Создать в Images оболочки CH для всех моделей с поверхностями через локальный " +
+            "CHMaker pmLow. Пустые оси сохраняются без CH. Проверяются файлы и матрицы, без симуляции.")]
+        bool generateCh = false,
+        [Description("Позиция смены инструмента в мм {x1,z1,z2} в пределах ходов. " +
+            "Без параметра остаются значения шаблона. Траектория смены не проверяется.")]
+        JsonElement? toolChangeMm = null) => Run(cancellationToken, () =>
             PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, true, expectedAxes, spindleImages,
                 nodeImages, cancellationToken, groupByBranch, rebaseTranslations, rebaseOrientations,
-                linearLimitsMm: linearLimitsMm));
+                linearLimitsMm: linearLimitsMm, generateCh: generateCh, toolChangeMm: toolChangeMm));
 
     internal static void AddSwissHomePose(JsonObject response, SwissNative.ReadBack data, SwissAxisComparison? spec)
     {
@@ -117,7 +123,8 @@ public static partial class OsdTools
         JsonElement assemblyToX1, JsonElement bindings, bool assemble, JsonElement? expectedAxes,
         JsonElement? spindleImages, JsonElement? nodeImages, CancellationToken cancellationToken, bool groupByBranch,
         bool rebaseTranslations, bool rebaseOrientations, JsonElement? holderSnaps = null,
-        bool checkSeparation = false, double[]? swissHeadAnglesDeg = null, JsonElement? linearLimitsMm = null)
+        bool checkSeparation = false, double[]? swissHeadAnglesDeg = null, JsonElement? linearLimitsMm = null,
+        bool generateCh = false, JsonElement? toolChangeMm = null)
     {
         const string pairError = "SWISS_OSD_PAIR_REQUIRED";
         ValidateSwissHeadAngles(swissHeadAnglesDeg, checkSeparation);
@@ -189,9 +196,14 @@ public static partial class OsdTools
         SpindleImage[] nodes = nodeImages is { } extra ? await ReadSwissNodeImages(extra, cancellationToken) : [];
         string[] roles = nodes.Select(n => n.Axis).ToArray();
         bool includeSpindles = spindles.Length != 0;
+        string[]? chStems = generateCh
+            ? images.Where(i => i.Status == "ok").Select(i => i.ParentId)
+                .Concat(spindles.Concat(nodes).Where(i => i.Status == "ok").Select(i => SwissImageNodes.Stem(i.Axis)))
+                .Order(StringComparer.Ordinal).ToArray()
+            : null;
         var frame = assemble
             ? await SwissWorker.CreateSkeleton(setup, includeSpindles, roles, spec?.IncludesY2 == true,
-                cancellationToken, linearLimitsMm)
+                cancellationToken, linearLimitsMm, chStems, toolChangeMm)
             : null;
         var comparison = spec?.Compare(frame!.ReadBack.KinematicChains!);
         cancellationToken.ThrowIfCancellationRequested();
@@ -221,9 +233,11 @@ public static partial class OsdTools
                     subfolder!.Write(stem + ".osd", local.Bytes, local.Sha256);
                     placed.Add(stem, local.Bytes);
                 }
+                var hulls = chStems == null ? null :
+                    await SwissHulls.Generate(subfolder!, chStems, placed, cancellationToken);
                 var inventory = await SwissOutput.Verify(output.Path, frame.Id, frame.Guid, frame.ReadBack.EditorVersion,
                     frame.Initial, frame.Design, frame.Center, frame.Thickness, placed, cancellationToken, frame.Holders,
-                    includeSpindles, roles);
+                    includeSpindles, roles, chStems, hulls);
                 // Unlike the native writer, this path must not round even the last bit of Matrix.
                 if (inventory.Files.Single(f => f.Path == xml).Sha256 != frame.XmlSha256 ||
                     images.Any(image => inventory.Files.Single(f => f.Path == image.Model).Sha256 != image.Sha256) ||
@@ -257,10 +271,18 @@ public static partial class OsdTools
                     machineCoreVerified = false, editorVerified = false, camVerified = false,
                     motionChecked = false, chChecked = false
                 };
-                if (comparison == null && !includeSpindles && nodes.Length == 0 &&
+                var warnings = toolChangeMm == null && limits != null
+                    ? SwissToolChange.Template.OutsideLimits(frame.ReadBack.KinematicChains!) : [];
+                if (hulls == null && toolChangeMm == null && warnings.Length == 0 &&
+                    comparison == null && !includeSpindles && nodes.Length == 0 &&
                     frame.ReadBack.HomeCoreSha256 == null) return result;
                 var response = JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web)!.AsObject();
                 AddSwissHomePose(response, frame.ReadBack, spec);
+                if (toolChangeMm.HasValue) response["toolChangeMm"] = JsonNode.Parse(toolChangeMm.Value.GetRawText());
+                if (warnings.Length != 0)
+                    response["templateToolChangeOutsideLimits"] = JsonSerializer.SerializeToNode(warnings);
+                if (hulls != null)
+                    response["generatedCh"] = JsonSerializer.SerializeToNode(hulls, JsonSerializerOptions.Web);
                 if (comparison != null)
                     response["axisComparison"] = JsonSerializer.SerializeToNode(comparison, JsonSerializerOptions.Web);
                 if (includeSpindles)
