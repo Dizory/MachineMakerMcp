@@ -35,8 +35,32 @@ public sealed class MachineFileAuditTests : IDisposable
         Assert.Equal(OsdTools.Hash(image), links[0].GetProperty("osd").GetProperty("sha256").GetString());
         Assert.Equal(OsdTools.Hash(hull), links[1].GetProperty("ch").GetProperty("sha256").GetString());
         Assert.Equal(1, links[0].GetProperty("ch").GetProperty("hullData").GetProperty("hulls").GetInt32());
+        Assert.True(links[0].GetProperty("ch").GetProperty("matchesOsdSibling").GetBoolean());
+        Assert.True(links[1].GetProperty("ch").GetProperty("matchesOsdSibling").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, links[2].GetProperty("ch").GetProperty("matchesOsdSibling").ValueKind);
         Assert.Equal("metadata_only", links[2].GetProperty("osd").GetProperty("status").GetString());
         Assert.Equal("unassigned", links[3].GetProperty("ch").GetProperty("status").GetString());
+    }
+
+    [Theory]
+    [InlineData("Images/explicit.ch")]
+    [InlineData("body.ch")]
+    public async Task FlagsOtherHullPathsWithoutReadingAnUndeclaredSibling(string reference)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (_, hull) = WritePair();
+        File.WriteAllBytes(Path.Combine(folder.FullName, reference), hull);
+        File.WriteAllBytes(Path.Combine(folder.FullName, "Images", "body.ch"), [1, 2]);
+        var xml = Pair.Replace(@"Images\body.ch", reference).Replace("Images/BODY.CH", reference);
+        var report = await Audit(xml, "AxisX1", "AxisB");
+        Assert.True(report.GetProperty("complete").GetBoolean());
+        foreach (var link in report.GetProperty("links").EnumerateArray().Take(2))
+        {
+            var ch = link.GetProperty("ch");
+            Assert.False(ch.GetProperty("matchesOsdSibling").GetBoolean());
+            Assert.Equal(OsdTools.Hash(hull), ch.GetProperty("sha256").GetString());
+            Assert.Equal(reference, ch.GetProperty("reference").GetString());
+        }
     }
 
     [Fact]
@@ -68,6 +92,7 @@ public sealed class MachineFileAuditTests : IDisposable
         Assert.Equal("ok", report.GetProperty("requiredBodies")[0].GetProperty("status").GetString());
         var ch = report.GetProperty("links")[1].GetProperty("ch");
         Assert.Equal(status, ch.GetProperty("status").GetString());
+        if (status == "invalid_path") Assert.Equal(JsonValueKind.Null, ch.GetProperty("matchesOsdSibling").ValueKind);
         if (status == "invalid_ch") Assert.Equal(OsdTools.Hash([1, 2]), ch.GetProperty("sha256").GetString());
     }
 
