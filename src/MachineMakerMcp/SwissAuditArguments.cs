@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using ModelContextProtocol;
 
 namespace MachineMakerMcp;
@@ -6,6 +8,23 @@ namespace MachineMakerMcp;
 internal sealed record SwissAuditArguments(string Path, string SourceSha256, string[] RequiredBodies,
     MachineImagePin[] ExpectedImages)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? SwissHeadAnglesDeg { get; private init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? ExpectedAxes { get; private init; }
+
+    internal SwissAuditArguments? ForHead(double initial, JsonElement? expectedAxes)
+    {
+        // A pinned image can be an empty axis. Only required bodies have surfaces.
+        if (!RequiredBodies.Contains("AxisX1") || !RequiredBodies.Contains("AxisB")) return null;
+        return this with
+        {
+            SwissHeadAnglesDeg = initial is 0 or 90 ? [0, 90] : [0, initial, 90],
+            ExpectedAxes = expectedAxes
+        };
+    }
+
     internal static SwissAuditArguments? Create(string xmlPath, string xmlSha256, SwissChains chains,
         IEnumerable<(string ParentId, string Sha256, string Status)> images)
     {

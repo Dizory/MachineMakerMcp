@@ -29,6 +29,10 @@ internal sealed class SwissAxisComparison
 
     internal bool IncludesY2 => rows.ContainsKey("Y2");
 
+    // The skeleton is keyed by role. Explicit XML state parameters are keyed by axis instead.
+    internal bool HasUniqueAxisNames =>
+        rows.Values.Select(r => r.Axis).Distinct(StringComparer.Ordinal).Count() == rows.Count;
+
     internal static SwissAxisComparison Parse(JsonElement input)
     {
         const string error = "SWISS_EXPECTED_AXES_INVALID";
@@ -62,8 +66,7 @@ internal sealed class SwissAxisComparison
     internal static SwissAxisComparison ParseXmlExpectations(JsonElement input)
     {
         var spec = Parse(input);
-        // The skeleton is keyed by role. Explicit XML state parameters are keyed by axis instead.
-        if (spec.rows.Values.Select(r => r.Axis).Distinct(StringComparer.Ordinal).Count() != spec.rows.Count)
+        if (!spec.HasUniqueAxisNames)
             throw new McpException("SWISS_EXPECTED_AXES_INVALID");
         return spec;
     }

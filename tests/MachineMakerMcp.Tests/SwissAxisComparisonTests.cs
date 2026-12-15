@@ -19,6 +19,18 @@ public class SwissAxisComparisonTests
         """;
 
     [Fact]
+    public void RepeatedAxisNamesAreValidOnlyForSkeletonComparison()
+    {
+        var repeated = C2.Replace("\"axis\":\"C2\"", "\"axis\":\"B\"");
+        using var input = JsonDocument.Parse($"[{B},{repeated}]");
+        Assert.False(SwissAxisComparison.Parse(input.RootElement).HasUniqueAxisNames);
+        var error = Assert.Throws<McpException>(() => SwissAxisComparison.ParseXmlExpectations(input.RootElement));
+        Assert.Equal("SWISS_EXPECTED_AXES_INVALID", error.Message);
+        using var distinct = JsonDocument.Parse($"[{B},{C2}]");
+        Assert.True(SwissAxisComparison.ParseXmlExpectations(distinct.RootElement).HasUniqueAxisNames);
+    }
+
+    [Fact]
     public void ReorderedSpecMatchesUniqueMovingNodesAcrossPaths()
     {
         var result = Compare(C2, B, X1);

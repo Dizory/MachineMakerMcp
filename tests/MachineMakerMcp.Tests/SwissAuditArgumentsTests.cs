@@ -64,6 +64,51 @@ public sealed class SwissAuditArgumentsTests
              ("AxisY1", Digest(2), "NO_SURFACE")]));
     }
 
+    [Theory]
+    [InlineData(27.5, true, new double[] { 0, 27.5, 90 })]
+    [InlineData(0.0, false, new double[] { 0, 90 })]
+    [InlineData(90.0, false, new double[] { 0, 90 })]
+    public void ForHeadPreservesAuditInputsAndAddsDistinctAngles(double initial, bool includeExpectedAxes,
+        double[] expectedAngles)
+    {
+        var arguments = SwissAuditArguments.Create(XmlPath, XmlDigest, Chains(),
+            [("AxisB", Digest(0), "ok"), ("AxisZ1", Digest(1), "ok"), ("AxisX1", Digest(2), "ok")]);
+        Assert.NotNull(arguments);
+        var original = JsonSerializer.SerializeToElement(arguments, JsonSerializerOptions.Web);
+        Assert.Equal(4, original.EnumerateObject().Count());
+        using var axes = JsonDocument.Parse("""
+            [{"role":"B","parentRole":"X1","axis":"B","connection":"Rotary","directionInBaseAtHome":[1,0,0],
+              "units":"deg","min":0,"max":90,"home":27.5,"limitsEnabled":true,"control":"Manual"}]
+            """);
+        JsonElement? expectedAxes = includeExpectedAxes ? axes.RootElement : null;
+
+        var result = arguments.ForHead(initial, expectedAxes);
+
+        Assert.NotNull(result);
+        var json = JsonSerializer.SerializeToElement(result, JsonSerializerOptions.Web);
+        Assert.Equal(includeExpectedAxes ? 6 : 5, json.EnumerateObject().Count());
+        foreach (var name in new[] { "path", "sourceSha256", "requiredBodies", "expectedImages" })
+            Assert.True(JsonElement.DeepEquals(original.GetProperty(name), json.GetProperty(name)), name);
+        Assert.Equal(expectedAngles, json.GetProperty("swissHeadAnglesDeg").EnumerateArray().Select(angle => angle.GetDouble()));
+        Assert.Equal(includeExpectedAxes, json.TryGetProperty("expectedAxes", out var actualAxes));
+        if (includeExpectedAxes)
+            Assert.True(JsonElement.DeepEquals(axes.RootElement, actualAxes));
+        Assert.True(JsonElement.DeepEquals(original, JsonSerializer.SerializeToElement(arguments, JsonSerializerOptions.Web)));
+    }
+
+    [Theory]
+    [InlineData("AxisX1", "AxisB")]
+    [InlineData("AxisB", "AxisX1")]
+    public void ForHeadRequiresBothBodiesEvenWhenBothImagesArePinned(string missingBody, string presentBody)
+    {
+        var arguments = SwissAuditArguments.Create(XmlPath, XmlDigest, Chains(),
+            [(missingBody, Digest(0), "NO_SURFACE"), (presentBody, Digest(1), "ok"), ("AxisZ1", Digest(2), "ok")]);
+
+        Assert.NotNull(arguments);
+        Assert.Contains(arguments.ExpectedImages, pin => pin.ParentId == missingBody);
+        Assert.Null(arguments.ForHead(27.5, null));
+    }
+
     [Fact]
     public void ConflictingPathsForOneAxisFailReadback()
     {

@@ -61,6 +61,8 @@ public static partial class OsdTools
         "модели шпинделей, основания и линейных осей. " +
         "MachineCore создаёт и читает каркас с контрольными моделями. Ваши модели размещаются отдельно в C#. " +
         "Поле auditArguments содержит стартовые параметры audit_machine_files при наличии тел. " +
+        "Если у X1 и B есть поверхности, передайте headAuditArguments в audit_machine_files для проверки " +
+        "при 0°, начальном угле B и 90° без повторов. Таблица expectedAxes передаётся при уникальных axis. " +
         "При подтверждённом Home и совпадении полных строк Y1 и X1 поле basePose можно передать в предпросмотр. " +
         "Финальный комплект XML и OSD не проверен в MachineCore, редакторе и CAM.")]
     public static Task<string> AssembleSwissOsdPackage(
@@ -215,6 +217,8 @@ public static partial class OsdTools
                     template = "Type A (X2 - Y)", units = "mm",
                     manifestSha256, directory = output.Path, temporary = true, frame.Id, frame.Guid,
                     xmlPath, frame.ReadBack.EditorVersion, auditArguments,
+                    headAuditArguments = auditArguments?.ForHead(frame.Initial,
+                        spec?.HasUniqueAxisNames == true ? expectedAxes : null),
                     images, inventory, document.Diagnostics,
                     skeleton = new
                     {

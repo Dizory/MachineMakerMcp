@@ -272,14 +272,29 @@ public sealed class SwissOutputTests : IDisposable
             [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1], "SprutCAM", [1,1,1], default);
         var inventory = await Verify(WriteFiles(xml, surface: triangle), initial: 45.25, holders: holders);
         var file = inventory.Files.Single(f => f.Path == Id + ".xml");
+        var pins = inventory.Files.Where(f => f.Path.EndsWith(".osd", StringComparison.Ordinal))
+            .Select(f => new MachineImagePin(Path.GetFileNameWithoutExtension(f.Path), f.Sha256)).ToArray();
+        var audit = new SwissAuditArguments(Path.Combine(folder.FullName, file.Path), file.Sha256,
+            ["AxisX1", "AxisB"], pins);
+        var axes = JsonSerializer.Deserialize<JsonElement>("""
+            [{"role":"B","parentRole":"X1","axis":"B","connection":"Rotary","directionInBaseAtHome":[1,0,0],
+              "units":"deg","min":0,"max":90,"home":45.25,"limitsEnabled":true,"control":"Manual"}]
+            """);
+        var request = audit.ForHead(45.25, axes);
+        Assert.NotNull(request);
         var report = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(
-            Path.Combine(folder.FullName, file.Path), file.Sha256, ["AxisX1", "AxisB"], swissHeadAnglesDeg: [0, 90]));
+            request.Path, request.SourceSha256, request.RequiredBodies, expectedImages: request.ExpectedImages,
+            expectedAxes: request.ExpectedAxes, swissHeadAnglesDeg: request.SwissHeadAnglesDeg));
+        Assert.True(report.GetProperty("imageComparison").GetProperty("matches").GetBoolean());
+        Assert.True(report.GetProperty("xmlAxisComparison").GetProperty("matches").GetBoolean());
+        Assert.False(report.GetProperty("complete").GetBoolean());
         var heads = report.GetProperty("swissHeads");
-        Assert.Equal(2, heads.GetArrayLength());
+        Assert.Equal(3, heads.GetArrayLength());
         foreach (var head in heads.EnumerateArray())
             CheckOrigin(head, "lathe7", 7.25, -9.25, 40.25);
         CheckOrigin(heads[0], "axial11", 17.75, 6.75, 39.25);
-        CheckOrigin(heads[1], "axial11", 17.75, -26.75, 69.75);
+        CheckOrigin(heads[1], "axial11", 17.75, -3.78680688084394, 61.53195410662909);
+        CheckOrigin(heads[2], "axial11", 17.75, -26.75, 69.75);
 
         static void CheckOrigin(JsonElement head, string key, double x, double y, double z)
         {
