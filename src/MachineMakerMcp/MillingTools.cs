@@ -38,7 +38,8 @@ public static class MillingTools
         [Description(MillingCard.Description)] JsonElement? card = null,
         RequestContext<ModelContextProtocol.Protocol.CallToolRequestParams>? context = null,
         [Description("Только вместе с assemblyPoses. " + AssemblyTools.PointsDescription)] JsonElement? referencePoints = null,
-        [Description("Только вместе с referencePoints. " + AssemblyTools.AssemblyDescription)] JsonElement? assemblyPoses = null)
+        [Description("Только вместе с referencePoints. " + AssemblyTools.AssemblyDescription)] JsonElement? assemblyPoses = null,
+        [Description(MillingCollisionPairs.Description)] JsonElement? collisionPairs = null)
     {
         await Gate.WaitAsync(cancellationToken);
         try
@@ -46,15 +47,22 @@ public static class MillingTools
             return await Run(path, layout, poses, TimeSpan.FromSeconds(60), cancellationToken, allowEmptyAxes, fixedNodeIds,
                 AssemblyTools.Argument(nameof(card), card, context),
                 AssemblyTools.Argument(nameof(referencePoints), referencePoints, context),
-                AssemblyTools.Argument(nameof(assemblyPoses), assemblyPoses, context));
+                AssemblyTools.Argument(nameof(assemblyPoses), assemblyPoses, context),
+                AssemblyTools.Argument(nameof(collisionPairs), collisionPairs, context));
         }
         finally { Gate.Release(); }
     }
 
     internal static async Task<string> Run(string path, JsonElement layout, JsonElement poses,
         TimeSpan timeout, CancellationToken cancellationToken, string[]? allowEmptyAxes, string[]? fixedNodeIds = null,
-        JsonElement card = default, JsonElement referencePoints = default, JsonElement assemblyPoses = default)
+        JsonElement card = default, JsonElement referencePoints = default, JsonElement assemblyPoses = default,
+        JsonElement collisionPairs = default)
     {
+        try { MillingCollisionPairs.Parse(collisionPairs); }
+        catch (InvalidDataException ex) when (MillingCollisionPairs.IsError(ex.Message))
+        {
+            throw new McpException(ex.Message);
+        }
         var request = new Dictionary<string, object?>
         {
             [nameof(path)] = path, [nameof(layout)] = layout, [nameof(poses)] = poses,
@@ -63,6 +71,7 @@ public static class MillingTools
         if (card.ValueKind != JsonValueKind.Undefined) request.Add(nameof(card), card);
         if (referencePoints.ValueKind != JsonValueKind.Undefined) request.Add(nameof(referencePoints), referencePoints);
         if (assemblyPoses.ValueKind != JsonValueKind.Undefined) request.Add(nameof(assemblyPoses), assemblyPoses);
+        if (collisionPairs.ValueKind != JsonValueKind.Undefined) request.Add(nameof(collisionPairs), collisionPairs);
         return await DraftProcess.Run(false, request, timeout, cancellationToken, (text, workspace, token) =>
         {
             var draft = JsonSerializer.Deserialize<Draft>(text, JsonSerializerOptions.Web);

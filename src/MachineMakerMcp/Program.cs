@@ -54,6 +54,7 @@ if (args is ["--milling-worker"])
         {
             ModelContextProtocol.McpException e when MillingCard.IsError(e.Message) => e.Message,
             InvalidDataException e when MillingWorker.IsReferenceError(e.Message) => e.Message,
+            InvalidDataException e when MillingCollisionPairs.IsError(e.Message) => e.Message,
             InvalidDataException e when e.Message is "MILLING_INPUT_REJECTED" or "OSD_DIGEST_MISMATCH"
                 or "LAYOUT_FORMAT" or EditorBuild.Error or MillingInventory.Error
                 or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH"
@@ -78,6 +79,7 @@ builder.Services.AddMcpServer(options =>
 {
     options.ServerInstructions = "Для автономной справки вызовите mm_knowledge_list(). Найдите точное совпадение " +
         "кода диагностики в codes или выберите тему по ID или заголовку. Передайте её ID в mm_knowledge(id). " +
+        "Перед выбором пары для исключения из контроля столкновений откройте тему machine.collision_pairs. " +
         "Для автономной работы с OSD начните с inspect_osd_mesh и inspect_osd_snaps. " +
         "Используйте transform_osd для поворота и переноса без потери привязок, " +
         "export_osd_to_sc и import_sc_to_osd для сетки без плагинов. При возврате неизменённой геометрии " +
@@ -86,7 +88,8 @@ builder.Services.AddMcpServer(options =>
         "Для оси без геометрии используйте create_osd_package с явным allowEmptyAxis, без конвертации. " +
         "Для повторного открытия пакета используйте inspect_osd_package с сохранённым manifestSha256. " +
         "Указывайте placementFrame только при известной системе координат.";
-}).WithStdioServerTransport().WithToolsFromAssembly();
+}).WithMessageFilters(filters => filters.AddIncomingFilter(MillingCollisionPairs.HandleInvalidText))
+  .WithStdioServerTransport().WithToolsFromAssembly();
 using var host = builder.Build();
 if (args is ["--self-test"])
 {
