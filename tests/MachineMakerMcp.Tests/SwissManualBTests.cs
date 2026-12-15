@@ -115,6 +115,30 @@ public class SwissManualBTests
             """);
         using var preview = JsonDocument.Parse(SwissTools.PreviewSwissManualB(setup.RootElement));
         Assert.Equal(-0.1, preview.RootElement.GetProperty("effectiveDeg").GetDouble());
+        Assert.Equal("SWISS_ANGLE_PRECISION", preview.RootElement.GetProperty("xmlPrecisionErrors")
+            .EnumerateArray().Single().GetString());
+    }
+
+    [Theory]
+    [InlineData(0.0005, 1)]
+    [InlineData(1, 0.0005)]
+    [InlineData(0.0005, 0.0005)]
+    public void ReportsDimensionLossOnceWithoutRoundingThePose(double x, double thickness)
+    {
+        using var result = Preview(0, 0, [x, 0, 3], thickness);
+        var root = result.RootElement;
+        Assert.Equal("SWISS_DIMENSION_PRECISION", root.GetProperty("xmlPrecisionErrors")
+            .EnumerateArray().Single().GetString());
+        Assert.Equal(x, root.GetProperty("axisB")[3].GetDouble());
+        Assert.Equal(-thickness, root.GetProperty("predictedCounter11")[11].GetDouble());
+        Assert.False(root.TryGetProperty("basePose", out _));
+    }
+
+    [Fact]
+    public void DecimalDimensionsCanSurviveXmlEvenWhenTheSameAngleCannot()
+    {
+        using var result = Preview(45.25, 12.5, [0.1, -0.1, 0], 0.1);
+        Assert.False(result.RootElement.TryGetProperty("xmlPrecisionErrors", out _));
     }
 
     private static JsonDocument Preview(double initial, double design, double[] center, double thickness)

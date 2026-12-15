@@ -45,7 +45,8 @@ public static partial class SwissTools
     [McpServerTool(Name = "preview_swiss_manual_b", ReadOnly = true, Destructive = false, Idempotent = true),
      Description("Статический расчёт для контрольной схемы Swiss Type A (X2 - Y). №7 закреплён на X1, " +
         "№11 поворачивается вместе с ручной B. Возвращает матрицы 4 × 4 по строкам в X1, в том числе " +
-        "прогноз встречного гнезда. Не создаёт станок и не проверяет движение в CAM.")]
+        "прогноз встречного гнезда. Если при записи XML потеряется точность, xmlPrecisionErrors " +
+        "перечислит причины. Расчёт поз сохраняет исходные значения. Не создаёт станок и не проверяет движение в CAM.")]
     public static string PreviewSwissManualB(
         [Description("Обязательны initialDeg и designDeg от 0 до 90 градусов, centerInX1Mm — три координаты " +
             "центра B в X1, thicknessMm — положительная толщина осевого блока в мм. " +
@@ -64,9 +65,13 @@ public static partial class SwissTools
             fixedTransform = result.FixedTransform, rotatingTransform = result.RotatingTransform,
             camVerified = false, motionChecked = false, chChecked = false
         };
-        if (basePose is not { } input) return JsonSerializer.Serialize(preview);
+        var precisionErrors = new SwissOsdDraft.XmlParameters(setup).PrecisionErrors(result.Holders).ToArray();
+        if (basePose is null && precisionErrors.Length == 0) return JsonSerializer.Serialize(preview);
         var response = JsonSerializer.SerializeToNode(preview)!.AsObject();
-        response["basePose"] = JsonSerializer.SerializeToNode(HeadInBase(result, input), JsonSerializerOptions.Web);
+        if (precisionErrors.Length != 0)
+            response["xmlPrecisionErrors"] = JsonSerializer.SerializeToNode(precisionErrors);
+        if (basePose is { } input)
+            response["basePose"] = JsonSerializer.SerializeToNode(HeadInBase(result, input), JsonSerializerOptions.Web);
         return response.ToJsonString();
     }
 

@@ -130,6 +130,29 @@ public sealed class SwissBasePoseInputTests
         AssertError("SWISS_EXPECTED_AXES_INVALID", pose);
     }
 
+    [Fact]
+    public void XmlWarningsPreserveBothFramesAndDoNotMaskInvalidBasePose()
+    {
+        var setup = JsonSerializer.SerializeToElement(new
+        {
+            initialDeg = 0.1, designDeg = 0.1, centerInX1Mm = new[] { 0.0005, 0, 0 }, thicknessMm = 1,
+            holderPositionsMm = new { lathe7 = new[] { 1, 2, -89.9990234375 }, axial11 = new[] { 1, 2, 3 } }
+        });
+        var pose = CreatePose();
+        using var result = JsonDocument.Parse(SwissTools.PreviewSwissManualB(setup, JsonSerializer.SerializeToElement(pose)));
+        var root = result.RootElement;
+        Assert.Equal(new[] { "SWISS_ANGLE_PRECISION", "SWISS_DIMENSION_PRECISION", "SWISS_HOLDER_PRECISION" },
+            root.GetProperty("xmlPrecisionErrors").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal(0d, root.GetProperty("effectiveDeg").GetDouble());
+        Assert.Equal(-89.9990234375, root.GetProperty("lathe7")[3].GetDouble());
+        Assert.Equal(1.0005, root.GetProperty("basePose").GetProperty("axisBToBase")[3].GetDouble());
+
+        pose["x1Mm"] = 11;
+        var error = Assert.Throws<McpException>(() =>
+            SwissTools.PreviewSwissManualB(setup, JsonSerializer.SerializeToElement(pose)));
+        Assert.Equal("SWISS_BASE_RANGE", error.Message);
+    }
+
     private static JsonObject CreatePose() => JsonNode.Parse("""
         {
             "frame": "Base",
