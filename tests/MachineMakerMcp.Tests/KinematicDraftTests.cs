@@ -47,6 +47,17 @@ public sealed class KinematicDraftTests
                 XElement Node(string id) => root.Descendants("SCType").Single(e => (string?)e.Attribute("ID") == id);
                 Assert.Equal("AbstractMachine", (string?)root.Attribute("Type"));
                 Assert.Equal("LatheMilling", (string?)root.Element("Group")!.Attribute("DefaultValue"));
+                Assert.Empty(root.Descendants("N"));
+                Assert.Equal("7", (string?)Node("Socket7").Element("ToolNumber")!.Attribute("DefaultValue"));
+                Assert.Equal("11", (string?)Node("Socket11").Element("ToolNumber")!.Attribute("DefaultValue"));
+                Assert.Equal("12", (string?)Node("BackTool").Element("ToolNumber")!.Attribute("DefaultValue"));
+                Assert.Equal("1", (string?)Node("BackTool").Element("Channel")!.Attribute("DefaultValue"));
+                foreach (string spindle in new[] { "MainSpindle", "SubSpindle" })
+                {
+                    Assert.Null(Node(spindle).Element("Channel"));
+                    Assert.Null(Node(spindle).Element("ToolNumber"));
+                }
+                Assert.Equal("1", (string?)Node("Back").Element("Channel")!.Attribute("DefaultValue"));
                 Assert.DoesNotContain(root.Descendants("SCType"), e => (string?)e.Attribute("ID") == "MechanismType");
                 Assert.Equal("AxisC1Pos", (string?)Node("MainSpindle").Element("SpindleParamID")!.Attribute("DefaultValue"));
                 Assert.Equal("AxisC2Pos", (string?)Node("SubSpindle").Element("SpindleParamID")!.Attribute("DefaultValue"));

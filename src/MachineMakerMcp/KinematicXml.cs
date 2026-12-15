@@ -126,11 +126,13 @@ internal static class KinematicXml
             }
             if (node.Kind is "tool" or "workpiece")
             {
-                current.Add(Value("N", node.Number), Value("Channel", node.Channel));
                 if (node.SpindleAxis != null) current.Add(Value("SpindleParamID", node.SpindleAxis + "Pos"));
                 if (node.HolderType != null) current.Add(Value("HolderType", node.HolderType));
                 if (node.Kind == "tool")
                 {
+                    // N belongs to the Swiss template. Generic workpiece holders have
+                    // neither field; their channel is specified by the submachine.
+                    current.Add(Value("ToolNumber", node.Number), Value("Channel", node.Channel));
                     string tools = node.ToolType ?? tree.Group switch
                     {
                         "Milling" => "MillTool", "Turning" => "LatheCutter", _ => "Both"

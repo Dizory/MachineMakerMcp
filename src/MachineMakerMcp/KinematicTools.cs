@@ -15,6 +15,7 @@ public static partial class OsdTools
         "home и design по умолчанию 0, control CNC, Indexed или Manual, channel по умолчанию 1. " +
         "У оси допустимы increment и hasBrake, у tool допустим toolType MillTool, LatheCutter или Both. " +
         "У держателя обязателен number, допустимы spindleAxis (id оси) и holderType (LeftLatheSpindle или RightLatheSpindle). " +
+        "У workpiece номер и канал служат для предпросмотра, рабочий канал указывайте в submachines. " +
         "Для fixed и держателей допустим rotation:[rx,ry,rz] вокруг неподвижных X,Y,Z. " +
         "Узлы кроме держателей допускают image:{path,sha256,allowEmptyAxis?}. " +
         "OSD в локальной системе узла при design. Координаты в мм, углы в градусах. " +
