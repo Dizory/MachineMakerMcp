@@ -8,7 +8,7 @@ namespace MachineMakerMcp;
 
 internal static class ChWorker
 {
-    internal sealed record Job(byte[] Osd);
+    internal sealed record Job(byte[] Osd, int Preset = LowPreset);
 
     internal const string InstallationError = "CH_INSTALLATION_UNSUPPORTED";
     internal const string InputError = "CH_INPUT_INVALID";
@@ -38,14 +38,14 @@ internal static class ChWorker
 
     internal static async Task Run()
     {
-        byte[] osd = await ReadInput();
+        var job = await ReadInput();
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
             throw new InvalidDataException(InstallationError);
 
         byte[] ch;
         try
         {
-            ch = await Generate(osd);
+            ch = await Generate(job.Osd, job.Preset);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or McpException)
         {
@@ -54,7 +54,7 @@ internal static class ChWorker
         Console.WriteLine(JsonSerializer.Serialize(ch));
     }
 
-    private static async Task<byte[]> ReadInput()
+    private static async Task<Job> ReadInput()
     {
         try
         {
@@ -63,10 +63,10 @@ internal static class ChWorker
             int count = await standardInput.ReadAtLeastAsync(input, input.Length, throwOnEndOfStream: false);
             if (count > JsonLimit) throw new InvalidDataException(InputError);
             var job = JsonSerializer.Deserialize<Job>(input.AsSpan(0, count));
-            if (job?.Osd is not { Length: > 0 and <= OsdLimit } osd)
+            if (job?.Osd is not { Length: > 0 and <= OsdLimit } osd || job.Preset is not (LowPreset or 2))
                 throw new InvalidDataException(InputError);
             SwissHulls.ValidateOsd(osd, CancellationToken.None);
-            return osd;
+            return job;
         }
         catch (Exception ex) when (ex is IOException or JsonException or FormatException or ArgumentException
             or InvalidDataException or McpException)
@@ -75,7 +75,7 @@ internal static class ChWorker
         }
     }
 
-    private static async Task<byte[]> Generate(byte[] osd)
+    private static async Task<byte[]> Generate(byte[] osd, int preset)
     {
         var workspace = Directory.CreateTempSubdirectory("MM-CH-");
         string previousDirectory = Environment.CurrentDirectory;
@@ -89,7 +89,7 @@ internal static class ChWorker
             Environment.SetEnvironmentVariable("TMP", workspace.FullName);
             Environment.SetEnvironmentVariable("TMPDIR", workspace.FullName);
             Environment.SetEnvironmentVariable("PATH", Environment.SystemDirectory);
-            string output = Build(input);
+            string output = Build(input, preset);
 
             string outputPath = Path.GetFullPath(output);
             if (!Path.IsPathFullyQualified(output) ||
@@ -114,7 +114,7 @@ internal static class ChWorker
         }
     }
 
-    private static string Build(string input)
+    private static string Build(string input, int preset)
     {
         FileStream? makerLock = null;
         FileStream? vhacdLock = null;
@@ -147,7 +147,7 @@ internal static class ChWorker
             }
 
             var output = new StringBuilder(OutputPathChars);
-            if (!decompose(input, LowPreset, output, OutputPathChars) || output.Length == 0)
+            if (!decompose(input, preset, output, OutputPathChars) || output.Length == 0)
                 throw new InvalidDataException(GenerationError);
             return output.ToString();
         }

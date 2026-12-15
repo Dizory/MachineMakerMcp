@@ -19,7 +19,8 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
     internal static KinematicTree Parse(JsonElement definition)
     {
         const string context = "definition";
-        var fields = Fields(definition, context, "name", "group", "nodes", "submachines");
+        var fields = Fields(definition, context, "name", "group", "nodes", "submachines", "machineDimensions", "collisionPairs");
+        var dimensions = KinematicDimensions.Parse(definition);
         string name = ReadText(fields["name"], context + ".name");
         string group = ReadText(fields["group"], context + ".group", "Milling");
         if (group is not ("Milling" or "Turning" or "MillTurn" or "Swiss"))
@@ -31,14 +32,17 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
 
         var byId = new Dictionary<string, KinematicNode>(StringComparer.OrdinalIgnoreCase);
         var addresses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var parameters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var inputOrder = new List<KinematicNode>();
         foreach (var item in nodes.EnumerateArray())
         {
-            var node = ParseNode(item, $"definition.nodes[{inputOrder.Count}]");
+            var node = ParseNode(item, $"definition.nodes[{inputOrder.Count}]", dimensions);
             if (!byId.TryAdd(node.Id, node))
                 throw Error(node.Id, "duplicate node ID");
             if (node.Address is not null && !addresses.Add(node.Address))
                 throw Error(node.Id + ".address", "duplicate axis address");
+            if (node.ParameterId != null && !parameters.Add(node.ParameterId))
+                throw Error(node.Id + ".parameterId", "duplicate axis parameter");
             inputOrder.Add(node);
         }
 
@@ -49,6 +53,12 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
         var depths = new Dictionary<string, int>();
         foreach (var node in ordered)
         {
+            if (node.ToolAxis is { } toolAxis && (!byId.TryGetValue(toolAxis, out var owner) ||
+                owner.Id != toolAxis || owner.Kind is "tool" or "workpiece"))
+                throw Error(node.Id + ".toolAxis", "expected a base or axis node ID");
+            if (node.OriginExpressions != null && node.Parent is { } parentId &&
+                byId[parentId] is { Kind: "rotary", Direction: not [0, 0, 1] })
+                throw Error(node.Id + ".origin", "use a fixed adapter below a tilted rotary axis for parametric coordinates");
             if (node.Parent is { } parent && byId[parent].Kind is ("tool" or "workpiece"))
                 throw Error(node.Id, "holders must be leaf nodes");
             if (node.Kind == "workpiece" && byId.ContainsKey(node.Id + "WorkpieceWrapper"))
@@ -59,14 +69,17 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
                     throw Error(node.Id + ".spindleAxis", "expected a rotary node ID");
                 var ancestor = node.Parent;
                 while (ancestor != null && ancestor != spindle) ancestor = byId[ancestor].Parent;
-                if (ancestor == null) throw Error(node.Id + ".spindleAxis", "spindle must be an ancestor of the holder");
+                if (ancestor == null && !node.ExternalSpindle)
+                    throw Error(node.Id + ".spindleAxis", "spindle must be an ancestor of the holder");
             }
             depths[node.Id] = node.Parent is null ? 0 : depths[node.Parent] + 1;
             if (depths[node.Id] > 128)
                 throw Error(node.Id, "maximum tree depth is 128");
         }
-        return new(name, group, ordered);
+        return new(name, group, ordered) { Dimensions = dimensions };
     }
+
+    internal IReadOnlyDictionary<string,double> Dimensions { get; init; } = new Dictionary<string,double>();
 
     private static KinematicNode[] ParentFirst(List<KinematicNode> inputOrder,
         Dictionary<string, KinematicNode> byId)
@@ -107,11 +120,12 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
         return ordered.ToArray();
     }
 
-    private static KinematicNode ParseNode(JsonElement input, string context)
+    private static KinematicNode ParseNode(JsonElement input, string context, IReadOnlyDictionary<string,double> dimensions)
     {
         var fields = Fields(input, context, "id", "parent", "kind", "origin", "direction",
             "address", "min", "max", "home", "design", "control", "channel", "number", "image",
-            "spindleAxis", "holderType", "rotation", "toolType", "increment", "hasBrake");
+            "spindleAxis", "holderType", "rotation", "toolType", "increment", "hasBrake",
+            "holderClass", "toolAxis", "externalSpindle", "scale", "parameterId", "unlimited");
         string id = ReadText(fields["id"], context + ".id");
         CheckId(id, context + ".id");
         context += $" ({id})";
@@ -138,8 +152,10 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             if (key switch
             {
                 "direction" or "address" or "min" or "max" or "home" or "design" or "control"
-                    or "increment" or "hasBrake" => !axis,
-                "toolType" => kind != "tool",
+                    or "increment" or "hasBrake" or "scale" or "parameterId" => !axis,
+                "unlimited" => kind != "rotary",
+                "toolType" or "holderClass" or "toolAxis" => kind != "tool",
+                "externalSpindle" => kind != "workpiece",
                 "number" or "spindleAxis" or "holderType" => !holder,
                 "rotation" => !holder && kind != "fixed",
                 "image" => holder,
@@ -147,7 +163,20 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
                 _ => false
             }) throw Error(context + "." + key, "field does not apply to " + kind);
         }
-        var origin = Vector(fields["origin"], context + ".origin", [0, 0, 0]);
+        var originValue = fields["origin"];
+        string?[]? expressions = null;
+        double[] origin;
+        if (kind != "base" && originValue.ValueKind == JsonValueKind.Array && originValue.GetArrayLength() == 3 &&
+            originValue.EnumerateArray().Any(v => v.ValueKind == JsonValueKind.String))
+        {
+            expressions = new string?[3];
+            origin = new double[3];
+            for (int j = 0; j < 3; j++)
+                origin[j] = originValue[j].ValueKind == JsonValueKind.String
+                    ? KinematicDimensions.Evaluate(expressions[j] = originValue[j].GetString()!, dimensions)
+                    : Real(originValue[j], context + ".origin");
+        }
+        else origin = Vector(originValue, context + ".origin", [0, 0, 0]);
         if (kind == "base" && origin.Any(v => v != 0))
             throw Error(context + ".origin", "use a fixed child for a base offset");
         var direction = Vector(fields["direction"], context + ".direction", axis ? null : [0, 0, 1]);
@@ -156,8 +185,17 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
         string? address = axis ? ReadText(fields["address"], context + ".address") : null;
         if (address != null && !Regex.IsMatch(address, @"\A[A-Za-z][A-Za-z0-9_]*\z"))
             throw Error(context + ".address", "expected an axis address such as X1 or B");
-        double min = Real(fields["min"], context + ".min", axis ? null : 0);
-        double max = Real(fields["max"], context + ".max", axis ? null : 0);
+        bool Flag(string key) => fields[key].ValueKind switch
+        {
+            JsonValueKind.Undefined or JsonValueKind.False => false,
+            JsonValueKind.True => true,
+            _ => throw Error(context + "." + key, "expected a Boolean")
+        };
+        bool unlimited = Flag("unlimited");
+        if (unlimited && (fields["min"].ValueKind != JsonValueKind.Undefined || fields["max"].ValueKind != JsonValueKind.Undefined))
+            throw Error(context + ".unlimited", "omit min and max for unlimited rotary motion");
+        double min = unlimited ? -float.MaxValue : Real(fields["min"], context + ".min", axis ? null : 0);
+        double max = unlimited ? float.MaxValue : Real(fields["max"], context + ".max", axis ? null : 0);
         double home = Real(fields["home"], context + ".home", 0);
         double design = Real(fields["design"], context + ".design", 0);
         if (axis && new[] { min, max, home, design }.Any(v => !float.IsFinite((float)v)))
@@ -166,8 +204,20 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             throw Error(context + ".min", "must be less than or equal to max");
         if (home < min || home > max)
             throw Error(context + ".home", "outside [min, max]");
-        if (design < min || design > max)
-            throw Error(context + ".design", "outside [min, max]");
+        // DesignTimeValue locates CAD geometry. It need not be a reachable operating pose.
+        double scale = Real(fields["scale"], context + ".scale", 1);
+        if (scale is not (1 or -1)) throw Error(context + ".scale", "expected 1 or -1");
+        string? parameterId = axis ? ReadText(fields["parameterId"], context + ".parameterId", id + "Pos") : null;
+        if (parameterId != null) CheckId(parameterId, context + ".parameterId");
+        bool external = Flag("externalSpindle");
+        if (external && fields["spindleAxis"].ValueKind == JsonValueKind.Undefined)
+            throw Error(context + ".externalSpindle", "missing spindleAxis");
+        string holderClass = ReadText(fields["holderClass"], context + ".holderClass", "TToolHolderNode");
+        if (holderClass is not ("TToolHolderNode" or "TLatheCutterHolder" or "TMillToolHolder"))
+            throw Error(context + ".holderClass", "unknown tool holder class");
+        if (holderClass == "TLatheCutterHolder" && fields["toolType"].ValueKind != JsonValueKind.Undefined &&
+            ReadText(fields["toolType"],context + ".toolType") != "LatheCutter")
+            throw Error(context + ".toolType", "expected LatheCutter");
 
         string control = ReadText(fields["control"], context + ".control", "CNC");
         if (control is not ("CNC" or "Manual" or "Indexed"))
@@ -186,9 +236,15 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             ReadText(fields["toolType"], context + ".toolType");
         if (toolType is not (null or "MillTool" or "LatheCutter" or "Both"))
             throw Error(context + ".toolType", "expected MillTool, LatheCutter or Both");
+        if (holderClass == "TMillToolHolder" && toolType is not (null or "MillTool"))
+            throw Error(context + ".toolType", "expected MillTool");
+        if (holderClass == "TLatheCutterHolder" && (fields["channel"].ValueKind != JsonValueKind.Undefined ||
+            fields["number"].ValueKind != JsonValueKind.Undefined))
+            throw Error(context, "omit number and channel for TLatheCutterHolder");
 
         int channel = Integer(fields["channel"], context + ".channel", 1, 0);
-        int number = Integer(fields["number"], context + ".number", holder ? null : 0, holder ? 1 : 0);
+        int number = Integer(fields["number"], context + ".number",
+            holder && holderClass != "TLatheCutterHolder" ? null : 0, holder ? 1 : 0);
         var image = fields["image"].ValueKind == JsonValueKind.Undefined
             ? null : ParseImage(fields["image"], context + ".image");
         string? holderType = fields["holderType"].ValueKind == JsonValueKind.Undefined ? null :
@@ -201,6 +257,10 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             SpindleAxis = fields["spindleAxis"].ValueKind == JsonValueKind.Undefined ? null :
                 ReadText(fields["spindleAxis"], context + ".spindleAxis"),
             HolderType = holderType,
+            HolderClass = holderClass, ExternalSpindle = external, Scale = scale, ParameterId = parameterId,
+            Unlimited = unlimited, OriginExpressions = expressions,
+            ToolAxis = fields["toolAxis"].ValueKind == JsonValueKind.Undefined ? null :
+                ReadText(fields["toolAxis"], context + ".toolAxis"),
             ToolType = toolType,
             Increment = increment,
             HasBrake = hasBrake,
@@ -208,7 +268,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
         };
     }
 
-    private static KinematicImage ParseImage(JsonElement input, string context)
+    internal static KinematicImage ParseImage(JsonElement input, string context)
     {
         var fields = Fields(input, context, "path", "sha256", "allowEmptyAxis", "frame");
         string frame = ReadText(fields["frame"], context + ".frame", "local");
@@ -228,7 +288,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
         return new(path, sha256.ToLowerInvariant(), allowEmptyAxis, frame);
     }
 
-    private static void CheckId(string id, string context)
+    internal static void CheckId(string id, string context)
     {
         try
         {
@@ -272,7 +332,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
         direction[2] = z / length;
     }
 
-    private static Dictionary<string, JsonElement> Fields(JsonElement input, string context, params string[] allowed)
+    internal static Dictionary<string, JsonElement> Fields(JsonElement input, string context, params string[] allowed)
     {
         if (input.ValueKind != JsonValueKind.Object)
             throw Error(context, "expected an object");
@@ -290,7 +350,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
         return fields;
     }
 
-    private static string ReadText(JsonElement value, string context, string? defaultValue = null)
+    internal static string ReadText(JsonElement value, string context, string? defaultValue = null)
     {
         if (value.ValueKind == JsonValueKind.Undefined && defaultValue is not null)
             return defaultValue;
@@ -336,6 +396,13 @@ internal sealed record KinematicNode(string Id, string? Parent, string Kind, dou
     KinematicImage? Image)
 {
     internal string? SpindleAxis { get; init; }
+    internal string? ParameterId { get; init; }
+    internal double Scale { get; init; } = 1;
+    internal bool Unlimited { get; init; }
+    internal bool ExternalSpindle { get; init; }
+    internal string?[]? OriginExpressions { get; init; }
+    internal string HolderClass { get; init; } = "TToolHolderNode";
+    internal string? ToolAxis { get; init; }
     internal string? HolderType { get; init; }
     internal string? ToolType { get; init; }
     internal double? Increment { get; init; }

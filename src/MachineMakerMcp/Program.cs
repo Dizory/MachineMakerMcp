@@ -80,6 +80,8 @@ builder.Services.AddMcpServer(options =>
     options.ServerInstructions = "Для автономной справки вызовите mm_knowledge_list(). Найдите точное совпадение " +
         "кода диагностики в codes или выберите тему по ID или заголовку. Передайте её ID в mm_knowledge(id). " +
         "Перед выбором пары для исключения из контроля столкновений откройте тему machine.collision_pairs. " +
+        "В audit_machine_files смотрите collisionPairs. В create_kinematic_draft задавайте definition.collisionPairs " +
+        "только для согласованных исключений. Не расширяйте их на потомков без явного указания. " +
         "Для автономной работы с OSD начните с inspect_osd_mesh и inspect_osd_snaps. " +
         "Используйте transform_osd для поворота и переноса без потери привязок, " +
         "export_osd_to_sc и import_sc_to_osd для сетки без плагинов. При возврате неизменённой геометрии " +
