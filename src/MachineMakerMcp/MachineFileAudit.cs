@@ -79,7 +79,8 @@ public static partial class OsdTools
             "и schemaIndex с нуля. При расхождениях смотрите imageComparison.differences.")]
         MachineImagePin[]? expectedImages = null,
         [Description("Только с swissHeadDeg или swissHeadAnglesDeg. Спецификация expectedAxes из assemble_swiss_osd_package. " +
-            "В xmlAxisComparison сравниваются по axis только числа min, max и заданный home с XML. " +
+            "В xmlAxisComparison сравниваются по axis числа min, max и заданный home с XML. " +
+            "При limitsEnabled=true проверяется также попадание InitialValue в диапазон спецификации. " +
             "Без проверки единиц и кинематики. Результат не влияет на complete.")]
         JsonElement? expectedAxes = null,
         [Description("От 1 до 4 разных углов ручной B от 0 до 90° включительно. Указывайте отдельно от swissHeadDeg. " +

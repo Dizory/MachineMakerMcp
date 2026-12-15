@@ -105,7 +105,14 @@ internal sealed class SwissAxisComparison
             }
             Check("min", row.Min, item.Min!.Value);
             Check("max", row.Max, item.Max!.Value);
-            if (row.Home is double home) Check("home", home, item.InitialValue!.Value);
+            double initial = item.InitialValue!.Value;
+            if (row.Home is double home) Check("home", home, initial);
+
+            // Apply the caller's limits separately to keep comparedFields counting field equalities.
+            if (row.LimitsEnabled && initial < row.Min)
+                differences.Add(new(row.Axis, "initialBelowMin", row.Min, initial));
+            if (row.LimitsEnabled && initial > row.Max)
+                differences.Add(new(row.Axis, "initialAboveMax", row.Max, initial));
         }
         return new
         {

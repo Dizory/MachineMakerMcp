@@ -221,6 +221,64 @@ public sealed class SwissContactTests : IDisposable
     }
 
     [Fact]
+    public async Task AuditXmlAxisComparisonChecksEnabledLimitsEvenWithMissingOrMatchingHome()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const string extra = """
+            <AxisX1Pos><Min DefaultValue="0"/><Max DefaultValue="1000"/><InitialValue DefaultValue="1001"/></AxisX1Pos>
+            <AxisY1Pos><Min DefaultValue="0"/><Max DefaultValue="1000"/><InitialValue DefaultValue="-0.25"/></AxisY1Pos>
+            """;
+        string xml = Xml.Replace("</MachineStateParameters>", extra + "</MachineStateParameters>");
+        const string x = """
+            {"role":"X1","parentRole":"Y1","axis":"X1","connection":"Linear","directionInBaseAtHome":[1,0,0],
+             "units":"mm","min":0,"max":1000,"limitsEnabled":true,"control":"Continues"}
+            """;
+        const string y = """
+            {"role":"Y1","parentRole":"Base","axis":"Y1","connection":"Linear","directionInBaseAtHome":[0,1,0],
+             "units":"mm","min":0,"max":1000,"home":-0.25,"limitsEnabled":true,"control":"Continues"}
+            """;
+        var audit = await AuditSwiss(xml, 52, XmlAxisSpec(x, y));
+        var comparison = audit.GetProperty("xmlAxisComparison");
+        Assert.False(comparison.GetProperty("matches").GetBoolean());
+        Assert.Equal(5, comparison.GetProperty("comparedFields").GetInt32());
+        Assert.Empty(comparison.GetProperty("unresolved").EnumerateArray());
+        var differences = comparison.GetProperty("differences").EnumerateArray()
+            .ToDictionary(item => item.GetProperty("axis").GetString()!);
+        Assert.Equal(2, differences.Count);
+        foreach (var (axis, field, limit, value) in new[]
+                 { ("X1", "initialAboveMax", 1000, 1001d), ("Y1", "initialBelowMin", 0, -0.25) })
+        {
+            Assert.Equal(field, differences[axis].GetProperty("field").GetString());
+            Assert.Equal(limit, differences[axis].GetProperty("expected").GetDouble());
+            Assert.Equal(value, differences[axis].GetProperty("actual").GetDouble());
+        }
+        var head = audit.GetProperty("swissHead");
+        AssertXmlAxisValues(head.GetProperty("xmlAxisParameters")[0], 0, 1000, 1001);
+        AssertXmlAxisValues(head.GetProperty("xmlAxisParameters")[1], 0, 1000, -0.25);
+        var disabled = await AuditSwiss(xml, 52, XmlAxisSpec(x.Replace("true", "false"), y.Replace("true", "false")));
+        Assert.True(disabled.GetProperty("xmlAxisComparison").GetProperty("matches").GetBoolean());
+        Assert.True(JsonElement.DeepEquals(head, disabled.GetProperty("swissHead")));
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("90")]
+    public async Task AuditXmlAxisComparisonUsesInclusiveInitialLimitsAndNotPreviewAngle(string initial)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var xml = Xml.Replace("<InitialValue DefaultValue=\"0\"", $"<InitialValue DefaultValue=\"{initial}\"");
+        var row = ExpectedXmlAxis.Replace("false", "true");
+        var audit = await AuditSwiss(xml, 52, XmlAxisSpec(row));
+        Assert.True(audit.GetProperty("xmlAxisComparison").GetProperty("matches").GetBoolean());
+        var narrow = await AuditSwiss(xml, 52, XmlAxisSpec(row.Replace("\"min\":0", "\"min\":5")
+            .Replace("\"max\":90", "\"max\":85")));
+        var comparison = narrow.GetProperty("xmlAxisComparison");
+        Assert.Equal(2, comparison.GetProperty("comparedFields").GetInt32());
+        Assert.Equal(initial == "0" ? "initialBelowMin" : "initialAboveMax",
+            comparison.GetProperty("differences")[2].GetProperty("field").GetString());
+    }
+
+    [Fact]
     public async Task AuditXmlAxisComparisonReportsDifferencesWithoutChangingAuditOrPose()
     {
         if (!OperatingSystem.IsWindows()) return;
