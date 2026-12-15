@@ -89,6 +89,8 @@ builder.Services.AddMcpServer(options =>
         "в соответствующей записи items инструмента create_osd_package. " +
         "Для повторного открытия пакета используйте inspect_osd_package с сохранённым manifestSha256. " +
         "Указывайте placementFrame только при известной системе координат.\n" +
+        "Для произвольной схемы задайте явное дерево в preview_machine_kinematics, затем передайте " +
+        "тот же definition в create_kinematic_draft. STEP даёт геометрию, связи осей задаются отдельно. " +
         "Для контрольного Swiss Type A с ручной B вызовите prepare_swiss_control_example " +
         "с splitHead=true и acceptanceSetup=true. Для сборки передайте assemblyArguments целиком " +
         "в assemble_swiss_osd_package, затем headAuditArguments из сборки в audit_machine_files. " +

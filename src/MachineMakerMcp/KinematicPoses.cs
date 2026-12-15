@@ -1,0 +1,155 @@
+using System.Text.Json;
+using ModelContextProtocol;
+
+namespace MachineMakerMcp;
+
+internal static class KinematicPoses
+{
+    internal static object Preview(KinematicTree tree, JsonElement? positions)
+    {
+        var axes = tree.Nodes.Where(node => node.Kind is "linear" or "rotary")
+            .ToDictionary(node => node.Address!, StringComparer.OrdinalIgnoreCase);
+        var requested = ReadPositions(positions, axes);
+        var frames = new Dictionary<string, (string Path, double[] World)>(StringComparer.Ordinal);
+        var nodes = new List<object>(tree.Nodes.Length);
+        foreach (var node in tree.Nodes)
+        {
+            double? position = node.Kind is "linear" or "rotary"
+                ? requested.GetValueOrDefault(node.Address!, node.Home)
+                : null;
+            double? displacement = position - node.Design;
+            var local = LocalMatrix(node, displacement ?? 0);
+            var path = node.Id;
+            var world = local;
+            if (node.Parent is not null)
+            {
+                var parent = frames[node.Parent];
+                path = $"{parent.Path}/{node.Id}";
+                world = Multiply(parent.World, local);
+            }
+
+            if (world.Any(value => !double.IsFinite(value)) ||
+                (displacement.HasValue && !double.IsFinite(displacement.Value)))
+                throw new McpException($"Transform for node '{path}' exceeds the numeric range.");
+
+            frames.Add(node.Id, (path, world));
+            nodes.Add(new
+            {
+                id = node.Id,
+                parent = node.Parent,
+                path,
+                kind = node.Kind,
+                address = node.Address,
+                channel = node.Kind is "fixed" or "base" ? (int?)null : node.Channel,
+                number = node.Number == 0 ? (int?)null : node.Number,
+                spindleAxis = node.SpindleAxis,
+                control = position.HasValue ? node.Control : null,
+                position,
+                displacement,
+                motionUnits = node.Kind switch { "linear" => "mm", "rotary" => "deg", _ => null },
+                coordinatesMm = new[] { world[3], world[7], world[11] },
+                localMatrix = local,
+                worldMatrix = world
+            });
+        }
+
+        return new
+        {
+            name = tree.Name,
+            group = tree.Group,
+            units = "mm",
+            angleUnits = "deg",
+            matrixLayout = "rowMajor",
+            vectorConvention = "column",
+            nodes
+        };
+    }
+
+    private static Dictionary<string, double> ReadPositions(
+        JsonElement? positions, Dictionary<string, KinematicNode> axes)
+    {
+        var result = new Dictionary<string, double>(axes.Comparer);
+        if (positions is not { } input || input.ValueKind == JsonValueKind.Null)
+            return result;
+        if (input.ValueKind != JsonValueKind.Object)
+            throw new McpException("positions must be an object keyed by motion address.");
+
+        foreach (var property in input.EnumerateObject())
+        {
+            if (!axes.TryGetValue(property.Name, out var axis))
+                throw new McpException($"Unknown motion address '{property.Name}' in positions.");
+            if (result.ContainsKey(property.Name))
+                throw new McpException($"Duplicate motion address '{property.Name}' in positions.");
+            if (property.Value.ValueKind != JsonValueKind.Number ||
+                !property.Value.TryGetDouble(out double value) || !double.IsFinite(value))
+                throw new McpException($"Position for '{property.Name}' must be a finite number.");
+            if (value < axis.Min || value > axis.Max)
+                throw new McpException(FormattableString.Invariant(
+                    $"Position {value} for '{property.Name}' is outside [{axis.Min}, {axis.Max}]."));
+            result.Add(property.Name, value);
+        }
+        return result;
+    }
+
+    private static double[] LocalMatrix(KinematicNode node, double displacement)
+    {
+        var origin = node.Origin;
+        if (node.Kind == "rotary")
+        {
+            var axis = node.Direction;
+            double x = axis[0], y = axis[1], z = axis[2];
+            double radians = Math.IEEERemainder(displacement, 360) * (Math.PI / 180);
+            var (sin, cos) = Math.SinCos(radians);
+            double complement = 1 - cos;
+            return
+            [
+                cos + x * x * complement, x * y * complement - z * sin, x * z * complement + y * sin, origin[0],
+                y * x * complement + z * sin, cos + y * y * complement, y * z * complement - x * sin, origin[1],
+                z * x * complement - y * sin, z * y * complement + x * sin, cos + z * z * complement, origin[2],
+                0, 0, 0, 1
+            ];
+        }
+
+        double tx = origin[0], ty = origin[1], tz = origin[2];
+        if (node.Kind == "linear")
+        {
+            tx += node.Direction[0] * displacement;
+            ty += node.Direction[1] * displacement;
+            tz += node.Direction[2] * displacement;
+        }
+        var frame = Orientation(node);
+        frame[3] = tx;
+        frame[7] = ty;
+        frame[11] = tz;
+        return frame;
+    }
+
+    internal static double[] Orientation(KinematicNode node)
+    {
+        static (double, double) Pair(double deg) => Math.SinCos(Math.IEEERemainder(deg, 360) * (Math.PI / 180));
+        var (sx, cx) = Pair(node.Rotation[0]);
+        var (sy, cy) = Pair(node.Rotation[1]);
+        var (sz, cz) = Pair(node.Rotation[2]);
+        return
+        [
+            cz*cy, cz*sy*sx - sz*cx, cz*sy*cx + sz*sx, 0,
+            sz*cy, sz*sy*sx + cz*cx, sz*sy*cx - cz*sx, 0,
+            -sy,   cy*sx,            cy*cx,            0,
+            0, 0, 0, 1
+        ];
+    }
+
+    internal static double[] Multiply(double[] left, double[] right)
+    {
+        var product = new double[16];
+        for (int row = 0; row < 4; row++)
+        {
+            for (int column = 0; column < 4; column++)
+            {
+                for (int k = 0; k < 4; k++)
+                    product[row * 4 + column] += left[row * 4 + k] * right[k * 4 + column];
+            }
+        }
+        return product;
+    }
+}

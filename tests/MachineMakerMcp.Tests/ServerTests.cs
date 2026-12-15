@@ -7,7 +7,7 @@ namespace MachineMakerMcp.Tests;
 public class ServerTests
 {
     // Same record layout as Mira2/Images/AxisY.osd, without the vendor model.
-    static byte[] EmptyOsd()
+    internal static byte[] EmptyOsd()
     {
         using var buffer = new MemoryStream();
         using var writer = new BinaryWriter(buffer);

@@ -1,0 +1,28 @@
+{
+  "name": "Split head",
+  "group": "Swiss",
+  "nodes": [
+    {"id":"Base","kind":"base"},
+    {"id":"AxisY1","parent":"Base","kind":"linear","address":"Y1","direction":[0,1,0],"min":-90,"max":90,"channel":0},
+    {"id":"AxisX1","parent":"AxisY1","kind":"linear","address":"X1","direction":[1,0,0],"min":-80,"max":80,"home":12,"channel":0},
+    {"id":"FixedHalf","parent":"AxisX1","kind":"fixed","origin":[0,-6,0]},
+    {"id":"Socket7","parent":"FixedHalf","kind":"tool","number":7,"origin":[5,0,15],"channel":0,"toolType":"LatheCutter"},
+    {"id":"AxisB","parent":"AxisX1","kind":"rotary","address":"B","direction":[0,1,0],"origin":[2,0,5],"min":0,"max":90,"home":30,"control":"Manual","channel":0},
+    {"id":"MovingHalf","parent":"AxisB","kind":"fixed","origin":[10,0,0]},
+    {"id":"Socket11","parent":"MovingHalf","kind":"tool","number":11,"origin":[0,0,8],"channel":0,"toolType":"MillTool"},
+    {"id":"AxisZ1","parent":"Base","kind":"linear","address":"Z1","direction":[0,0,1],"min":-200,"max":50,"channel":0},
+    {"id":"AxisC1","parent":"AxisZ1","kind":"rotary","address":"C1","direction":[0,0,1],"min":-360,"max":360,"channel":0},
+    {"id":"MainSpindle","parent":"AxisC1","kind":"workpiece","number":1,"channel":0,"spindleAxis":"AxisC1","holderType":"LeftLatheSpindle"},
+    {"id":"AxisY2","parent":"Base","kind":"linear","address":"Y2","direction":[0,-1,0],"min":-80,"max":80,"channel":1},
+    {"id":"BackTool","parent":"AxisY2","kind":"tool","number":12,"channel":1},
+    {"id":"AxisX2","parent":"Base","kind":"linear","address":"X2","direction":[1,0,0],"min":-60,"max":60,"channel":1},
+    {"id":"AxisZ2","parent":"AxisX2","kind":"linear","address":"Z2","direction":[0,0,-1],"min":-200,"max":50,"channel":1},
+    {"id":"AxisC2","parent":"AxisZ2","kind":"rotary","address":"C2","direction":[0,0,-1],"min":-360,"max":360,"channel":1},
+    {"id":"SubSpindle","parent":"AxisC2","kind":"workpiece","number":2,"channel":1,"spindleAxis":"AxisC2","holderType":"RightLatheSpindle","rotation":[0,180,0]}
+  ],
+  "submachines": [
+    {"id":"FrontFixed","toolNode":"Socket7","workpieceNode":"MainSpindle","channel":0,"xAxis":"AxisX1","yAxis":"AxisY1","zAxis":"AxisZ1"},
+    {"id":"FrontManual","toolNode":"Socket11","workpieceNode":"MainSpindle","channel":0,"xAxis":"AxisX1","yAxis":"AxisY1","zAxis":"AxisZ1"},
+    {"id":"Back","toolNode":"BackTool","workpieceNode":"SubSpindle","channel":1,"xAxis":"AxisX2","yAxis":"AxisY2","zAxis":"AxisZ2"}
+  ]
+}
