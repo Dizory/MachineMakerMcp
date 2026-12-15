@@ -11,6 +11,8 @@ public sealed class SwissSplitHeadTests
     private static readonly string[] HeadFiles = ["part-0001.osd", "part-0002.osd"];
     private static readonly string[] SpindleAxes = ["C1", "C2"];
     private static readonly string[] NodeRoles = ["Base", "X2", "Y1", "Y2", "Z1", "Z2"];
+    private static readonly string[] PackageFiles =
+        ["assembly.mm.json", .. HeadFiles, .. SpindleAxes.Concat(NodeRoles).Select(id => id + ".osd")];
     private static readonly Dictionary<string, string> ImagePins = new()
     {
         ["C1"] = "ccfdcab2839932d53b3c0e4e1212e6bdaa26aeb4c98a69c091c2fb729d188996",
@@ -23,21 +25,12 @@ public sealed class SwissSplitHeadTests
         ["Z2"] = "1031b298fe446c333d390e54df70e20917d9ae13784bd5c0323ad525be8ccb13"
     };
 
-    [Theory]
-    [InlineData(null, 45.25)]
-    [InlineData("0", 0d)]
-    [InlineData("37.5", 37.5)]
-    [InlineData("90", 90d)]
-    public async Task PreparesPinnedSplitHeadPackageAndArguments(string? initialDegJson, double expectedInitialDeg)
+    private static async Task<(JsonElement Result, string Directory)> ReadNewOutput(Func<Task<string>> create)
     {
         string temp = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
         var existing = Directory.GetDirectories(temp, "MachineMakerSwissImages-*")
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        using var initialDeg = initialDegJson is null ? null : JsonDocument.Parse(initialDegJson);
-        using var document = JsonDocument.Parse(initialDeg is null
-            ? await OsdTools.PrepareSwissControlExample(splitHead: true)
-            : await OsdTools.PrepareSwissControlExample(splitHead: true, initialDeg: initialDeg.RootElement));
-        var result = document.RootElement;
+        var result = JsonSerializer.Deserialize<JsonElement>(await create());
         string directory = ReadString(result, "directory");
         Assert.True(Path.IsPathFullyQualified(directory), directory);
         directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
@@ -46,7 +39,19 @@ public sealed class SwissSplitHeadTests
         Assert.False(existing.Contains(directory), directory);
         Assert.False(File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint), directory);
 
-        string[] names = ["assembly.mm.json", .. HeadFiles, .. SpindleAxes.Concat(NodeRoles).Select(id => id + ".osd")];
+        return (result, directory);
+    }
+
+    [Theory]
+    [InlineData(null, 45.25)]
+    [InlineData("0", 0d)]
+    [InlineData("37.5", 37.5)]
+    [InlineData("90", 90d)]
+    public async Task PreparesPinnedSplitHeadPackageAndArguments(string? initialDegJson, double expectedInitialDeg)
+    {
+        using var initialDeg = initialDegJson is null ? null : JsonDocument.Parse(initialDegJson);
+        var (result, directory) = await ReadNewOutput(() =>
+            OsdTools.PrepareSwissControlExample(splitHead: true, initialDeg: initialDeg?.RootElement));
         string manifest = Path.Combine(directory, "assembly.mm.json");
         try
         {
@@ -56,7 +61,7 @@ public sealed class SwissSplitHeadTests
             Assert.Equal(ManifestPin, ReadString(result, "manifestSha256"));
             foreach (string flag in new[] { "machineCoreVerified", "camVerified", "editorVerified", "motionChecked", "chChecked" })
                 Assert.False(result.GetProperty(flag).GetBoolean(), flag);
-            Assert.Equal(names.Order(StringComparer.Ordinal),
+            Assert.Equal(PackageFiles.Order(StringComparer.Ordinal),
                 Directory.GetFileSystemEntries(directory).Select(Path.GetFileName).Order(StringComparer.Ordinal));
 
             Assert.Equal(ManifestPin, HashFile(manifest));
@@ -116,9 +121,7 @@ public sealed class SwissSplitHeadTests
         }
         finally
         {
-            foreach (string name in names)
-                File.Delete(Path.Combine(directory, name));
-            Directory.Delete(directory);
+            RemoveOutput(directory, PackageFiles);
         }
 
         void CheckImages(JsonElement images, string idField, string frame, string[] ids)
@@ -135,6 +138,91 @@ public sealed class SwissSplitHeadTests
                 Assert.Equal(ImagePins[id], HashFile(path));
             }
         }
+    }
+
+    [Fact]
+    public async Task SplitAssemblyMatchesTenControlSlotsWithoutPassingGeometryToTheSkeleton()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (example, directory) = await ReadNewOutput(() => OsdTools.PrepareSwissControlExample(splitHead: true));
+        try
+        {
+            var args = example.GetProperty("assemblyArguments");
+            var setup = args.GetProperty("setup");
+            var axes = args.GetProperty("expectedAxes");
+            var spec = SwissAxisComparison.Parse(axes);
+            var byRole = axes.EnumerateArray().ToDictionary(row => ReadString(row, "role"));
+            Assert.Equal("Base", ReadString(byRole["Y2"], "parentRole"));
+            Assert.Equal("Y1", ReadString(byRole["X1"], "parentRole"));
+            Assert.Equal("X1", ReadString(byRole["B"], "parentRole"));
+
+            var spindles = await OsdTools.ReadSpindleImages(args.GetProperty("spindleImages"), default);
+            var nodes = await OsdTools.ReadSwissNodeImages(args.GetProperty("nodeImages"), default);
+            // Stop at the managed preparation step. ReadY2 is a separate worker flag, not part of Plan.
+            var job = new SwissControlPair.SkeletonJob(setup, spindles.Length != 0,
+                nodes.Select(image => image.Axis).ToArray(), spec.IncludesY2);
+            Assert.True(job.ReadY2);
+            var plan = SwissControlPair.Prepare(job, default);
+            Assert.True(plan.IncludeSpindles);
+            Assert.Equal(NodeRoles, plan.NodeRoles);
+            Assert.Equal(new[] { ("fixed", "AxisX1"), ("rotating", "AxisB") },
+                plan.Parts.Select(part => (part.Branch, part.ParentId)));
+            Assert.Equal(45.25, plan.Initial);
+            Assert.Equal(byRole["B"].GetProperty("home").GetDouble(), plan.Initial);
+            Assert.Equal(0d, plan.Design);
+            Assert.Equal([9.25, -40.25, 7.25], plan.Setup.Holders.Lathe7);
+            Assert.Equal([-32d, -5.25, -1.5], plan.Setup.Holders.Axial11);
+
+            var final = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var image in spindles.Concat(nodes))
+            {
+                string stem = image.Axis == "Base" ? "Base" : "Axis" + image.Axis;
+                Assert.Equal(stem, SwissImageNodes.Stem(image.Axis));
+                Assert.Equal(image.Axis == "Base" ? "Schema" : stem, image.ParentId);
+                Assert.Equal(ImagePins[image.Axis], image.Sha256);
+                Assert.Equal(image.Sha256, OsdTools.Hash(image.Bytes));
+                final.Add(stem, image.Sha256);
+            }
+            var (head, output) = await ReadNewOutput(() => OsdTools.CreateSwissOsdImages(
+                ReadString(args, "path"), ReadString(args, "manifestSha256"), setup,
+                args.GetProperty("assemblyToX1"), args.GetProperty("bindings")));
+            try
+            {
+                foreach (var image in head.GetProperty("images").EnumerateArray())
+                {
+                    string stem = ReadString(image, "parentId");
+                    Assert.Contains(plan.Parts, part => part.ParentId == stem && part.Branch == ReadString(image, "branch"));
+                    Assert.Equal(stem + ".osd", ReadString(image, "model"));
+                    string hash = HashFile(Path.Combine(output, stem + ".osd"));
+                    Assert.Equal(ReadString(image, "sha256"), hash);
+                    final.Add(stem, hash);
+                }
+                Assert.Equal("4666d716d631f3ce11bfe82b12a51311ed957d13286e7c36fabf05e585335a95", final["AxisX1"]);
+                Assert.Equal("00c89bbec620afd5a7412ddf79a2a606e0b1721e4599b670e3bceeb5c4a36c99", final["AxisB"]);
+            }
+            finally { RemoveOutput(output, ["AxisX1.osd", "AxisB.osd"]); }
+
+            Assert.Equal(10, final.Count);
+            Assert.Equal(byRole.Keys.Select(role => "Axis" + role).Append("Base").Order(StringComparer.Ordinal),
+                final.Keys.Order(StringComparer.Ordinal));
+            Assert.Equal(final.Keys.Order(StringComparer.Ordinal), plan.Images.Keys.Order(StringComparer.Ordinal));
+            Assert.Equal("f0bfa45f3e60d7e44fb7fe05251507ca8b73e8272b906a7b47ee5b62624708eb",
+                OsdTools.Hash(plan.Images["AxisC1"]));
+            var control = OsdExchange.Read(plan.Images["AxisC1"], default, out _);
+            foreach (var bytes in plan.Images.Values)
+            {
+                var image = OsdExchange.Read(bytes, default, out _);
+                Assert.Equal(control.payloadSha256, image.payloadSha256);
+                Assert.DoesNotContain(image.sha256, final.Values);
+            }
+        }
+        finally { RemoveOutput(directory, PackageFiles); }
+    }
+
+    private static void RemoveOutput(string directory, string[] files)
+    {
+        foreach (string name in files) File.Delete(Path.Combine(directory, name));
+        Directory.Delete(directory);
     }
 
     [Theory]
