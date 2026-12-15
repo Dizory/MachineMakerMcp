@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ModelContextProtocol;
 
 namespace MachineMakerMcp.Tests;
@@ -22,13 +23,20 @@ public sealed class SwissSplitHeadTests
         ["Z2"] = "1031b298fe446c333d390e54df70e20917d9ae13784bd5c0323ad525be8ccb13"
     };
 
-    [Fact]
-    public async Task PreparesPinnedSplitHeadPackageAndArguments()
+    [Theory]
+    [InlineData(null, 45.25)]
+    [InlineData("0", 0d)]
+    [InlineData("37.5", 37.5)]
+    [InlineData("90", 90d)]
+    public async Task PreparesPinnedSplitHeadPackageAndArguments(string? initialDegJson, double expectedInitialDeg)
     {
         string temp = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
         var existing = Directory.GetDirectories(temp, "MachineMakerSwissImages-*")
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        using var document = JsonDocument.Parse(await OsdTools.PrepareSwissControlExample(splitHead: true));
+        using var initialDeg = initialDegJson is null ? null : JsonDocument.Parse(initialDegJson);
+        using var document = JsonDocument.Parse(initialDeg is null
+            ? await OsdTools.PrepareSwissControlExample(splitHead: true)
+            : await OsdTools.PrepareSwissControlExample(splitHead: true, initialDeg: initialDeg.RootElement));
         var result = document.RootElement;
         string directory = ReadString(result, "directory");
         Assert.True(Path.IsPathFullyQualified(directory), directory);
@@ -71,7 +79,7 @@ public sealed class SwissSplitHeadTests
                         .OrderBy(binding => binding.Item1, StringComparer.Ordinal));
 
                 var setup = args.GetProperty("setup");
-                Assert.Equal(45.25, setup.GetProperty("initialDeg").GetDouble());
+                Assert.Equal(expectedInitialDeg, setup.GetProperty("initialDeg").GetDouble());
                 Assert.Equal(0d, setup.GetProperty("designDeg").GetDouble());
                 Assert.Equal(10d, setup.GetProperty("thicknessMm").GetDouble());
                 Assert.Equal(new[] { 12.5, -25.25, 37.75 }, ReadVector(setup, "centerInX1Mm"));
@@ -93,8 +101,16 @@ public sealed class SwissSplitHeadTests
             var head = Assert.Single(axes, axis => ReadString(axis, "axis") == "B");
             Assert.Equal("X1", ReadString(head, "parentRole"));
             Assert.Equal("Manual", ReadString(head, "control"));
-            Assert.Equal(45.25, head.GetProperty("home").GetDouble());
+            Assert.Equal(expectedInitialDeg, head.GetProperty("home").GetDouble());
             Assert.Equal(90d, head.GetProperty("max").GetDouble());
+
+            using var referenceStream = typeof(OsdTools).Assembly.GetManifestResourceStream("swiss-control.assemble.json")!;
+            var expectedAxes = JsonNode.Parse(referenceStream)!["expectedAxes"]!.AsArray();
+            var expectedHead = Assert.Single(expectedAxes, axis => axis!["axis"]!.GetValue<string>() == "B")!;
+            expectedHead["home"] = expectedInitialDeg;
+            Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(expectedAxes),
+                assembly.GetProperty("expectedAxes")));
+
             CheckImages(assembly.GetProperty("spindleImages"), "axis", "axis-local", SpindleAxes);
             CheckImages(assembly.GetProperty("nodeImages"), "role", "node-local", NodeRoles);
         }
@@ -130,6 +146,35 @@ public sealed class SwissSplitHeadTests
         using var document = JsonDocument.Parse(json);
         var error = await Assert.ThrowsAsync<McpException>(() =>
             OsdTools.PrepareSwissControlExample(measurements: document.RootElement, splitHead: true));
+        Assert.Equal("SWISS_EXAMPLE_MODE_CONFLICT", error.Message);
+    }
+
+    [Theory]
+    [InlineData("null", "SWISS_B_FORMAT")]
+    [InlineData("\"37.5\"", "SWISS_B_FORMAT")]
+    [InlineData("true", "SWISS_B_FORMAT")]
+    [InlineData("{}", "SWISS_B_FORMAT")]
+    [InlineData("[]", "SWISS_B_FORMAT")]
+    [InlineData("-1", "SWISS_B_RANGE")]
+    [InlineData("90.25", "SWISS_B_RANGE")]
+    [InlineData("0.1", "SWISS_ANGLE_PRECISION")]
+    public async Task SplitHeadRejectsInvalidInitialDeg(string json, string expectedError)
+    {
+        using var document = JsonDocument.Parse(json);
+        var error = await Assert.ThrowsAsync<McpException>(() =>
+            OsdTools.PrepareSwissControlExample(splitHead: true, initialDeg: document.RootElement));
+        Assert.Equal(expectedError, error.Message);
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, "{}")]
+    public async Task InitialDegRejectsConflictingModes(bool splitHead, string? measurementsJson)
+    {
+        using var initialDeg = JsonDocument.Parse("37.5");
+        using var measurements = measurementsJson is null ? null : JsonDocument.Parse(measurementsJson);
+        var error = await Assert.ThrowsAsync<McpException>(() => OsdTools.PrepareSwissControlExample(
+            measurements: measurements?.RootElement, splitHead: splitHead, initialDeg: initialDeg.RootElement));
         Assert.Equal("SWISS_EXAMPLE_MODE_CONFLICT", error.Message);
     }
 

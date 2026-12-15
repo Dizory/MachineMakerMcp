@@ -22,7 +22,10 @@ public static partial class OsdTools
         JsonElement? measurements = null, RequestContext<CallToolRequestParams>? context = null,
         [Description("Подготовить неподвижную щеку и поворотную часть с гнёздами №7 и №11 вместо четырёх кубов. " +
             "При splitHead=true поле measurements нужно опустить.")]
-        bool splitHead = false) =>
+        bool splitHead = false,
+        [Description("Начальный угол ручной B в градусах только для splitHead=true. Число от 0 до 90, " +
+            "по умолчанию 45.25. Значение должно точно сохраняться в Single и XML. Подходит шаг 0.0625°.")]
+        JsonElement? initialDeg = null) =>
         Run(cancellationToken, () =>
         {
             // Both heads use the same axis specification and eight additional models.
@@ -43,6 +46,9 @@ public static partial class OsdTools
             var assembly = JsonNode.Parse(Resource("assemble.json", requestHash))!.AsObject();
             var manifestSha256 = assembly["manifestSha256"]!.GetValue<string>();
             var input = AssemblyTools.Argument(nameof(measurements), measurements, context);
+            var angle = AssemblyTools.Argument(nameof(initialDeg), initialDeg, context);
+            if (!splitHead && angle.ValueKind != JsonValueKind.Undefined)
+                throw new McpException("SWISS_EXAMPLE_MODE_CONFLICT");
             if (input.ValueKind != JsonValueKind.Undefined)
             {
                 if (splitHead) throw new McpException("SWISS_EXAMPLE_MODE_CONFLICT");
@@ -60,6 +66,18 @@ public static partial class OsdTools
                 var split = JsonNode.Parse(Resource("type-a-split-head.json", splitHash))!.AsObject();
                 foreach (string key in new[] { "expectedAxes", "spindleImages", "nodeImages" })
                     split[key] = assembly[key]!.DeepClone();
+                if (angle.ValueKind != JsonValueKind.Undefined)
+                {
+                    if (angle.ValueKind != JsonValueKind.Number || !angle.TryGetDouble(out double degrees))
+                        throw new McpException("SWISS_B_FORMAT");
+                    if (degrees is not (>= 0 and <= 90)) throw new McpException("SWISS_B_RANGE");
+                    var setup = split["setup"]!;
+                    if (!SwissWorker.SupportedAngles(degrees, setup["designDeg"]!.GetValue<double>()))
+                        throw new McpException(SwissWorker.PrecisionError);
+                    setup["initialDeg"] = degrees;
+                    var b = split["expectedAxes"]!.AsArray().Single(row => row!["axis"]!.GetValue<string>() == "B");
+                    b!["home"] = degrees;
+                }
                 assembly = split;
                 manifestSha256 = assembly["manifestSha256"]!.GetValue<string>();
 
