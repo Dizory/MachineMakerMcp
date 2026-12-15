@@ -27,7 +27,11 @@ public static partial class OsdTools
         bool splitHead = false,
         [Description("Начальный угол ручной B в градусах только для splitHead=true. Число от 0 до 90, " +
             "по умолчанию 45.25. Значение должно точно сохраняться в Single и XML. Подходит шаг 0.0625°.")]
-        JsonElement? initialDeg = null) =>
+        JsonElement? initialDeg = null,
+        [Description("Только при splitHead=true. Подготовить assemblyArguments с шестью контрольными ходами, " +
+            "согласованными expectedAxes, generateCh=true и позицией смены инструмента (0, −100, 0) мм. " +
+            "Генерация CH начнётся только при отдельном вызове assemble_swiss_osd_package.")]
+        bool acceptanceSetup = false) =>
         Run(cancellationToken, () =>
         {
             // Both heads use the same axis specification and eight additional models.
@@ -49,7 +53,7 @@ public static partial class OsdTools
             var manifestSha256 = assembly["manifestSha256"]!.GetValue<string>();
             var input = AssemblyTools.Argument(nameof(measurements), measurements, context);
             var angle = AssemblyTools.Argument(nameof(initialDeg), initialDeg, context);
-            if (!splitHead && angle.ValueKind != JsonValueKind.Undefined)
+            if (!splitHead && (acceptanceSetup || angle.ValueKind != JsonValueKind.Undefined))
                 throw new McpException("SWISS_EXAMPLE_MODE_CONFLICT");
             if (input.ValueKind != JsonValueKind.Undefined)
             {
@@ -142,6 +146,25 @@ public static partial class OsdTools
                 var preview = images.DeepClone().AsObject();
                 preview.Remove("groupByBranch");
                 preview.Remove("rebaseTranslations");
+                if (acceptanceSetup)
+                {
+                    // Copy the pinned control ranges into separate request and comparison fields.
+                    // Never derive expected values from a generated skeleton or a caller's overrides.
+                    const string travelHash = "0ed1a13bee3a58577768c97291c81ab21b1c73c8e56b09d437fc8f8b8c9c74be";
+                    var travel = JsonNode.Parse(Resource("type-a-split-travel.json", travelHash))!;
+                    var limits = travel["linearLimitsMm"]!.AsArray();
+                    var axes = assembly["expectedAxes"]!.AsArray()
+                        .ToDictionary(row => row!["role"]!.GetValue<string>(), StringComparer.Ordinal);
+                    foreach (var range in limits)
+                    {
+                        var axis = axes[range!["role"]!.GetValue<string>()]!;
+                        axis["min"] = range["min"]!.DeepClone();
+                        axis["max"] = range["max"]!.DeepClone();
+                    }
+                    assembly["linearLimitsMm"] = limits.DeepClone();
+                    assembly["generateCh"] = true;
+                    assembly["toolChangeMm"] = new JsonObject { ["x1"] = 0, ["z1"] = -100, ["z2"] = 0 };
+                }
                 cancellationToken.ThrowIfCancellationRequested();
                 var result = new
                 {
