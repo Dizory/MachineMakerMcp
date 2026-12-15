@@ -15,7 +15,8 @@ internal static class MillingWorker
         string[]? AllowEmptyAxes = null, string[]? FixedNodeIds = null,
         [property: JsonConverter(typeof(LayoutReader))] JsonElement Card = default,
         [property: JsonConverter(typeof(LayoutReader))] JsonElement ReferencePoints = default,
-        [property: JsonConverter(typeof(LayoutReader))] JsonElement AssemblyPoses = default);
+        [property: JsonConverter(typeof(LayoutReader))] JsonElement AssemblyPoses = default,
+        [property: JsonConverter(typeof(LayoutReader))] JsonElement CollisionPairs = default);
 
     internal static bool IsReferenceError(string code) => code is
         "REFERENCE_FORMAT" or "REFERENCE_PAIR_REQUIRED" or "REFERENCE_CONFLICT" or "REFERENCE_READBACK_FAILED"
@@ -41,6 +42,7 @@ internal static class MillingWorker
         };
         var job = await JsonSerializer.DeserializeAsync<Job>(Console.OpenStandardInput(), options)
             ?? throw new JsonException();
+        var collisionPairs = MillingCollisionPairs.Parse(job.CollisionPairs);
         var path = job.Path;
         string json;
         MillingCard? preview;
@@ -100,7 +102,7 @@ internal static class MillingWorker
         string id = "MM_" + Guid.NewGuid().ToString("N");
         try
         {
-            var result = await Create(images, output.FullName, id, preview, axisY);
+            var result = await Create(images, output.FullName, id, preview, axisY, collisionPairs);
             Console.WriteLine(JsonSerializer.Serialize(result, JsonSerializerOptions.Web));
         }
         catch
@@ -113,7 +115,7 @@ internal static class MillingWorker
     }
 
     private static async Task<object> Create(Dictionary<string, Image> images, string folder, string id, MillingCard? preview,
-        double[]? axisY)
+        double[]? axisY, MillingCollisionPairs.Pair[] collisionPairs)
     {
         string cam = CamPath();
         var resources = MillingResources.Load(MachineTools.Root);
@@ -212,6 +214,25 @@ internal static class MillingWorker
                 (object)collection, editorVersion, false);
         var writer = Core(Scheme + "MachineSchemeSerializer");
         string xml = Path.Combine(folder, id + ".xml");
+        if (collisionPairs.Length != 0)
+        {
+            object Add(object parent, string name) => Call(ext, "AddChildObject", parent, name, "", false);
+            void Endpoint(object pair, string name, string target)
+            {
+                var endpoint = Add(pair, name);
+                Call(ext, "AddChildInnerText", Add(endpoint, "NodeID"), target);
+                Call(ext, "AddChildInnerText", Add(endpoint, "WithChildren"), "False");
+            }
+            object simulation = Child(ext, (object)collection, "Simulation", "GetChildByType") ??
+                Add((object)collection, "Simulation");
+            var array = Add(Add(simulation, "CDIgnoreList"), "SCArray");
+            foreach (var pair in collisionPairs)
+            {
+                var row = Add(array, "CollisionPair");
+                Endpoint(row, "Node1", pair.Node1);
+                Endpoint(row, "Node2", pair.Node2);
+            }
+        }
         if (!(bool)Call(writer, "SaveToPath", (object)save.GetResultSCCollection(), xml))
             throw new InvalidDataException("SAVE_FAILED");
         var files = new MillingInventory.Capture(folder, id, images.Keys, preview != null);
@@ -224,6 +245,12 @@ internal static class MillingWorker
             root.SelectSingleNode("Name/@DefaultValue")?.Value != id ||
             doc.SelectNodes("//ImageFile")!.Count != images.Count) throw new InvalidDataException("XML_MISMATCH");
         CheckTree(root, parents);
+        if (collisionPairs.Length != 0)
+        {
+            var modelImages = images.Where(entry => !entry.Value.EmptyAxis).Select(entry => entry.Key + ".osd");
+            MillingCollisionPairs.CheckTargets(root.SelectSingleNode("Schema")!, collisionPairs, modelImages);
+            MillingCollisionPairs.CheckXml(root, collisionPairs);
+        }
         EditorBuild.VerifyXml(root, editorVersion);
         if (axisY != null) CheckReferenceXml(root, axisY);
         load.Start();
@@ -252,6 +279,28 @@ internal static class MillingWorker
                 throw new ModelContextProtocol.McpException("CARD_READBACK_FAILED");
         }
         var restored = Nodes((object)task.Result[0], parents);
+        if (collisionPairs.Length != 0)
+        {
+            object simulation = Child(ext, (object)load.MachineCollectionItem, "Simulation", "GetChildByType")
+                ?? throw new InvalidDataException("COLLISION_PAIRS_READBACK_FAILED");
+            assembly.Mechanisms.Clear();
+            assembly.Mechanisms.Add(task.Result[0]);
+            Call(Core(Scheme + "MachineSchemeData.MachineCollectionParametersData"), "LoadIgnoreCollisions", simulation);
+            dynamic list = assembly.IgnoreCollisionList;
+            if (list.Count != collisionPairs.Length) throw new InvalidDataException("COLLISION_PAIRS_READBACK_FAILED");
+            object Resolve(string target) => restored[target switch
+            {
+                "Schema" => "Base", "AxisX" => "X", "AxisY" => "Y", "AxisZ" => "Z", _ => target
+            }];
+            for (int i = 0; i < collisionPairs.Length; i++)
+            {
+                var pair = collisionPairs[i];
+                dynamic saved = list[i];
+                if (!ReferenceEquals(saved.FirstNode, Resolve(pair.Node1)) || saved.FirstNodeWithChildren ||
+                    !ReferenceEquals(saved.SecondNode, Resolve(pair.Node2)) || saved.SecondNodeWithChildren)
+                    throw new InvalidDataException("COLLISION_PAIRS_READBACK_FAILED");
+            }
+        }
         if (axisY != null) CheckFrames((object)task.Result[0], restored, axisY);
         foreach (var (axis, node) in restored)
         {

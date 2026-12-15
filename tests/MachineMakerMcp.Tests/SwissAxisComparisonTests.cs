@@ -6,7 +6,7 @@ namespace MachineMakerMcp.Tests;
 public class SwissAxisComparisonTests
 {
     private const string B = """
-        {"role":"B","parentRole":"X1","axis":"B","connection":"Rotary","directionInBaseAtHome":[0,0,-1],"units":"deg","min":-45,"max":45,"limitsEnabled":true,"control":"Manual"}
+        {"role":"B","parentRole":"X1","axis":"B","connection":"Rotary","directionInBaseAtHome":[0,0,-1],"units":"deg","min":-45,"max":90,"limitsEnabled":true,"control":"Manual"}
         """;
     private const string C2 = """
         {"role":"C2","parentRole":"Base","axis":"C2","connection":"Rotary","directionInBaseAtHome":[0,0,-1],"units":"deg","min":-180,"max":180,"limitsEnabled":false,"control":"Continues"}
@@ -17,6 +17,18 @@ public class SwissAxisComparisonTests
     private const string Y2 = """
         {"role":"Y2","parentRole":"Base","axis":"Y2","connection":"Linear","directionInBaseAtHome":[0,1,0],"units":"mm","min":-10,"max":80,"limitsEnabled":true,"control":"Continues"}
         """;
+
+    [Fact]
+    public void RepeatedAxisNamesAreValidOnlyForSkeletonComparison()
+    {
+        var repeated = C2.Replace("\"axis\":\"C2\"", "\"axis\":\"B\"");
+        using var input = JsonDocument.Parse($"[{B},{repeated}]");
+        Assert.False(SwissAxisComparison.Parse(input.RootElement).HasUniqueAxisNames);
+        var error = Assert.Throws<McpException>(() => SwissAxisComparison.ParseXmlExpectations(input.RootElement));
+        Assert.Equal("SWISS_EXPECTED_AXES_INVALID", error.Message);
+        using var distinct = JsonDocument.Parse($"[{B},{C2}]");
+        Assert.True(SwissAxisComparison.ParseXmlExpectations(distinct.RootElement).HasUniqueAxisNames);
+    }
 
     [Fact]
     public void ReorderedSpecMatchesUniqueMovingNodesAcrossPaths()
@@ -55,7 +67,7 @@ public class SwissAxisComparisonTests
             .Replace("\"Rotary\"", "\"Linear\"")
             .Replace("\"deg\"", "\"mm\"")
             .Replace("-45", "-30")
-            .Replace("\"max\":45", "\"max\":60")
+            .Replace("\"max\":90", "\"max\":60")
             .Replace("true", "false")
             .Replace("\"Manual\"", "\"Continues\"");
 
@@ -67,9 +79,98 @@ public class SwissAxisComparisonTests
             ("B", "connection", "\"Linear\"", "\"Rotary\""),
             ("B", "units", "\"mm\"", "\"deg\""),
             ("B", "min", "-30", "-45"),
-            ("B", "max", "60", "45"),
+            ("B", "max", "60", "90"),
             ("B", "limitsEnabled", "false", "true"),
             ("B", "control", "\"Continues\"", "\"Manual\"")
+        ]);
+    }
+
+    [Fact]
+    public void ComparisonMatchesOptionalJointSettingsAcrossAxes()
+    {
+        var result = Compare(includeY2: true,
+            WithJointFields(B, """ "home":45.25,"design":12.5 """),
+            WithJointFields(C2, """ "scale":1,"inverted":true """),
+            WithJointFields(Y2, """ "home":0,"design":0,"inverted":false """),
+            X1);
+
+        Assert.True(result.GetProperty("matches").GetBoolean());
+        AssertDifferences(result, []);
+    }
+
+    [Fact]
+    public void SharedHomeIsCheckedOncePerRoleEvenIfOmittedOrEqualToSpec()
+    {
+        var result = SharedHead(1001, -0.25, true);
+
+        Assert.False(result.GetProperty("matches").GetBoolean());
+        AssertDifferences(result, [
+            ("X1", "homeAboveMax", "1000", "1001"),
+            ("Y1", "homeBelowMin", "0", "-0.25")
+        ]);
+    }
+
+    [Theory]
+    [InlineData(0, 1000, true)]
+    [InlineData(1000, 0, true)]
+    [InlineData(1001, -0.25, false)]
+    public void InclusiveOrDisabledHomeLimitsPreserveMatches(double x, double y, bool limits)
+    {
+        var result = SharedHead(x, y, limits);
+        Assert.True(result.GetProperty("matches").GetBoolean());
+        AssertDifferences(result, []);
+    }
+
+    private static JsonElement SharedHead(double x, double y, bool limits)
+    {
+        var root = new SwissChainNode(Guid.NewGuid().ToString(), "Base", null, "Unset", null, null);
+        SwissChainNode Linear(string name, double home, double[] direction) =>
+            new(Guid.NewGuid().ToString(), name, name, "Linear", null,
+                new("mm", 0, 1000, limits, home, 0, 1, false, "Continues", direction));
+        var y1 = Linear("Y1", y, [0, 1, 0]);
+        var x1 = Linear("X1", x, [1, 0, 0]);
+        var chains = new SwissChains([root, y1, x1], [root, y1, x1], [root], [root]);
+        var rows = JsonSerializer.SerializeToElement(new object[]
+        {
+            new { role = "X1", parentRole = "Y1", axis = "X1", connection = "Linear",
+                directionInBaseAtHome = new[] { 1, 0, 0 }, units = "mm", min = 0, max = 1000,
+                limitsEnabled = limits, control = "Continues" },
+            new { role = "Y1", parentRole = "Base", axis = "Y1", connection = "Linear",
+                directionInBaseAtHome = new[] { 0, 1, 0 }, units = "mm", min = 0, max = 1000,
+                limitsEnabled = limits, control = "Continues", home = y }
+        });
+        return JsonSerializer.SerializeToElement(SwissAxisComparison.Parse(rows).Compare(chains), JsonSerializerOptions.Web);
+    }
+
+    [Fact]
+    public void RotaryHomeIsComparedToTheSpecifiedBoundAndExplicitHomeSeparately()
+    {
+        var result = Compare(C2, X1, WithJointFields(B.Replace("\"max\":90", "\"max\":45"), "\"home\":30"));
+        Assert.False(result.GetProperty("matches").GetBoolean());
+        AssertDifferences(result, [
+            ("B", "max", "45", "90"),
+            ("B", "home", "30", "45.25"),
+            ("B", "homeAboveMax", "45", "45.25")
+        ]);
+    }
+
+    [Fact]
+    public void ComparisonReportsExactJointDifferencesWithUnchangedDirections()
+    {
+        var result = Compare(includeY2: true,
+            WithJointFields(B, """ "home":45.25000000000001,"design":0 """),
+            WithJointFields(C2, """ "scale":0,"inverted":false """),
+            WithJointFields(Y2, """ "home":1,"inverted":true """),
+            X1);
+
+        Assert.False(result.GetProperty("matches").GetBoolean());
+        AssertDifferences(result, [
+            ("B", "home", "45.25000000000001", "45.25"),
+            ("B", "design", "0", "12.5"),
+            ("C2", "scale", "0", "1"),
+            ("C2", "inverted", "false", "true"),
+            ("Y2", "home", "1", "0"),
+            ("Y2", "inverted", "true", "false")
         ]);
     }
 
@@ -112,10 +213,10 @@ public class SwissAxisComparisonTests
     [InlineData(B + "," + B, "", "")]
     [InlineData(null, ",\"control\":\"Manual\"", "")]
     [InlineData(null, "[0,0,-1]", "[0,0,-2]")]
-    [InlineData(null, "\"min\":-45", "\"min\":46")]
+    [InlineData(null, "\"min\":-45", "\"min\":91")]
     [InlineData(null, "\"control\":\"Manual\"", "\"control\":\"Manual\",\"extra\":0")]
     [InlineData(null, "\"limitsEnabled\":true", "\"limitsEnabled\":\"true\"")]
-    [InlineData(null, "\"max\":45", "\"max\":\"45\"")]
+    [InlineData(null, "\"max\":90", "\"max\":\"90\"")]
     [InlineData(null, "[0,0,-1]", "[0,0,\"-1\"]")]
     public void InvalidSpecReturnsProtocolError(string? rows, string oldValue, string newValue)
     {
@@ -124,6 +225,59 @@ public class SwissAxisComparisonTests
 
         Assert.Equal("SWISS_EXPECTED_AXES_INVALID", error.Message);
     }
+
+    [Theory]
+    [InlineData(""" "min":-45 """, """ "min":-45.000000000000001 """)]
+    [InlineData(""" "max":90 """, """ "max":20.000000000000001 """)]
+    [InlineData(null, """ "home":-1e-500 """)]
+    [InlineData(null, """ "design":12.5000000000000001 """)]
+    [InlineData(null, """ "scale":1.00000000000000001 """)]
+    public void ExpectedJointNumbersRejectLostDecimalValues(string? original, string replacement)
+    {
+        var row = original is null ? WithJointFields(B, replacement) : B.Replace(original.Trim(), replacement.Trim());
+        using var input = JsonDocument.Parse($"[{row}]");
+
+        Assert.Equal("SWISS_EXPECTED_AXES_INVALID",
+            Assert.Throws<McpException>(() => SwissAxisComparison.Parse(input.RootElement)).Message);
+        Assert.Equal("SWISS_EXPECTED_AXES_INVALID",
+            Assert.Throws<McpException>(() => SwissAxisComparison.ParseXmlExpectations(input.RootElement)).Message);
+    }
+
+    [Fact]
+    public void ExpectedJointNumbersAcceptEquivalentDecimalSpellings()
+    {
+        var row = WithJointFields(
+            B.Replace("\"min\":-45", """ "min":-45.000 """)
+                .Replace("\"max\":90", """ "max":9.00e+1 """),
+            """ "home":-0.0,"design":0.1,"scale":100e-2 """);
+        using var input = JsonDocument.Parse($"[{row}]");
+
+        Assert.True(SwissAxisComparison.Parse(input.RootElement).HasUniqueAxisNames);
+        Assert.True(SwissAxisComparison.ParseXmlExpectations(input.RootElement).HasUniqueAxisNames);
+    }
+
+    [Theory]
+    [InlineData(""" "home":null """)]
+    [InlineData(""" "design":null """)]
+    [InlineData(""" "scale":null """)]
+    [InlineData(""" "inverted":null """)]
+    [InlineData(""" "home":0,"home":1 """)]
+    [InlineData(""" "Home":0 """)]
+    [InlineData(""" "design":"12.5" """)]
+    [InlineData(""" "scale":1e309 """)]
+    [InlineData(""" "home":-1e309 """)]
+    [InlineData(""" "inverted":"false" """)]
+    [InlineData(""" "inverted":0 """)]
+    public async Task InvalidOptionalJointSettingsFailBeforeReadingPackage(string fields)
+    {
+        using var input = JsonDocument.Parse($"[{WithJointFields(B, fields)}]");
+        var error = await Assert.ThrowsAsync<McpException>(() => OsdTools.AssembleSwissOsdPackage(
+            "", "", default, default, default, expectedAxes: input.RootElement));
+
+        Assert.Equal("SWISS_EXPECTED_AXES_INVALID", error.Message);
+    }
+
+    private static string WithJointFields(string row, string fields) => row[..^1] + "," + fields + "}";
 
     private static JsonElement Compare(params string[] rows) => Compare(includeY2: false, rows);
 
@@ -134,9 +288,9 @@ public class SwissAxisComparisonTests
         var x1 = new SwissChainNode(Guid.NewGuid().ToString(), "X1", "X1", "Linear", null,
             new("mm", -20, 100, true, 0, 0, 1, false, "Continues", [1, 0, 0]));
         var b = new SwissChainNode(Guid.NewGuid().ToString(), "B", "B", "Rotary", null,
-            new("deg", -45, 45, true, 0, 0, 1, false, "Manual", [0, 0, -1]));
+            new("deg", -45, 90, true, 45.25, 12.5, 1, false, "Manual", [0, 0, -1]));
         var c2 = new SwissChainNode(Guid.NewGuid().ToString(), "C2", "C2", "Rotary", null,
-            new("deg", -180, 180, false, 0, 0, 1, false, "Continues", [0, 0, -1]));
+            new("deg", -180, 180, false, 0, 0, 1, true, "Continues", [0, 0, -1]));
         var y2 = new SwissChainNode(Guid.NewGuid().ToString(), "Y2", "Y2", "Linear", null,
             new("mm", -10, 80, true, 0, 0, 1, false, "Continues", [0, 1, 0]));
         var chains = new SwissChains([root, x1], [root, x1 with { }, b, holder], [root], [root, c2],

@@ -14,8 +14,9 @@ internal static class DraftProcess
         bool keepWorkspace = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string prefix = swiss ? "SWISS" : "MILLING";
-        string mode = !swiss ? "--milling-worker" :
+        bool hull = request is ChWorker.Job;
+        string prefix = hull ? "CH" : swiss ? "SWISS" : "MILLING";
+        string mode = hull ? "--ch-worker" : !swiss ? "--milling-worker" :
             request is SwissControlPair.SkeletonJob ? "--swiss-skeleton-worker" :
             request is SwissOsdDraft.Job ? "--swiss-osd-worker" :
             request is SwissFacetDraft.Job ? "--swiss-facet-worker" : "--swiss-worker";
@@ -49,7 +50,10 @@ internal static class DraftProcess
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
                 ArgumentList = { dll, mode }
             };
-            foreach (var key in new[] { "TEMP", "TMP", "TMPDIR" }) start.Environment[key] = workspace.FullName;
+            // The skeleton receipt must stay directly under TMP. Keep auxiliary TEMP
+            // files in a separate directory that is removed with the private workspace.
+            start.Environment["TMP"] = start.Environment["TMPDIR"] = workspace.FullName;
+            start.Environment["TEMP"] = keepWorkspace ? workspace.FullName : workspace.CreateSubdirectory("temp").FullName;
             using var worker = Process.Start(start) ?? throw new McpException(prefix + "_WORKER_FAILED");
             try
             {
@@ -60,12 +64,17 @@ internal static class DraftProcess
                 await worker.WaitForExitAsync(token);
                 string text = await output;
                 string error = (await errors).Trim();
+                if (worker.ExitCode != 0 && hull)
+                    throw new McpException(error is ChWorker.InstallationError or ChWorker.InputError
+                        ? error : ChWorker.GenerationError);
                 if (worker.ExitCode != 0 && swiss)
-                    throw new McpException(error is "SWISS_DRAFT_PROFILE" or SwissWorker.PrecisionError or
+                    throw new McpException(SwissLinearLimits.IsWorkerError(error) ||
+                        error is "SWISS_DRAFT_PROFILE" or SwissWorker.PrecisionError or
                         SwissWorker.DimensionPrecisionError or SwissWorker.HolderPrecisionError or EditorBuild.Error or "CAM_PATH_REQUIRED"
                         or "SWISS_READBACK_FAILED" ? error : "SWISS_WORKER_FAILED");
                 if (worker.ExitCode != 0)
                     throw new McpException(MillingCard.IsError(error) || MillingWorker.IsReferenceError(error) ||
+                        MillingCollisionPairs.IsError(error) ||
                         error is EditorBuild.Error or MillingInventory.Error or "MILLING_INPUT_REJECTED" or "OSD_DIGEST_MISMATCH"
                         or "LAYOUT_FORMAT" or "LAYOUT_MANIFEST_MISMATCH"
                         or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH" or "OSD_CONTENT_MISMATCH"

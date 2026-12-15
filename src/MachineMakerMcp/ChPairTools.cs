@@ -11,6 +11,8 @@ public static partial class OsdTools
 {
     [McpServerTool(Name = "check_ch_pair", ReadOnly = true, Destructive = false, Idempotent = true),
      Description("Проверить ожидаемые зазор и пересечение двух узлов по CH в двух статических позах. " +
+        "Для контрольного Swiss Type A после аудита передайте controlChPairArguments без изменений. " +
+        "При Y2=7 мм ожидается зазор, при Y2=10 мм — намеренное пересечение. " +
         "Для каждого узла передайте nodeId, osdSha256 и chSha256 из audit_machine_files и две матрицы " +
         "из системы родителя ImageFile в Base. Преобразование OSD уже в вершинах CHMaker. " +
         "Активность узлов и позы задаёт вызывающая сторона. Без CAM и проверки траектории.")]

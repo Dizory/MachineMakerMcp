@@ -1,10 +1,57 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using ModelContextProtocol;
 
 namespace MachineMakerMcp.Tests;
 
 public sealed class EquipmentTests
 {
+    // Independent of the installed schemas. Two opposite Y rotations put the scaled Z motion on X.
+    private static Equipment Fixture() => new("selector", "module", "empty",
+        new("table", "Part", "X", EquipmentTools.Shift(0, 0, 23)),
+        new("face", "Part", "Tilt", [0,0,1,0, 0,1,0,0, -1,0,0,0, 0,0,0,1]),
+        EquipmentTools.Shift(12, -5, 0), EquipmentTools.Shift(4, -6, 9),
+        [0,0,-1,0, 0,1,0,0, 1,0,0,0, 0,0,0,1], -1, new(-8, -16, 0, -1), new(-4, -8, 0, -1));
+
+    [Theory]
+    [InlineData("face", null, 25, -5, 12)]
+    [InlineData("face", "{\"aDeg\":450}", 25, -10, 11)]
+    [InlineData("face", "{\"aDeg\":-90,\"xMm\":-16,\"yMm\":0}", 33, -8, 7)]
+    [InlineData("table", "{\"aDeg\":90,\"xMm\":0,\"yMm\":-8}", 1, 10, 26)]
+    public void ComposesOnlyTheSelectedChain(string output, string? json, double x, double y, double z)
+    {
+        JsonElement? axes = json == null ? null : JsonSerializer.Deserialize<JsonElement>(json);
+        var result = Fixture().Preview("test", output, [1, 2, 3], null, axes);
+        using var doc = JsonDocument.Parse(result);
+        Assert.Equal(new[] { x, y, z }, doc.RootElement.GetProperty("pointInBaseMm").Deserialize<double[]>());
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("{\"zMm\":0}")]
+    [InlineData("{\"xMm\":null}")]
+    [InlineData("{\"xMm\":-16.0000000000000001}")]
+    [InlineData("{\"yMm\":1e-500}")]
+    [InlineData("{\"aDeg\":1e500}")]
+    [InlineData("{\"aDeg\":1,\"aDeg\":0}")]
+    public void RefusesInvalidOrRoundedAxes(string json)
+    {
+        var axes = JsonSerializer.Deserialize<JsonElement>(json);
+        var error = Assert.Throws<McpException>(() => Fixture().Preview("test", "face", [1, 2, 3], null, axes));
+        Assert.Equal("EQUIPMENT_AXES", error.Message);
+    }
+
+    [Fact]
+    public void RefusesMalformedPointsAndOverflow()
+    {
+        var axes = JsonSerializer.SerializeToElement(new { aDeg = 45 });
+        foreach (double[] point in new double[][] { [1, 2], [0, 0, double.NaN], [0, double.MaxValue, double.MaxValue] })
+        {
+            var error = Assert.Throws<McpException>(() => Fixture().Preview("test", "face", point, null, axes));
+            Assert.Equal("EQUIPMENT_POINT", error.Message);
+        }
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("1234")]

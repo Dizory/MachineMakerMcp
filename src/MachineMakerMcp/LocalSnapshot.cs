@@ -10,7 +10,8 @@ internal static class LocalSnapshot
 {
     private const int Limit = 4 * 1024 * 1024;
 
-    internal static string LocalPath(string path, string error)
+    // Validate a prospective local path without looking up drives or opening any files.
+    internal static string[] PathParts(string path, string error)
     {
         if (!OperatingSystem.IsWindows() || string.IsNullOrEmpty(path) || path.Length < 4 ||
             !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] is not ('/' or '\\'))
@@ -22,6 +23,12 @@ internal static class LocalSnapshot
             Regex.IsMatch(p, @"\A(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³]) *(?:\.|$)",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)))
             throw new McpException(error);
+        return parts;
+    }
+
+    internal static string LocalPath(string path, string error)
+    {
+        var parts = PathParts(path, error);
         string root = path[..2] + "\\";
         if (new DriveInfo(root).DriveType is not (DriveType.Fixed or DriveType.Removable))
             throw new McpException(error);

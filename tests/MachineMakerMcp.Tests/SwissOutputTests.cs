@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text.Json;
+using ModelContextProtocol;
 
 namespace MachineMakerMcp.Tests;
 
@@ -13,6 +15,8 @@ public sealed class SwissOutputTests : IDisposable
     private const int MatrixEnd = Matrix + 129;
     private const string BaseImage = """<ImageFile DefaultValue="Images\Base.osd"/>""";
     private const string Z2Image = """<ImageFile DefaultValue="Images\AxisZ2.osd"/>""";
+    private const string BImage = """<ImageFile DefaultValue="Images\AxisB.osd"/>""";
+    private const string BImageWithCh = """<ImageFile DefaultValue="Images\AxisB.osd" CHFileName="Images\AxisB.ch"/>""";
     private const string SpindleBranches = """
         <AxisZ1>
           <AxisC1><ImageFile DefaultValue="Images\AxisC1.osd"/><MainSpindle/></AxisC1>
@@ -58,6 +62,85 @@ public sealed class SwissOutputTests : IDisposable
 
         Assert.Equal(["Images/AxisB.osd", "Images/AxisC1.osd", "Images/AxisC2.osd", "Images/AxisX1.osd",
             Id + ".xml"], result.Files.Select(row => row.Path));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task VerifiesChLinkAndInventoriesOnlySavedCh(bool saveHull)
+    {
+        var images = WriteFiles(Xml("").Replace(BImage, BImageWithCh, StringComparison.Ordinal));
+        var hull = saveHull ? WriteHull(images["AxisB"]) : null;
+
+        var result = await Verify(images, chStems: ["AxisB"], hulls: hull is null ? null : [hull]);
+
+        string[] paths = ["Images/AxisB.osd", "Images/AxisX1.osd", Id + ".xml"];
+        if (hull != null)
+        {
+            paths = [hull.Model, .. paths];
+            byte[] saved = File.ReadAllBytes(Path.Combine(folder.FullName, hull.Model));
+            Assert.Equal(new MillingInventory.Entry(hull.Model, saved.Length, OsdTools.Hash(saved)), result.Files[0]);
+            Assert.Equal(new ChStream.Summary(1, 1, 1, 3, 1), hull.Geometry);
+        }
+        Assert.Equal(paths, result.Files.Select(row => row.Path));
+    }
+
+    [Theory]
+    [InlineData(BImage, true)]
+    [InlineData(BImageWithCh, false)]
+    [InlineData("""<ImageFile DefaultValue="Images\AxisB.osd" CHFileName="Images\AxisX1.ch"/>""", true)]
+    [InlineData("""<ImageFile DefaultValue="Images\AxisX1.osd" CHFileName="Images\AxisB.ch"/>""", true)]
+    [InlineData("""<ImageFile DefaultValue="Images\AxisB.osd" CHFileName="Images\..\AxisB.ch"/>""", true)]
+    [InlineData("""<ImageFile DefaultValue="Images\AxisB.osd"/><Extra CHFileName="Images\AxisB.ch"/>""", true)]
+    public async Task RejectsMissingUnexpectedOrMisboundChLinks(string link, bool expectHull)
+    {
+        var images = WriteFiles(Xml("").Replace(BImage, link, StringComparison.Ordinal));
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            Verify(images, chStems: expectHull ? ["AxisB"] : null));
+        Assert.Equal("SWISS_CH_BINDING", error.Message);
+    }
+
+    [Theory]
+    [InlineData("CH digest")]
+    [InlineData("OSD digest")]
+    [InlineData("hull stem")]
+    [InlineData("missing CH")]
+    public async Task RejectsMismatchedChFilesAndSourceHashes(string mismatch)
+    {
+        var images = WriteFiles(Xml("").Replace(BImage, BImageWithCh, StringComparison.Ordinal));
+        var hull = WriteHull(images["AxisB"]);
+        switch (mismatch)
+        {
+            case "CH digest":
+                var path = Path.Combine(folder.FullName, hull.Model);
+                byte[] saved = File.ReadAllBytes(path);
+                saved[^1] ^= 1;
+                File.WriteAllBytes(path, saved);
+                break;
+            case "OSD digest":
+                hull = hull with { SourceOsdSha256 = OsdTools.Hash(images["AxisX1"]) };
+                break;
+            case "hull stem":
+                hull = hull with { Model = "Images/AxisX1.ch" };
+                break;
+            case "missing CH":
+                File.Delete(Path.Combine(folder.FullName, hull.Model));
+                break;
+        }
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            Verify(images, chStems: ["AxisB"], hulls: [hull]));
+        Assert.Equal("SWISS_OUTPUT_INVALID", error.Message);
+    }
+
+    [Fact]
+    public void RejectsHullMatrixFromAnotherNode()
+    {
+        byte[] source = Image(17);
+        double[] otherMatrix = [1, 0, 0, -23, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+        var error = Assert.Throws<McpException>(() => SwissHulls.Verify(Hull(source), otherMatrix, default));
+        Assert.Equal("CH_MATRIX_MISMATCH", error.Message);
     }
 
     [Fact]
@@ -142,6 +225,57 @@ public sealed class SwissOutputTests : IDisposable
     }
 
     [Theory]
+    [InlineData("<AxisB>", "<AxisB><Scale DefaultValue='-1'/>")]
+    [InlineData("<AxisB>", "<AxisB><SCType ID='Direction'/>")]
+    [InlineData("<AxisB>", "<AxisB><Matrix/>")]
+    [InlineData("<AxisB>", "<AxisB><Point/>")]
+    [InlineData("<AxisB>", "<AxisB><DesignTimeAxisValue DefaultValue='45'/>")]
+    [InlineData("<AxisB>", "<AxisB><AxisType DefaultValue='Linear'/>")]
+    [InlineData("<AxisB>", "<AxisB><SCType ID='ParameterName' DefaultValue='AxisC2Pos'/>")]
+    [InlineData("<AxisB>", "<AxisB><Scale DefaultValue='1'/><SCType ID='Scale' DefaultValue='1'/>")]
+    [InlineData("<AxisB>", "<AxisB ID='AxisX1'>")]
+    [InlineData("<AxisX1>", "<AxisX1 ID='AxisB'>")]
+    [InlineData("<AxisB>", "<AxisB ID=''>")]
+    public async Task RejectsChangedManualBDeclaration(string original, string replacement)
+    {
+        var images = WriteFiles(Xml("").Replace(original, replacement, StringComparison.Ordinal));
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images));
+        Assert.Equal("SWISS_OUTPUT_INVALID", error.Message);
+    }
+
+    [Theory]
+    [InlineData("<SCType ID='Scale' DefaultValue='1.0'/>")]
+    [InlineData("<Scale ID='Scale' DefaultValue='1'/>")]
+    public async Task AcceptsExplicitManualBDefaults(string scale)
+    {
+        var xml = Xml("").Replace("<AxisX1>", "<AxisX1 ID='AxisX1'>")
+            .Replace("<AxisB>", $"<AxisB ID='AxisB'>{scale}" +
+                "<AxisType DefaultValue='Rotary'/><ParameterName DefaultValue='AxisBPos'/>");
+        await Verify(WriteFiles(xml));
+    }
+
+    [Theory]
+    [InlineData(0, "<SCType ID='DesignTimeValue' DefaultValue='12.5'/>")]
+    [InlineData(0, "<SCType ID='InitialValue' DefaultValue='37.5'/>")]
+    [InlineData(0, "<d:DesignTimeValue xmlns:d='urn:unknown' DefaultValue='12.5'/>")]
+    [InlineData(12.5, "<DesignTimeValue ID='Other' DefaultValue='12.5'/>")]
+    [InlineData(12.5, "<DesignTimeValue DefaultValue='12.5'/><SCType ID='DesignTimeValue' DefaultValue='45'/>")]
+    public async Task RejectsAmbiguousSavedDesignAngle(double design, string declaration)
+    {
+        var images = WriteFiles(Xml(declaration));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images, design));
+    }
+
+    [Theory]
+    [InlineData(12.5, """<DesignTimeValue ID="DesignTimeValue" DefaultValue="12.5"/>""")]
+    [InlineData(0, "")]
+    public async Task AcceptsMatchingAngleIdentifiers(double design, string declaration)
+    {
+        var images = WriteFiles(Xml(declaration).Replace("<InitialValue ", "<InitialValue ID='InitialValue' "));
+        await Verify(images, design);
+    }
+
+    [Theory]
     [InlineData(30, 0, "30", "0")]
     [InlineData(0, 90, "0", "90")]
     [InlineData(90, 45, "90", "45")]
@@ -194,6 +328,84 @@ public sealed class SwissOutputTests : IDisposable
         var images = WriteFiles(xml.Replace(element, replacement, StringComparison.Ordinal));
 
         await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images));
+    }
+
+    [Theory]
+    [InlineData("LatheTools", "<OffsetX DefaultValue='0.1'/>")]
+    [InlineData("LatheTools", "<OffsetY DefaultValue='-1'/>")]
+    [InlineData("LatheTools", "<OffsetZ DefaultValue='1E-12'/>")]
+    [InlineData("LatheTools", "<Step DefaultValue='1'/>")]
+    [InlineData("AxialTools", "<OffsetX DefaultValue='-0,1'/>")]
+    [InlineData("AxialTools", "<OffsetY DefaultValue='NaN'/>")]
+    [InlineData("AxialTools", "<OffsetZ/>")]
+    [InlineData("AxialTools", "<Step DefaultValue='3'/>")]
+    [InlineData("AxialTools", "<StepY DefaultValue='4'/>")]
+    [InlineData("LatheTools", "<StepY DefaultValue='4'/>")]
+    [InlineData("AxialTools", "<StepY DefaultValue='0'/><StepY DefaultValue='0'/>")]
+    [InlineData("LatheTools", "<SCType ID='OffsetX' DefaultValue='1'/>")]
+    [InlineData("AxialTools", "<OffsetX DefaultValue='0'><X DefaultValue='2'/></OffsetX>")]
+    public async Task RejectsIncompatibleHolderGroupSettings(string group, string setting)
+    {
+        var images = WriteFiles(Xml("").Replace($"<{group}>", $"<{group}>{setting}"));
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images));
+        Assert.Equal("SWISS_OUTPUT_INVALID", error.Message);
+    }
+
+    [Fact]
+    public async Task AcceptsNeutralGroupsWithSplitHeadHolderCoordinates()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const string neutral = """
+            <OffsetX DefaultValue="0" Visible="False"/><OffsetY DefaultValue="-0,0"/>
+            <OffsetZ DefaultValue="+0.0"/><Step DefaultValue="0e3"/>
+            """;
+        var holders = new SwissTools.HolderPositions([9.25, -40.25, 7.25], [-32, -5.25, -1.5]);
+        var disabled = string.Concat(Enumerable.Range(2, 8).Select(i =>
+            $"<Tool{i}><Enabled DefaultValue='False'/></Tool{i}>"));
+        var xml = Xml("", "45.25", latheCoordinates: HolderCoordinates("7.25", "-9.25", "40.25"),
+                axialCoordinates: HolderCoordinates("5.25", "32", "1.5"))
+            .Replace("<LatheTools>", $"<LatheTools>{neutral}")
+            .Replace("<AxialTools>", $"<AxialTools>{neutral}<StepY DefaultValue='0' Visible='False'/>")
+            .Replace("</Tool1>", "</Tool1>" + disabled)
+            .Replace("<AxisB>", "<ODTools><ODTurnToolsBlock><ODTurnTools/></ODTurnToolsBlock></ODTools>" +
+                "<AxisB><AxialBlock><AxialBlockNode><MainAxialTools/></AxialBlockNode></AxialBlock>");
+
+        // Only the holder coordinates model the split head. Both surfaces are synthetic triangles.
+        var triangle = OsdMeshWriter.Encode(new OsdMesh([[0,0,0], [1,0,0], [0,1,0]], [[0,1,2]]),
+            [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1], "SprutCAM", [1,1,1], default);
+        var inventory = await Verify(WriteFiles(xml, surface: triangle), initial: 45.25, holders: holders);
+        var file = inventory.Files.Single(f => f.Path == Id + ".xml");
+        var pins = inventory.Files.Where(f => f.Path.EndsWith(".osd", StringComparison.Ordinal))
+            .Select(f => new MachineImagePin(Path.GetFileNameWithoutExtension(f.Path), f.Sha256)).ToArray();
+        var audit = new SwissAuditArguments(Path.Combine(folder.FullName, file.Path), file.Sha256,
+            ["AxisX1", "AxisB"], pins);
+        var axes = JsonSerializer.Deserialize<JsonElement>("""
+            [{"role":"B","parentRole":"X1","axis":"B","connection":"Rotary","directionInBaseAtHome":[1,0,0],
+              "units":"deg","min":0,"max":90,"home":45.25,"limitsEnabled":true,"control":"Manual"}]
+            """);
+        var request = audit.ForHead(45.25, axes);
+        Assert.NotNull(request);
+        var report = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(
+            request.Path, request.SourceSha256, request.RequiredBodies, expectedImages: request.ExpectedImages,
+            expectedAxes: request.ExpectedAxes, swissHeadAnglesDeg: request.SwissHeadAnglesDeg));
+        Assert.True(report.GetProperty("imageComparison").GetProperty("matches").GetBoolean());
+        Assert.True(report.GetProperty("xmlAxisComparison").GetProperty("matches").GetBoolean());
+        Assert.False(report.GetProperty("complete").GetBoolean());
+        var heads = report.GetProperty("swissHeads");
+        Assert.Equal(3, heads.GetArrayLength());
+        foreach (var head in heads.EnumerateArray())
+            CheckOrigin(head, "lathe7", 7.25, -9.25, 40.25);
+        CheckOrigin(heads[0], "axial11", 17.75, 6.75, 39.25);
+        CheckOrigin(heads[1], "axial11", 17.75, -3.78680688084394, 61.53195410662909);
+        CheckOrigin(heads[2], "axial11", 17.75, -26.75, 69.75);
+
+        static void CheckOrigin(JsonElement head, string key, double x, double y, double z)
+        {
+            var matrix = head.GetProperty("holders").GetProperty(key);
+            Assert.Equal(x, matrix[3].GetDouble(), 8);
+            Assert.Equal(y, matrix[7].GetDouble(), 8);
+            Assert.Equal(z, matrix[11].GetDouble(), 8);
+        }
     }
 
     [Fact]
@@ -382,19 +594,59 @@ public sealed class SwissOutputTests : IDisposable
 
     private Task<MillingInventory> Verify(IReadOnlyDictionary<string, byte[]> images, double design = 0,
         double initial = 45, (double X, double Y, double Z)? center = null, double thickness = 10,
-        SwissTools.HolderPositions? holders = null, bool includeSpindles = false, string[]? nodeRoles = null)
+        SwissTools.HolderPositions? holders = null, bool includeSpindles = false, string[]? nodeRoles = null,
+        string[]? chStems = null, SwissHulls.Result[]? hulls = null)
     {
         var (x, y, z) = center ?? (12.5, -25.25, 37.75);
         return SwissOutput.Verify(folder.FullName, Id, Guid, Editor, initial, design, [x, y, z],
-            thickness, images, CancellationToken.None, holders, includeSpindles, nodeRoles);
+            thickness, images, CancellationToken.None, holders, includeSpindles, nodeRoles, chStems, hulls);
+    }
+
+    private SwissHulls.Result WriteHull(byte[] source)
+    {
+        const string model = "Images/AxisB.ch";
+        byte[] ch = Hull(source);
+        double[] matrix = [1, 0, 0, 17, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        var geometry = SwissHulls.Verify(ch, matrix, default);
+        File.WriteAllBytes(Path.Combine(folder.FullName, model), ch);
+        return new(model, OsdTools.Hash(source), OsdTools.Hash(ch), geometry);
+    }
+
+    private static byte[] Hull(byte[] source)
+    {
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        var signature = "CH stream file (version 1.00)"u8;
+        writer.Write((byte)signature.Length);
+        writer.Write(signature);
+        writer.Write(new byte[100 - signature.Length]);
+        writer.Write(1); // Version.
+        writer.Write((byte)9);
+        writer.Write(1); // PMode.
+        writer.Write((byte)1); // Matrix.
+        writer.Write(source.AsSpan(Matrix + 1, 16 * sizeof(double)));
+        writer.Write((byte)0); // Begin.
+        foreach (var (x, y) in new (double, double)[] { (17, 0), (18, 0), (17, 1) })
+        {
+            writer.Write((byte)3); // Vertex.
+            writer.Write(x);
+            writer.Write(y);
+            writer.Write(0d);
+        }
+        writer.Write((byte)5); // Triangle.
+        writer.Write(0);
+        writer.Write(1);
+        writer.Write(2);
+        writer.Write((byte)2); // End.
+        return buffer.ToArray();
     }
 
     private Dictionary<string, byte[]> WriteFiles(string xml, bool includeSpindles = false,
-        string[]? additionalStems = null)
+        string[]? additionalStems = null, byte[]? surface = null)
     {
         folder.CreateSubdirectory("Images");
         File.WriteAllText(Path.Combine(folder.FullName, Id + ".xml"), xml);
-        var images = new Dictionary<string, byte[]> { ["AxisB"] = Image(17), ["AxisX1"] = Image(-23) };
+        var images = new Dictionary<string, byte[]> { ["AxisB"] = surface ?? Image(17), ["AxisX1"] = surface ?? Image(-23) };
         if (includeSpindles)
         {
             images.Add("AxisC1", Image(29));

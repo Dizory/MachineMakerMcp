@@ -44,15 +44,17 @@ public static partial class OsdTools
         };
     });
 
+    private sealed record PackageSnap(string NodeId, int Index);
+
     private sealed record PackageModel(OsdExchange.Summary Info, OsdSnaps.Summary Snaps,
-        List<OsdSnaps.Sample>? Samples, byte[]? Snapshot)
+        List<OsdSnaps.Sample>? Samples, byte[]? Snapshot, IReadOnlyDictionary<int, OsdSnaps.Sample?>? ExtraPoints)
     {
         internal string Status => Info.metadataOnly ? "METADATA_ONLY" : Info.surfaceVertices == 0 ? "NO_SURFACE" : "ok";
     }
 
     private static async Task<(string Path, AssemblyTools.Manifest Document, Dictionary<string, PackageModel> Models)>
         ReadPackage(string path, string manifestSha256, string? placementFrame, CancellationToken cancellationToken,
-            bool sampleSnaps = false, bool keepSnapshots = false)
+            bool sampleSnaps = false, bool keepSnapshots = false, PackageSnap[]? selectedSnaps = null)
     {
         if (string.IsNullOrEmpty(path) || !path.EndsWith(".mm.json", StringComparison.OrdinalIgnoreCase))
             throw new McpException("ASSEMBLY_PATH");
@@ -62,6 +64,17 @@ public static partial class OsdTools
         ValidatePackageFrame(document.Units, placementFrame);
         if (document.Models.Any(model => model.Sha256 == null))
             throw new McpException("OSD_PACKAGE_HASH_REQUIRED");
+
+        // Resolve occurrence IDs only against the pinned manifest. Shared files need one copy per index.
+        var extra = new Dictionary<string, Dictionary<int, OsdSnaps.Sample?>>(StringComparer.Ordinal);
+        foreach (var pick in selectedSnaps ?? [])
+        {
+            if (pick.Index < 0 || (sampleSnaps && pick.Index < OsdSnaps.DefaultPreviewLimit)) continue;
+            var file = document.Nodes.FirstOrDefault(n => n.Id == pick.NodeId)?.Model;
+            if (file is null) continue;
+            if (!extra.TryGetValue(file, out var points)) extra[file] = points = [];
+            points.TryAdd(pick.Index, null);
+        }
 
         // A shared file is verified once. Retain the checked bytes only when creating new images.
         var directory = Path.GetDirectoryName(manifestPath)!;
@@ -75,8 +88,9 @@ public static partial class OsdTools
             total += bytes.Length;
             var info = OsdExchange.Read(bytes, cancellationToken, out int offset);
             List<OsdSnaps.Sample>? samples = sampleSnaps ? [] : null;
-            var snaps = OsdSnaps.Scan(bytes, offset, info, cancellationToken, samples: samples);
-            models.Add(model.Path, new(info, snaps, samples, keepSnapshots ? bytes : null));
+            extra.TryGetValue(model.Path, out var points);
+            var snaps = OsdSnaps.Scan(bytes, offset, info, cancellationToken, samples: samples, extraPoints: points);
+            models.Add(model.Path, new(info, snaps, samples, keepSnapshots ? bytes : null, points));
         }
 
         return (manifestPath, document, models);

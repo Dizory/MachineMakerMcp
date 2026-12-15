@@ -28,6 +28,22 @@ public class SwissManualHolderTests
         }
     }
 
+    [Theory]
+    [InlineData("1.0000000000000001")]
+    [InlineData("1e-500")]
+    public void RejectsRoundedHolderCoordinates(string number)
+    {
+        for (int i = 0; i < 6; i++)
+        {
+            string[] values = ["1", "2", "3", "1", "2", "3"];
+            values[i] = number;
+            using var setup = ParsePositions($$"""
+                {"lathe7":[{{string.Join(",", values[..3])}}],"axial11":[{{string.Join(",", values[3..])}}]}
+                """);
+            CheckError(setup.RootElement, "SWISS_HOLDER_PRECISION");
+        }
+    }
+
     [Fact]
     public void MissingPositionsMatchExplicitDefaults()
     {

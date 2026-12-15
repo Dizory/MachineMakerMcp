@@ -15,7 +15,8 @@ internal static class SwissOutput
     internal static async Task<MillingInventory> Verify(string folder, string id, string guid, string editorVersion,
         double initial, double design, double[] centerInX1Mm, double thicknessMm,
         IReadOnlyDictionary<string, byte[]> images, CancellationToken token, SwissTools.HolderPositions? holders = null,
-        bool includeSpindles = false, string[]? nodeRoles = null)
+        bool includeSpindles = false, string[]? nodeRoles = null, string[]? chStems = null,
+        SwissHulls.Result[]? hulls = null)
     {
         token.ThrowIfCancellationRequested();
         holders ??= SwissTools.HolderPositions.Default;
@@ -36,7 +37,13 @@ internal static class SwissOutput
             throw new InvalidDataException(Error);
 
         string xml = id + ".xml";
-        string[] imageFiles = stems.Select(stem => stem + ".osd").Order(StringComparer.Ordinal).ToArray();
+        // The skeleton workspace has links but no user geometry. Only the final package carries CH.
+        var generated = (hulls ?? []).ToDictionary(h => h.Model, StringComparer.Ordinal);
+        if (hulls != null && !generated.Keys.ToHashSet(StringComparer.Ordinal)
+            .SetEquals((chStems ?? []).Select(stem => $"Images/{stem}.ch")))
+            throw new InvalidDataException(Error);
+        string[] imageFiles = stems.Select(stem => stem + ".osd")
+            .Concat(generated.Keys.Select(k => k[7..])).Order(StringComparer.Ordinal).ToArray();
         string[] paths = [.. imageFiles.Select(file => "Images/" + file), xml];
         var entries = new MillingInventory.Entry[paths.Length];
         try
@@ -52,7 +59,12 @@ internal static class SwissOutput
                     isXml ? MillingInventory.SmallLimit : MillingInventory.ImageLimit);
                 if (isXml)
                     VerifyXml(saved, id, guid, editorVersion, initial, design, centerInX1Mm, thicknessMm, holders,
-                        includeSpindles, roles, imageFiles.Length);
+                        includeSpindles, roles, stems.Length, chStems);
+                else if (generated.TryGetValue(path, out var hull))
+                {
+                    if (OsdTools.Hash(saved) != hull.Sha256 || OsdTools.Hash(images[path[7..^3]]) != hull.SourceOsdSha256)
+                        throw new InvalidDataException(Error);
+                }
                 else VerifyImage(images[path[7..^4]], saved, token);
                 entries[i] = new(path, saved.Length, Convert.ToHexStringLower(SHA256.HashData(saved)));
             }
@@ -97,7 +109,7 @@ internal static class SwissOutput
 
     private static void VerifyXml(byte[] bytes, string id, string guid, string editorVersion,
         double initial, double design, double[] centerInX1Mm, double thicknessMm, SwissTools.HolderPositions holders,
-        bool includeSpindles, string[] nodeRoles, int imageCount)
+        bool includeSpindles, string[] nodeRoles, int imageCount, string[]? chStems)
     {
         using var buffer = new MemoryStream(bytes, writable: false);
         using var reader = XmlReader.Create(buffer, new XmlReaderSettings
@@ -124,12 +136,14 @@ internal static class SwissOutput
             Default(machine, "GUID") != guid || Default(machine, "Name") != id)
             throw new InvalidDataException(Error);
 
+        SwissHulls.VerifyReferences(root, chStems);
         var schema = Single(machine, "Schema");
         if (Default(schema, "SCType[@ID='MechanismType']") != "SwissType2FBMachine")
             throw new InvalidDataException(Error);
         var x1 = Single(Single(schema, "AxisY1"), "AxisX1");
         var b = Single(x1, "AxisB");
-        if (root.SelectNodes(".//*[local-name()='ImageFile']")!.Count != imageCount ||
+        if (!SwissAxisBDeclaration.Matches(x1, b) ||
+            root.SelectNodes(".//*[local-name()='ImageFile']")!.Count != imageCount ||
             Default(x1, "ImageFile") != @"Images\AxisX1.osd" || Default(b, "ImageFile") != @"Images\AxisB.osd")
             throw new InvalidDataException(Error);
         if (includeSpindles)
@@ -168,7 +182,8 @@ internal static class SwissOutput
         Number(Single(dimensions, "AxialTools"), "Thickness", thicknessMm);
 
         var joint = Single(Single(machine, "MachineStateParameters"), "AxisBPos");
-        if (Default(joint, "AxisControl") != "Manual") throw new InvalidDataException(Error);
+        if (Default(joint, "AxisControl") != "Manual" || !SwissAxisBDeclaration.UnambiguousAngles(joint))
+            throw new InvalidDataException(Error);
         Number(joint, "Min", 0);
         Number(joint, "Max", 90);
         Number(joint, "InitialValue", initial);
@@ -197,19 +212,39 @@ internal static class SwissOutput
 
     private static void VerifyTool(XmlElement dimensions, string group, int number, double x, double y, double z)
     {
-        var tool = Single(Single(dimensions, group), "Tool1");
+        var block = Single(dimensions, group);
+        VerifyHolderOffsets(block);
+        var tool = Single(block, "Tool1");
         if (Default(tool, "Enabled") != "True") throw new InvalidDataException(Error);
         Number(tool, "N", number);
-        Coordinate("X", x);
-        Coordinate("Y", y);
-        Coordinate("Z", z);
+        VerifyCoordinate(Single(tool, "X"), x);
+        VerifyCoordinate(Single(tool, "Y"), y);
+        VerifyCoordinate(Single(tool, "Z"), z);
+    }
 
-        void Coordinate(string axis, double expected)
+    private static void VerifyCoordinate(XmlElement field, double expected)
+    {
+        string text = field.GetAttribute("DefaultValue").Replace(',', '.');
+        if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ||
+            !double.IsFinite(value) || value != expected)
+            throw new InvalidDataException(Error);
+    }
+
+    // Keep minimal output valid. Explicit group offsets and steps must agree
+    // with the pose audit, which derives the holder position from Tool1 alone.
+    private static void VerifyHolderOffsets(XmlElement block)
+    {
+        static bool IsSetting(string name) => name is "OffsetX" or "OffsetY" or "OffsetZ" or "Step" or "StepY";
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var field in block.ChildNodes.OfType<XmlElement>())
         {
-            string text = Default(tool, axis).Replace(',', '.');
-            if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ||
-                !double.IsFinite(value) || value != expected)
+            if (!IsSetting(field.LocalName) && !IsSetting(field.GetAttribute("ID"))) continue;
+            if (field.NamespaceURI != "" || !seen.Add(field.Name) ||
+                (field.Name == "StepY" && block.Name != "AxialTools") ||
+                field.Attributes.OfType<XmlAttribute>().Any(a => a.Name is not ("DefaultValue" or "Visible")) ||
+                field.ChildNodes.OfType<XmlElement>().Any() || !string.IsNullOrWhiteSpace(field.InnerText))
                 throw new InvalidDataException(Error);
+            VerifyCoordinate(field, 0);
         }
     }
 

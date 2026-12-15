@@ -3,6 +3,18 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using MachineMakerMcp;
 
+if (args is ["--ch-worker"])
+{
+    try { await ChWorker.Run(); }
+    catch (Exception ex) when (ex is not OutOfMemoryException)
+    {
+        Console.Error.WriteLine(ex is InvalidDataException e &&
+            e.Message is ChWorker.InstallationError or ChWorker.InputError ? e.Message : ChWorker.GenerationError);
+        Environment.ExitCode = 1;
+    }
+    return;
+}
+
 if (args is ["--step-worker", var version, var digest])
 {
     Environment.ExitCode = StepWorker.Run(version, digest);
@@ -23,6 +35,7 @@ if (args is ["--swiss-worker" or "--swiss-facet-worker" or "--swiss-osd-worker" 
             InvalidDataException { Message: SwissWorker.HolderPrecisionError } or
                 ModelContextProtocol.McpException { Message: SwissWorker.HolderPrecisionError } => SwissWorker.HolderPrecisionError,
             InvalidDataException e when e.Message is EditorBuild.Error or "CAM_PATH_REQUIRED" => e.Message,
+            InvalidDataException e when SwissLinearLimits.IsWorkerError(e.Message) => e.Message,
             System.Text.Json.JsonException or ModelContextProtocol.McpException => "SWISS_DRAFT_PROFILE",
             InvalidDataException => "SWISS_READBACK_FAILED",
             _ => "SWISS_WORKER_FAILED"
@@ -41,6 +54,7 @@ if (args is ["--milling-worker"])
         {
             ModelContextProtocol.McpException e when MillingCard.IsError(e.Message) => e.Message,
             InvalidDataException e when MillingWorker.IsReferenceError(e.Message) => e.Message,
+            InvalidDataException e when MillingCollisionPairs.IsError(e.Message) => e.Message,
             InvalidDataException e when e.Message is "MILLING_INPUT_REJECTED" or "OSD_DIGEST_MISMATCH"
                 or "LAYOUT_FORMAT" or EditorBuild.Error or MillingInventory.Error
                 or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH"
@@ -65,15 +79,25 @@ builder.Services.AddMcpServer(options =>
 {
     options.ServerInstructions = "Для автономной справки вызовите mm_knowledge_list(). Найдите точное совпадение " +
         "кода диагностики в codes или выберите тему по ID или заголовку. Передайте её ID в mm_knowledge(id). " +
+        "Перед выбором пары для исключения из контроля столкновений откройте тему machine.collision_pairs. " +
         "Для автономной работы с OSD начните с inspect_osd_mesh и inspect_osd_snaps. " +
         "Используйте transform_osd для поворота и переноса без потери привязок, " +
         "export_osd_to_sc и import_sc_to_osd для сетки без плагинов. При возврате неизменённой геометрии " +
         "передавайте originalPath и originalSha256 для сохранения исходных привязок. " +
         "Для строго проверяемого возврата с поворотом или переносом дополнительно задайте deltaRowMajor. " +
-        "Для оси без геометрии используйте create_osd_package с явным allowEmptyAxis, без конвертации. " +
+        "Сохраняйте пустые оси в дереве. Для OSD только с метаданными укажите allowEmptyAxis=true " +
+        "в соответствующей записи items инструмента create_osd_package. " +
         "Для повторного открытия пакета используйте inspect_osd_package с сохранённым manifestSha256. " +
-        "Указывайте placementFrame только при известной системе координат.";
-}).WithStdioServerTransport().WithToolsFromAssembly();
+        "Указывайте placementFrame только при известной системе координат.\n" +
+        "Для контрольного Swiss Type A с ручной B вызовите prepare_swiss_control_example " +
+        "с splitHead=true и acceptanceSetup=true. Для сборки передайте assemblyArguments целиком " +
+        "в assemble_swiss_osd_package, затем headAuditArguments из сборки в audit_machine_files. " +
+        "Только после успешной сверки осей, моделей и трёх поз контрольного примера передайте " +
+        "controlChPairArguments из сборки в check_ch_pair. Это статическая проверка. " +
+        "Для своих двух OSD используйте splitHead=true и customHead. Сначала передайте previewArguments " +
+        "в preview_swiss_osd_package. Не переносите контрольные позы на другую геометрию.";
+}).WithMessageFilters(filters => filters.AddIncomingFilter(MillingCollisionPairs.HandleInvalidText))
+  .WithStdioServerTransport().WithToolsFromAssembly();
 using var host = builder.Build();
 if (args is ["--self-test"])
 {

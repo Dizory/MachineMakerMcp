@@ -42,8 +42,31 @@ public static partial class OsdTools
         };
     }
 
+    private static string PackageNodeId(int i) => FormattableString.Invariant($"/Items/{i}");
+    private static string PackageFile(int i) => FormattableString.Invariant($"part-{i + 1:D4}.osd");
+
+    private static byte[] PackageManifest(string units, string[] hashes)
+    {
+        AssemblyTools.Node[] nodes =
+        [
+            new("", null, null, null),
+            .. hashes.Select((_, i) => new AssemblyTools.Node(PackageNodeId(i), "", null, PackageFile(i)))
+        ];
+        byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "mm.assembly/1",
+            units,
+            nodes,
+            models = hashes.Select((sha256, i) => new { path = PackageFile(i), sha256, ch = "not_requested" }),
+            diagnostics = Array.Empty<object>()
+        }, JsonSerializerOptions.Web);
+        AssemblyTools.ValidateGeneratedManifest(manifest);
+        return manifest;
+    }
+
     [McpServerTool(Name = "create_osd_package", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Собрать до 64 локальных OSD в новый каталог и создать манифест mm.assembly/1 для preview_machine_layout. " +
+        "Для customHead возьмите два OSD в мм в общей системе сборки, передайте manifestPath как path и manifestSha256 без изменений. " +
         "Каждое вхождение можно независимо повернуть и перенести с сохранением Snap. Суммарный размер до 96 МиБ.")]
     public static Task<string> CreatePackage(
         [Description("Массив {path,sourceSha256,allowEmptyAxis?,deltaRowMajor?}. Для пустой оси явно задайте allowEmptyAxis=true. " +
@@ -92,9 +115,7 @@ public static partial class OsdTools
                 status = "ok";
             }
 
-            entries[i] = new(
-                FormattableString.Invariant($"/Items/{i}"),
-                FormattableString.Invariant($"part-{i + 1:D4}.osd"),
+            entries[i] = new(PackageNodeId(i), PackageFile(i),
                 info.sha256, status, info.matrixRowMajor, item.SourceSha256,
                 item.DeltaRowMajor != null, info.snapCount);
             copies[i] = bytes;
@@ -104,20 +125,7 @@ public static partial class OsdTools
         // imply a machine offset or a second transformation of the model.
         var plans = PackagePlans(units, placementFrame,
             entries.Select(entry => new AssemblyTools.Placement(entry.NodeId, entry.MatrixRowMajor)));
-        AssemblyTools.Node[] nodes =
-        [
-            new("", null, null, null),
-            .. entries.Select(entry => new AssemblyTools.Node(entry.NodeId, "", null, entry.File))
-        ];
-        byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            schema = "mm.assembly/1",
-            units,
-            nodes,
-            models = entries.Select(entry => new { path = entry.File, entry.Sha256, ch = "not_requested" }),
-            diagnostics = Array.Empty<object>()
-        }, JsonSerializerOptions.Web);
-        AssemblyTools.ValidateGeneratedManifest(manifest);
+        byte[] manifest = PackageManifest(units, entries.Select(entry => entry.Sha256).ToArray());
 
         const string manifestName = "assembly.mm.json";
         string manifestSha256 = Hash(manifest);

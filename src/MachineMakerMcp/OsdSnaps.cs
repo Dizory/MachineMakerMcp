@@ -40,9 +40,33 @@ internal static class OsdSnaps
 {
     internal sealed record Summary(int Points, int Lines, int Arcs, bool Rigid, string? RawSha256, string? PlacedSha256);
 
+    internal sealed record Snap(int index, int offset, int opcode, string kind, object geometry, double[] readerNormal);
+
+    internal sealed record Preview(int SnapCount, Snap[] SnapPreview)
+    {
+        public bool HasMoreSnaps => SnapPreview.Length < SnapCount;
+    }
+
+    internal static Preview PlacePreview(List<Sample> samples, int count, double[] matrix) =>
+        new(count, samples.Select(sample => sample.Place(matrix)).ToArray());
+
+    internal const int DefaultPreviewLimit = 8;
+
+    internal static void Capture(List<Sample>? samples, int index, int offset, byte opcode, ReadOnlySpan<byte> payload,
+        int limit = DefaultPreviewLimit, Dictionary<int, Sample?>? extraPoints = null)
+    {
+        bool preview = samples != null && index < limit;
+        bool requested = opcode == 8 && extraPoints?.ContainsKey(index) == true;
+        if (!preview && !requested) return;
+
+        var sample = new Sample(index, offset, opcode, payload.ToArray());
+        if (preview) samples!.Add(sample);
+        if (requested) extraPoints![index] = sample;
+    }
+
     internal sealed record Sample(int Index, int Offset, byte Opcode, byte[] Payload)
     {
-        internal object Place(double[] matrix)
+        internal Snap Place(double[] matrix)
         {
             Span<double> values = stackalloc double[13];
             try { OsdSnapRecord.Project(Opcode, Payload, matrix, values); }
@@ -51,20 +75,17 @@ internal static class OsdSnaps
         }
     }
 
-    private static object Describe(int index, int offset, byte opcode, ReadOnlySpan<double> fields)
+    private static Snap Describe(int index, int offset, byte opcode, ReadOnlySpan<double> fields)
     {
-        int n = opcode == 9 ? 6 : 3;
-        return new
-        {
-            index, offset, opcode = (int)opcode, kind = opcode == 8 ? "point" : opcode == 9 ? "line" : "arc",
-            geometry = OsdSnapRecord.Describe(opcode, fields),
-            readerNormal = new[] { -fields[n], -fields[n + 1], -fields[n + 2] }
-        };
+        int n = OsdSnapRecord.NormalOffset(opcode);
+        return new(index, offset, opcode, opcode == 8 ? "point" : opcode == 9 ? "line" : "arc",
+            OsdSnapRecord.Describe(opcode, fields), [-fields[n], -fields[n + 1], -fields[n + 2]]);
     }
 
     // Hash only Snap records, not offsets or interspersed drawing commands. Keep order and duplicates.
     internal static Summary Scan(byte[] data, int matrixOffset, OsdExchange.Summary info, CancellationToken token,
-        List<object>? page = null, int first = 0, int end = 0, bool placed = false, List<Sample>? samples = null)
+        List<object>? page = null, int first = 0, int end = 0, bool placed = false, List<Sample>? samples = null,
+        Dictionary<int, Sample?>? extraPoints = null)
     {
         token.ThrowIfCancellationRequested();
         bool rigid = AssemblyTools.IsRigid(info.matrixRowMajor);
@@ -87,8 +108,7 @@ internal static class OsdSnaps
                 else arcs++;
                 var record = data.AsSpan(offset, next - offset);
                 rawHash.AppendData(record);
-                if (samples != null && index < 8)
-                    samples.Add(new(index, offset, opcode, record[1..].ToArray()));
+                Capture(samples, index, offset, opcode, record[1..], extraPoints: extraPoints);
                 int length = (record.Length - 1) / sizeof(double);
                 var fields = values[..length];
                 if (project)

@@ -8,6 +8,8 @@ internal static class OsdSnapRecord
     const byte Line = 9;
     const byte Arc = 10;
 
+    internal sealed record PointGeometry(double[] position, double[] normal);
+
     internal static void Project(byte opcode, ReadOnlySpan<byte> payload, double[]? matrix, Span<double> values)
     {
         int count = ValueCount(opcode);
@@ -25,23 +27,21 @@ internal static class OsdSnapRecord
         if (matrix is null)
             return;
 
-        Transform(values, matrix, translate: true);
-        switch (opcode)
-        {
-            case Point:
-                Transform(values[3..], matrix, translate: false);
-                break;
-            case Line:
-                Transform(values[3..], matrix, translate: true);
-                Transform(values[6..], matrix, translate: false);
-                break;
-            case Arc:
-                Transform(values[3..], matrix, translate: false);
-                Transform(values[7..], matrix, translate: true);
-                Transform(values[10..], matrix, translate: true);
-                break;
-        }
+        foreach (int offset in PositionOffsets(opcode))
+            Transform(values[offset..], matrix, translate: true);
+        Transform(values[NormalOffset(opcode)..], matrix, translate: false);
     }
+
+    internal static int NormalOffset(byte opcode) => opcode == Line ? 6 : 3;
+
+    // Offsets in doubles. The normal and the radius of an arc are never positions.
+    internal static ReadOnlySpan<int> PositionOffsets(byte opcode) => opcode switch
+    {
+        Point => [0],
+        Line => [0, 3],
+        Arc => [0, 7, 10],
+        _ => throw new InvalidDataException($"Invalid OSD snap opcode {opcode}.")
+    };
 
     internal static object Describe(byte opcode, ReadOnlySpan<double> values)
     {
@@ -50,7 +50,7 @@ internal static class OsdSnapRecord
 
         return opcode switch
         {
-            Point => new { position = values[..3].ToArray(), normal = values[3..6].ToArray() },
+            Point => new PointGeometry(values[..3].ToArray(), values[3..6].ToArray()),
             Line => new { start = values[..3].ToArray(), end = values[3..6].ToArray(), normal = values[6..9].ToArray() },
             Arc => new
             {

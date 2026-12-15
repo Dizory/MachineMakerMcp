@@ -93,20 +93,11 @@ public static partial class OsdTools
         return (await Load(first, fixedBody), await Load(second, rotatingBody));
     }
 
-    internal sealed record ContactSetup(double InitialDeg, double DesignDeg, double[] CenterInX1Mm, double ThicknessMm);
+    internal sealed record ContactSetup(double InitialDeg, double DesignDeg, double[] CenterInX1Mm, double ThicknessMm,
+        SwissTools.HolderPositions? Holders = null, XmlAxisParameter[]? XmlAxisParameters = null);
 
-    // ParseLinks already checked the depth and the number of images before this bounded XML read.
-    private static ContactSetup ContactSettings(byte[] xml)
+    internal static XElement ReadSwissMachine(byte[] xml, string error)
     {
-        const string error = "SWISS_CONTACT_LAYOUT";
-        static XElement One(XElement parent, string name) =>
-            parent.Elements(name).Take(2).ToArray() is [var node] ? node : throw new McpException(error);
-        static string Value(XElement parent, string name) =>
-            (string?)One(parent, name).Attribute("DefaultValue") ?? throw new McpException(error);
-        static double Number(XElement parent, string name) =>
-            double.TryParse(Value(parent, name), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
-                && double.IsFinite(value) ? value : throw new McpException(error);
-
         using var buffer = new MemoryStream(xml, writable: false);
         using var reader = XmlReader.Create(buffer, new XmlReaderSettings
         {
@@ -117,11 +108,26 @@ public static partial class OsdTools
             root.Elements("SCType").Where(n => (string?)n.Attribute("Type") == "SwissLathe2ChannelTemplate")
                 .Take(2).ToArray() is not [var machine] || (string?)machine.Attribute("Enabled") != "True")
             throw new McpException(error);
+        return machine;
+    }
+
+    // ParseLinks already checked the depth and the number of images before this bounded XML read.
+    private static ContactSetup ContactSettings(byte[] xml, bool readAudit = false)
+    {
+        const string error = "SWISS_CONTACT_LAYOUT";
+        static XElement One(XElement parent, string name) =>
+            parent.Elements(name).Take(2).ToArray() is [var node] ? node : throw new McpException(error);
+        static string Value(XElement parent, string name) =>
+            (string?)One(parent, name).Attribute("DefaultValue") ?? throw new McpException(error);
+        static double Number(XElement parent, string name) =>
+            double.TryParse(Value(parent, name), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+                && double.IsFinite(value) ? value : throw new McpException(error);
+
+        var machine = ReadSwissMachine(xml, error);
         var schema = One(machine, "Schema");
         var x1 = One(One(schema, "AxisY1"), "AxisX1");
         var b = One(x1, "AxisB");
-        if ((string?)x1.Attribute("ID") is not (null or "AxisX1") ||
-            (string?)b.Attribute("ID") is not (null or "AxisB"))
+        if (!SwissAxisBDeclaration.Matches(x1, b))
             throw new McpException(error);
         _ = One(x1, "ImageFile");
         _ = One(b, "ImageFile");
@@ -131,12 +137,18 @@ public static partial class OsdTools
         var types = schema.Elements("SCType").Where(n => (string?)n.Attribute("ID") == "MechanismType").ToArray();
         if (types is not [var type] || (string?)type.Attribute("DefaultValue") != "SwissType2FBMachine" ||
             Value(axis, "Enabled") != "True" || Value(joint, "AxisControl") != "Manual" ||
+            !SwissAxisBDeclaration.UnambiguousAngles(joint) ||
             Number(joint, "Min") != 0 || Number(joint, "Max") != 90)
             throw new McpException(error);
         double initial = Number(joint, "InitialValue");
         double design = joint.Element("DesignTimeValue") == null ? 0 : Number(joint, "DesignTimeValue");
         if (initial is < 0 or > 90 || design is < 0 or > 90) throw new McpException(error);
+        var parameters = readAudit ? ReadSwissAxisParameters(machine) : null;
+        // A conflicting ID can make an otherwise well-formed AxisBPos ambiguous for the pose.
+        if (parameters?.Any(p => p.Axis == "B" && p.Status != "ok") == true)
+            throw new McpException(error);
         return new(initial, design, [Number(axis, "CenterX"), Number(axis, "CenterY"), Number(axis, "CenterZ")],
-            Number(One(dimensions, "AxialTools"), "Thickness"));
+            Number(One(dimensions, "AxialTools"), "Thickness"),
+            readAudit ? ReadSwissHolders(dimensions, x1, b) : null, parameters);
     }
 }

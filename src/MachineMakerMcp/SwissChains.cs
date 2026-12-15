@@ -14,18 +14,19 @@ internal sealed record SwissChains(SwissChainNode[] Lathe7, SwissChainNode[] Axi
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     SwissChainNode[]? Y2 = null)
 {
-    internal static SwissChains Read(object mechanism, object turn, object axial, object? y2)
+    internal static SwissChains Read(object mechanism, object turn, object axial, object? y2,
+        SwissRelativeFrame frames)
     {
         dynamic machine = mechanism;
         var identities = new HashSet<Guid>();
         var known = new Dictionary<object, SwissChainNode>(ReferenceEqualityComparer.Instance);
         object root = machine.BaseNode;
-        dynamic basis = machine.GetNodeRealWorldD(machine.BaseNode, null);
+        var basis = frames.World(root);
 
         SwissJoint ReadJoint(dynamic node, bool rotary)
         {
             dynamic joint = node.GetIncomingMovableConnection();
-            dynamic world = machine.GetNodeRealWorldD(node, null);
+            var world = frames.World((object)node);
             // MachineCore applies rotary displacement about local Z. DirectionD is used only for translation.
             double[] local = rotary ? [0, 0, 1] : [joint.DirectionD.X, joint.DirectionD.Y, joint.DirectionD.Z];
             double scale = node.AxisParameters.Scale;
@@ -35,7 +36,7 @@ internal sealed record SwissChains(SwissChainNode[] Lathe7, SwissChainNode[] Axi
             for (int i = 0; i < 3; i++)
             for (int j = 0; j < 3; j++)
             for (int k = 0; k < 3; k++)
-                direction[i] += (double)basis[k, i] * (double)world[k, j] * local[j] * sign;
+                direction[i] += basis[4 * k + i] * world[4 * k + j] * local[j] * sign;
             if (!(Math.Abs(direction.Sum(v => v * v) - 1) <= 1e-8))
                 throw new InvalidDataException("SWISS_AXIS_READBACK_FAILED");
             return new(rotary ? "deg" : "mm", joint.Min, joint.Max, joint.IsLimitsEnabled, joint.Home,

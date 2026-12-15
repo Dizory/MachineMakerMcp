@@ -1,16 +1,21 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace MachineMakerMcp;
 
 internal static class SwissControlPair
 {
     // Both sides derive the same pinned control images. No user model or file path is part of this request.
-    internal sealed record SkeletonJob(JsonElement Setup, bool IncludeSpindles, string[] NodeRoles, bool ReadY2 = false);
+    internal sealed record SkeletonJob(JsonElement Setup, bool IncludeSpindles, string[] NodeRoles, bool ReadY2 = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? LinearLimitsMm = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? ChStems = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? ToolChangeMm = null);
 
     internal static SwissWorker.Plan Prepare(SkeletonJob request, CancellationToken token)
     {
         SwissImageNodes.Validate(request.NodeRoles);
+        var limits = request.LinearLimitsMm.HasValue ? SwissLinearLimits.Parse(request.LinearLimitsMm) : null;
         var fixture = Create(request.Setup, token);
         var plan = SwissOsdDraft.Prepare(fixture, token);
         if (request.IncludeSpindles)
@@ -20,7 +25,19 @@ internal static class SwissControlPair
         }
         foreach (var role in request.NodeRoles)
             plan.Images.Add(SwissImageNodes.Stem(role), SwissImageNodes.ControlImage(role, fixture.Images[0], token));
-        return plan with { IncludeSpindles = request.IncludeSpindles, NodeRoles = request.NodeRoles };
+        if (request.ChStems is { } stems && (stems.Length > plan.Images.Count ||
+            stems.Distinct(StringComparer.Ordinal).Count() != stems.Length ||
+            stems.Any(s => s == null || !plan.Images.ContainsKey(s))))
+            throw new InvalidDataException("SWISS_CH_BINDING");
+        return plan with
+        {
+            ChStems = request.ChStems,
+            ToolChange = request.ToolChangeMm is { } input ? SwissToolChange.Parse(input) : null,
+            IncludeSpindles = request.IncludeSpindles, NodeRoles = request.NodeRoles,
+            LinearLimits = limits,
+            ReadY2 = request.ReadY2 || limits?.IncludesY2 == true ||
+                request.NodeRoles.Contains("Y2", StringComparer.Ordinal)
+        };
     }
 
     internal static SwissOsdDraft.Job Create(JsonElement setup, CancellationToken token)

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using ModelContextProtocol;
 
 namespace MachineMakerMcp;
@@ -7,7 +8,9 @@ public static partial class SwissTools
     internal sealed record ContactPose(double? AngleDeg, double? EffectiveDeg, double[] FirstToFrame,
         double[] SecondToFrame, string Status, double ProjectionMm, int FirstHull, int SecondHull,
         int PairsTested, int PairsSeparatedByBounds);
-    internal sealed record ContactFrame(double[] First, double[] Second, double? Angle = null, double? Effective = null);
+    internal sealed record HolderFrames(double[] Lathe7, double[] Axial11);
+    internal sealed record ContactFrame(double[] First, double[] Second, double? Angle = null, double? Effective = null,
+        HolderFrames? Holders = null);
 
     private sealed record ContactPart(HullContact.PreparedHull Prepared, double[] Min, double[] Max)
     {
@@ -35,17 +38,68 @@ public static partial class SwissTools
         }
     }
 
+    internal static ContactFrame[] ImageHeadFrames(JsonElement setup, ManualB initialPose, double[]? angles,
+        HolderPositions? explicitHolders)
+    {
+        var p = ReadSetup(setup);
+        var geometry = new OsdTools.ContactSetup(p.InitialDeg, p.DesignDeg, p.CenterInX1Mm, p.ThicknessMm,
+            explicitHolders);
+        // The output OSDs are already node-local. Vary only the joint pose, never the file Matrix.
+        return (angles ?? [p.InitialDeg]).Select(angle => angle == p.InitialDeg
+            ? new ContactFrame(initialPose.FixedTransform, initialPose.AxisB, angle, initialPose.EffectiveDeg,
+                explicitHolders is null ? null : new HolderFrames(initialPose.Lathe7, initialPose.Axial11))
+            : HeadFrame(geometry, angle)).ToArray();
+    }
+
+    internal static ContactFrame HeadFrame(OsdTools.ContactSetup setup, double angle)
+    {
+        var input = new Setup(angle, setup.DesignDeg, setup.CenterInX1Mm, setup.ThicknessMm);
+        if (setup.Holders is { } holders)
+        {
+            try
+            {
+                var placed = CalculateManualB(input, holders);
+                return new(placed.FixedTransform, placed.AxisB, angle, placed.EffectiveDeg,
+                    new(placed.Lathe7, placed.Axial11));
+            }
+            catch (McpException ex) when (ex.Message == "SWISS_B_RANGE")
+            {
+                // An overflowing tool offset must not prevent the original surface audit.
+            }
+        }
+        var manual = CalculateManualB(input, HolderPositions.Default);
+        return new(manual.FixedTransform, manual.AxisB, angle, manual.EffectiveDeg);
+    }
+
+    internal static double[]? PlaceHeadImage(double[] nodeToX1, double[]? local)
+    {
+        if (local is null) return null;
+        // Some stock OSDs store a rotation computed in single precision as doubles.
+        // Only the read-only preview can use this allowance. Keep the actual coefficients.
+        bool strict = AssemblyTools.IsRigid(local);
+        double floatTolerance = 4 * (MathF.BitIncrement(1f) - 1f);
+        if (!strict)
+        {
+            if (!AssemblyTools.IsRigid(local, floatTolerance)) throw new McpException("OSD_SOURCE_MATRIX");
+            for (int row = 0; row < 3; row++)
+            for (int col = 0; col < 3; col++)
+            {
+                var value = local[4 * row + col];
+                if ((float)value != value) throw new McpException("OSD_SOURCE_MATRIX");
+            }
+        }
+        var placed = ApplyRotation(nodeToX1, local);
+        if (!(strict ? AssemblyTools.IsRigid(placed) : AssemblyTools.IsRigid(placed, floatTolerance)))
+            throw new McpException("POSE_MATRIX");
+        return placed;
+    }
+
     internal static (ContactPose Separation, ContactPose Overlap, bool Matches) CompareContacts(
         OsdTools.ContactSetup setup, HullContact.Hull[] fixedHulls, HullContact.Hull[] rotatingHulls,
         double separatedDeg, double overlapDeg, double toleranceMm, CancellationToken token)
     {
-        ContactFrame Frame(double angle)
-        {
-            var manual = CalculateManualB(new Setup(angle, setup.DesignDeg, setup.CenterInX1Mm,
-                setup.ThicknessMm), HolderPositions.Default);
-            return new(manual.FixedTransform, manual.AxisB, angle, manual.EffectiveDeg);
-        }
-        return CompareContactFrames(fixedHulls, rotatingHulls, Frame(separatedDeg), Frame(overlapDeg), toleranceMm, token);
+        return CompareContactFrames(fixedHulls, rotatingHulls, HeadFrame(setup, separatedDeg),
+            HeadFrame(setup, overlapDeg), toleranceMm, token);
     }
 
     internal static (ContactPose Separation, ContactPose Overlap, bool Matches) CompareContactFrames(

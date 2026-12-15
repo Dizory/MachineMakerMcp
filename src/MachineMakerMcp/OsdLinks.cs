@@ -13,10 +13,12 @@ public static partial class OsdTools
     private const int LinksDepthLimit = 64;
     private const int LinksCountLimit = 512;
 
-    private sealed record LinkOccurrence(string[] NodePath, string? Reference, string? ParentId, string? ChReference);
+    private sealed record LinkOccurrence(string[] NodePath, string? Reference, string? ParentId, string? ChReference,
+        string[]? SchemaPath, int? SchemaIndex);
     private sealed record LinkTarget(string Status, string? Sha256 = null, string? PayloadSha256 = null,
         int? ByteCount = null, bool? MetadataOnly = null, int? SurfaceTriangles = null,
-        ChStream.Summary? HullData = null);
+        ChStream.Summary? HullData = null, double[]? LocalMatrix = null, int SnapCount = 0,
+        List<OsdSnaps.Sample>? SnapSamples = null, Dictionary<int, OsdSnaps.Sample?>? ExtraPoints = null);
     private sealed record LinkResult(LinkOccurrence Occurrence, string? RelativePath, LinkTarget Target);
     private sealed record PendingLink(int Depth, int Index, StringBuilder Text);
 
@@ -59,11 +61,13 @@ public static partial class OsdTools
         };
     });
 
-    private static List<LinkOccurrence> ParseLinks(byte[] xml, CancellationToken token)
+    private static List<LinkOccurrence> ParseLinks(byte[] xml, CancellationToken token, bool includeSchemaPaths = false)
     {
         var links = new List<LinkOccurrence>();
         var ids = new string?[LinksDepthLimit];
         var names = new string[LinksDepthLimit];
+        var schemas = new (int Depth, int Index)?[LinksDepthLimit];
+        int nextSchema = 0, remainingPathChars = 65_536;
         var pending = new Stack<PendingLink>();
         using var buffer = new MemoryStream(xml, writable: false);
         using var reader = XmlReader.Create(buffer, new XmlReaderSettings
@@ -86,6 +90,12 @@ public static partial class OsdTools
                 {
                     ids[depth] = reader.GetAttribute("ID");
                     names[depth] = reader.LocalName;
+                    if (includeSchemaPaths)
+                    {
+                        // Keep the nearest schema per depth so empty, nested and sibling roots stay distinct.
+                        bool root = reader.LocalName == "Schema" || reader.LocalName == "SCType" && ids[depth] == "Schema";
+                        schemas[depth] = root ? (depth, nextSchema++) : depth == 0 ? null : schemas[depth - 1];
+                    }
                     if (reader.LocalName != "ImageFile") continue;
                     if (links.Count == LinksCountLimit)
                         throw new McpException("OSD_LINKS_COUNT_LIMIT");
@@ -96,7 +106,21 @@ public static partial class OsdTools
                         pending.Push(new PendingLink(depth, links.Count, new StringBuilder()));
                     // Built-in Swiss axes use element names. Custom SCType nodes use explicit IDs.
                     string? parentId = depth == 0 ? null : ids[depth - 1] ?? names[depth - 1];
-                    links.Add(new LinkOccurrence(nodePath, reference, parentId, reader.GetAttribute("CHFileName")));
+                    string[]? schemaPath = null;
+                    if (schemas[depth] is { } schema)
+                    {
+                        // One long ancestor can repeat in hundreds of links. Bound the total reported path size.
+                        schemaPath = new string[depth - schema.Depth];
+                        for (int i = schema.Depth; i < depth; i++)
+                        {
+                            string part = ids[i] is { Length: > 0 } id ? id : names[i];
+                            remainingPathChars -= part.Length;
+                            if (remainingPathChars < 0) throw new McpException("MACHINE_SCHEMA_PATH_LIMIT");
+                            schemaPath[i - schema.Depth] = part;
+                        }
+                    }
+                    links.Add(new LinkOccurrence(nodePath, reference, parentId, reader.GetAttribute("CHFileName"),
+                        schemaPath, schemas[depth]?.Index));
                 }
                 else if (pending.TryPeek(out PendingLink? link))
                 {
@@ -131,7 +155,9 @@ public static partial class OsdTools
         return string.Join('/', parts);
     }
 
-    private sealed class LinkReader(string folder, CancellationToken token, bool audit)
+    private sealed class LinkReader(string folder, CancellationToken token, bool audit,
+        ILookup<string, OsdExchange.SurfaceBounds>? projections = null,
+        int snapLimit = OsdSnaps.DefaultPreviewLimit, ILookup<string, int>? selectedPoints = null)
     {
         private readonly Dictionary<string, LinkTarget> targets = new(StringComparer.OrdinalIgnoreCase);
         public int UniqueBytes { get; private set; }
@@ -144,7 +170,10 @@ public static partial class OsdTools
             if (relative == null) return (null, new("invalid_path"));
             if (!targets.TryGetValue(relative, out var target))
             {
-                target = await ReadLinkTarget(folder, relative, LinksByteLimit - UniqueBytes, token, audit);
+                var extraPoints = selectedPoints?.Contains(relative) == true
+                    ? selectedPoints[relative].Distinct().ToDictionary(i => i, _ => (OsdSnaps.Sample?)null) : null;
+                target = await ReadLinkTarget(folder, relative, LinksByteLimit - UniqueBytes, token, audit,
+                    projections?.Contains(relative) == true ? projections[relative].ToArray() : null, snapLimit, extraPoints);
                 UniqueBytes += target.ByteCount ?? 0;
                 targets.Add(relative, target);
             }
@@ -153,7 +182,8 @@ public static partial class OsdTools
     }
 
     private static async Task<LinkTarget> ReadLinkTarget(string folder, string relative, int budget,
-        CancellationToken token, bool audit)
+        CancellationToken token, bool audit, OsdExchange.SurfaceBounds[]? projections, int snapLimit,
+        Dictionary<int, OsdSnaps.Sample?>? extraPoints)
     {
         byte[] bytes;
         try
@@ -186,14 +216,16 @@ public static partial class OsdTools
             if (isCh)
                 return new LinkTarget("ok", Hash(bytes), ByteCount: bytes.Length, HullData: ChStream.Read(bytes, token));
 
-            var summary = OsdExchange.Read(bytes, token, out int offset);
+            List<OsdSnaps.Sample>? samples = projections is not null ? [] : null;
+            var summary = OsdExchange.Read(bytes, token, out int offset, samples, projections, snapLimit, extraPoints);
             if (audit && !summary.metadataOnly)
             {
                 var surface = OsdSurfaceOrder.Measure(bytes, offset, summary.matrixRowMajor, token);
                 string status = surface.DegenerateCount == null ? "surface_range" :
                     surface.TriangleCount == surface.DegenerateCount ? "no_surface" : "ok";
                 return new LinkTarget(status, summary.sha256, summary.payloadSha256, bytes.Length, false,
-                    surface.TriangleCount);
+                    surface.TriangleCount, LocalMatrix: summary.matrixRowMajor,
+                    SnapCount: summary.snapCount, SnapSamples: samples, ExtraPoints: extraPoints);
             }
             return new LinkTarget(summary.metadataOnly ? "metadata_only" : "ok", summary.sha256,
                 summary.payloadSha256, bytes.Length, summary.metadataOnly);

@@ -69,7 +69,31 @@ internal static class OsdExchange
         }, JsonSerializerOptions.Web);
     }
 
-    internal static Summary Read(ReadOnlySpan<byte> data, CancellationToken token, out int matrixOffset)
+    internal sealed class SurfaceBounds(double[] transform)
+    {
+        private readonly double[] min = [double.PositiveInfinity, double.PositiveInfinity, double.PositiveInfinity];
+        private readonly double[] max = [double.NegativeInfinity, double.NegativeInfinity, double.NegativeInfinity];
+        internal double[][]? Limits => double.IsPositiveInfinity(min[0]) ? null : [min, max];
+
+        internal void Add(double x, double y, double z, Span<double> placed = default)
+        {
+            for (int axis = 0; axis < 3; axis++)
+            {
+                int row = 4 * axis;
+                double point = transform[row] * x + transform[row + 1] * y + transform[row + 2] * z +
+                    transform[row + 3];
+                if (!double.IsFinite(point))
+                    throw new InvalidDataException("Nonfinite OSD surface position after applying Matrix.");
+                min[axis] = Math.Min(min[axis], point);
+                max[axis] = Math.Max(max[axis], point);
+                if (!placed.IsEmpty) placed[axis] = point;
+            }
+        }
+    }
+
+    internal static Summary Read(ReadOnlySpan<byte> data, CancellationToken token, out int matrixOffset,
+        List<OsdSnaps.Sample>? samples = null, SurfaceBounds[]? projections = null,
+        int snapLimit = OsdSnaps.DefaultPreviewLimit, Dictionary<int, OsdSnaps.Sample?>? extraPoints = null)
     {
         token.ThrowIfCancellationRequested();
         if (data.Length < Start + MatrixSize || !HasSupportedHeader(data[..100]))
@@ -95,8 +119,8 @@ internal static class OsdExchange
             throw new InvalidDataException("Expected an affine OSD Matrix.");
 
         int mode = 0, surfaceVertices = 0, snapCount = 0;
-        double[] min = [double.PositiveInfinity, double.PositiveInfinity, double.PositiveInfinity];
-        double[] max = [double.NegativeInfinity, double.NegativeInfinity, double.NegativeInfinity];
+        var bounds = new SurfaceBounds(matrix);
+        Span<double> placed = projections is null ? default : stackalloc double[3];
         for (int offset = payloadOffset; offset < data.Length;)
         {
             token.ThrowIfCancellationRequested();
@@ -122,16 +146,11 @@ internal static class OsdExchange
                     double x = BinaryPrimitives.ReadSingleLittleEndian(payload);
                     double y = BinaryPrimitives.ReadSingleLittleEndian(payload[4..]);
                     double z = BinaryPrimitives.ReadSingleLittleEndian(payload[8..]);
-                    for (int axis = 0; axis < 3; axis++)
-                    {
-                        int row = 4 * axis;
-                        double point = matrix[row] * x + matrix[row + 1] * y + matrix[row + 2] * z +
-                            matrix[row + 3];
-                        if (!double.IsFinite(point))
-                            throw new InvalidDataException("Nonfinite OSD surface position after applying Matrix.");
-                        min[axis] = Math.Min(min[axis], point);
-                        max[axis] = Math.Max(max[axis], point);
-                    }
+                    bounds.Add(x, y, z, placed);
+                    // Project each actual vertex before taking extrema. A transformed local box can be larger.
+                    if (projections is not null)
+                        foreach (var projection in projections)
+                            projection.Add(placed[0], placed[1], placed[2]);
                     surfaceVertices++;
                     break;
                 case 6:
@@ -141,6 +160,7 @@ internal static class OsdExchange
                 case 9:
                 case 10:
                     ValidateDoubles(payload);
+                    OsdSnaps.Capture(samples, snapCount, offset, data[offset], payload, snapLimit, extraPoints);
                     snapCount++;
                     break;
             }
@@ -148,9 +168,10 @@ internal static class OsdExchange
         }
 
         token.ThrowIfCancellationRequested();
+        var limits = bounds.Limits;
         return new Summary(Convert.ToHexStringLower(SHA256.HashData(data)),
             Convert.ToHexStringLower(SHA256.HashData(data[payloadOffset..])), matrix, metadataOnly,
-            surfaceVertices, snapCount, surfaceVertices == 0 ? null : min, surfaceVertices == 0 ? null : max);
+            surfaceVertices, snapCount, limits?[0], limits?[1]);
     }
 
     private static bool HasSupportedHeader(ReadOnlySpan<byte> header) =>
