@@ -25,6 +25,45 @@ public static class EquipmentTools
         [Description("SHA-256 всех байтов XML, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
         CancellationToken cancellationToken = default)
     {
+        var equipment = await Read(path, sourceSha256, cancellationToken);
+        var outputs = new[] { equipment.Table, equipment.Rotary };
+        var selectorPath = equipment.SelectorPath;
+        var activeNode = equipment.Module;
+        return JsonSerializer.Serialize(new
+        {
+            schema = "mm.milling-equipment/1", sourceSha256,
+            source = sourceSha256 == Sino ? "SINO SVB1160" : "bench",
+            frame = "xml-local", units = "mm", selectorPath, activeNode, outputs,
+            branches = new[] { equipment.Empty, activeNode }.Select(id => new
+            {
+                id, path = $"{selectorPath}/{id}",
+                outputPaths = id == activeNode ? new[] { equipment.Table.Path, equipment.Rotary.Path }
+                    : new[] { equipment.Table.Path }
+            }),
+            equipment.ConnectorMatrix, equipment.TransformDataMatrix, equipment.AxisMatrix, equipment.AxisScale,
+            machineCoreRun = false, camVerified = false, motionChecked = false, chChecked = false,
+            editorVerified = false
+        }, JsonSerializerOptions.Web);
+    }
+
+    [McpServerTool(Name = "preview_milling_equipment", ReadOnly = true, Destructive = false, Idempotent = true),
+     Description("Пересчитать локальную точку крепления SINO SVB1160 в систему Base. " +
+        "Пути и варианты подключения CNC320R даёт inspect_milling_equipment. Только статический расчёт по XML.")]
+    public static async Task<string> PreviewMillingEquipment(
+        [Description("Абсолютный локальный путь к штатному XML SINO SVB1160")] string path,
+        [Description("SHA-256 всех байтов XML в нижнем регистре")] string sourceSha256,
+        [Description("Полный путь из branches[].outputPaths, включая Schema/")] string outputPath,
+        [Description("Три координаты XYZ в системе выбранного крепления, мм")] double[] pointMm,
+        [Description("ID ветви. По умолчанию из XML, Base0 для снятого модуля")] string? activeNode = null,
+        [Description("Объект с необязательными xMm, yMm и aDeg. По умолчанию −580, −310 и 0°. При Base0 опустите aDeg.")] JsonElement? axes = null,
+        CancellationToken cancellationToken = default)
+    {
+        var equipment = await Read(path, sourceSha256, cancellationToken);
+        return equipment.Preview(sourceSha256, outputPath, pointMm, activeNode, axes);
+    }
+
+    private static async Task<Equipment> Read(string path, string sourceSha256, CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         if (sourceSha256 is not { Length: 64 } || !sourceSha256.All(char.IsAsciiHexDigitLower))
             throw new McpException("EQUIPMENT_DIGEST_FORMAT");
@@ -45,7 +84,7 @@ public static class EquipmentTools
             {
                 DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = Limit
             });
-            return Describe(XElement.Load(reader), sourceSha256);
+            return Parse(XElement.Load(reader), sourceSha256);
         }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         { throw new McpException("EQUIPMENT_NOT_FOUND"); }
@@ -67,9 +106,10 @@ public static class EquipmentTools
     private static double Number(XElement node) =>
         double.Parse(Value(node), NumberStyles.Float, CultureInfo.InvariantCulture);
 
-    private static string Describe(XElement root, string sourceSha256)
+    private static Equipment Parse(XElement root, string sourceSha256)
     {
-        var schema = Child(ByType(root, "AbstractMachine"), "Schema");
+        var machine = ByType(root, "AbstractMachine");
+        var schema = Child(machine, "Schema");
         var y = ByType(schema, "TToolAxisY");
         var x = ByType(y, "TToolAxisX");
         var axisPath = $"Schema/{Id(y)}/{Id(x)}";
@@ -79,6 +119,7 @@ public static class EquipmentTools
         var instance = ByType(seat, Id(choice));
         var selectorPath = $"{axisPath}/{Id(seat)}/{Id(instance)}";
         var activeNode = Value(Child(choice, "ActiveNode"));
+        var empty = ByType(choice, "TMachineNode");
         var module = choice.Elements("SCType").Single(e => Id(e) == activeNode);
         var axis = ByType(module, "TMachineAxis");
         var moduleAxisPath = $"{selectorPath}/{activeNode}/{Id(axis)}";
@@ -99,33 +140,28 @@ public static class EquipmentTools
                 throw new McpException("EQUIPMENT_STRUCTURE");
         }
 
-        return JsonSerializer.Serialize(new
+        LinearAxis? Linear(XElement node, string address)
         {
-            schema = "mm.milling-equipment/1", sourceSha256,
-            source = sourceSha256 == Sino ? "SINO SVB1160" : "bench",
-            frame = "xml-local", units = "mm", selectorPath, activeNode,
-            outputs = new[] { Output(x, axisPath), Output(axis, moduleAxisPath) },
-            connectorMatrix = Matrix(seat),
-            transformDataMatrix = Shift(Number(Child(data, "X")), Number(Child(data, "Y")), Number(Child(data, "Z"))),
-            axisMatrix = Matrix(axis), axisScale = Number(Child(axis, "Scale")),
-            machineCoreRun = false, camVerified = false, motionChecked = false, chChecked = false,
-            editorVerified = false
-        });
+            if (sourceSha256 != Sino) return null;
+            var state = ByType(Child(machine, "MachineStateParameters"), $"TAxis{address}Position");
+            return new(Number(Child(state, "InitialValue")), Number(Child(state, "Min")), Number(Child(state, "Max")),
+                Number(Child(Child(node, "Direction"), address)) * Number(Child(node, "Scale")));
+        }
+
+        return new(selectorPath, activeNode, Id(empty), Output(x, axisPath), Output(axis, moduleAxisPath),
+            Matrix(seat), Shift(Number(Child(data, "X")), Number(Child(data, "Y")), Number(Child(data, "Z"))),
+            Matrix(axis), Number(Child(axis, "Scale")), Linear(x, "X"), Linear(y, "Y"));
     }
 
-    private static object Output(XElement axis, string path)
+    private static EquipmentOutput Output(XElement axis, string path)
     {
         var wrapper = axis.Elements("SCType").Single(e => Kind(e) == "TMachineNode" &&
             e.Elements("SCType").Any(child => Kind(child) == "TWorkpieceHolderNode"));
         var output = ByType(wrapper, "TWorkpieceHolderNode");
-        return new
-        {
-            path = $"{path}/{Id(wrapper)}/{Id(output)}", caption = Attr(output, "Caption"),
-            axisId = Id(axis), wrapperMatrix = Matrix(wrapper)
-        };
+        return new($"{path}/{Id(wrapper)}/{Id(output)}", Attr(output, "Caption"), Id(axis), Matrix(wrapper));
     }
 
-    private static double[] Shift(double x, double y, double z) =>
+    internal static double[] Shift(double x, double y, double z) =>
         [1,0,0,x, 0,1,0,y, 0,0,1,z, 0,0,0,1];
 
     // These XML matrices contain either a single Y quarter turn or a series of translations.
