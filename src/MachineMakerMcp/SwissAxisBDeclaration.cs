@@ -7,6 +7,25 @@ namespace MachineMakerMcp;
 // HeadFrame relies on the inherited SwissTemplate joint, including its rotation sign.
 internal static class SwissAxisBDeclaration
 {
+    // Missing DesignTimeValue denotes zero only if there is no competing declaration by ID or namespace.
+    internal static bool UnambiguousAngles(XmlElement joint) =>
+        UnambiguousAngles(joint.ChildNodes.OfType<XmlElement>().Select(p =>
+            (p.LocalName, p.NamespaceURI, p.GetAttributeNode("ID")?.Value)));
+
+    internal static bool UnambiguousAngles(XElement joint) =>
+        UnambiguousAngles(joint.Elements().Select(p =>
+            (p.Name.LocalName, p.Name.NamespaceName, (string?)p.Attribute("ID"))));
+
+    private static bool UnambiguousAngles(IEnumerable<(string Name, string Namespace, string? Id)> fields)
+    {
+        static bool Angle(string? name) => name is "InitialValue" or "DesignTimeValue";
+        foreach (var (name, ns, id) in fields)
+            if ((Angle(name) || Angle(id)) && (ns.Length != 0 || id != null && id != name))
+                return false;
+        // The readers check uniqueness and numeric values of the direct elements.
+        return true;
+    }
+
     internal static bool Matches(XmlElement x1, XmlElement b) =>
         Matches(x1.GetAttributeNode("ID")?.Value, b.GetAttributeNode("ID")?.Value,
             b.ChildNodes.OfType<XmlElement>().Select(p =>

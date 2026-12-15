@@ -137,6 +137,7 @@ public static partial class OsdTools
         var types = schema.Elements("SCType").Where(n => (string?)n.Attribute("ID") == "MechanismType").ToArray();
         if (types is not [var type] || (string?)type.Attribute("DefaultValue") != "SwissType2FBMachine" ||
             Value(axis, "Enabled") != "True" || Value(joint, "AxisControl") != "Manual" ||
+            !SwissAxisBDeclaration.UnambiguousAngles(joint) ||
             Number(joint, "Min") != 0 || Number(joint, "Max") != 90)
             throw new McpException(error);
         double initial = Number(joint, "InitialValue");

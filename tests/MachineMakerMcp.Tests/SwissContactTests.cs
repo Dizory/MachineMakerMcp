@@ -1022,6 +1022,19 @@ public sealed class SwissContactTests : IDisposable
     }
 
     [Theory]
+    [InlineData("<SCType ID='DesignTimeValue' DefaultValue='12.5'/>")]
+    [InlineData("<DesignTimeValue ID='Other' DefaultValue='12.5'/>")]
+    [InlineData("<DesignTimeValue DefaultValue='12.5'/><SCType ID='DesignTimeValue' DefaultValue='45'/>")]
+    [InlineData("<d:DesignTimeValue xmlns:d='urn:unknown' DefaultValue='12.5'/>")]
+    public async Task RejectsAmbiguousDesignAngleBeforePlacingHead(string declaration)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, digest) = WriteOsdOnlyAudit(Xml.Replace("</AxisBPos>", declaration + "</AxisBPos>"));
+        await Reject("SWISS_CONTACT_LAYOUT",
+            () => OsdTools.AuditMachineFiles(path, digest, ["AxisX1", "AxisB"], swissHeadDeg: 37.5));
+    }
+
+    [Theory]
     [InlineData("<Scale DefaultValue='-1'/>")]
     [InlineData("<SCType ID='Scale' DefaultValue='2'/>")]
     [InlineData("<Scale/>")]

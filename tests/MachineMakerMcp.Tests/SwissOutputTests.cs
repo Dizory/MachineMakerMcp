@@ -255,6 +255,27 @@ public sealed class SwissOutputTests : IDisposable
     }
 
     [Theory]
+    [InlineData(0, "<SCType ID='DesignTimeValue' DefaultValue='12.5'/>")]
+    [InlineData(0, "<SCType ID='InitialValue' DefaultValue='37.5'/>")]
+    [InlineData(0, "<d:DesignTimeValue xmlns:d='urn:unknown' DefaultValue='12.5'/>")]
+    [InlineData(12.5, "<DesignTimeValue ID='Other' DefaultValue='12.5'/>")]
+    [InlineData(12.5, "<DesignTimeValue DefaultValue='12.5'/><SCType ID='DesignTimeValue' DefaultValue='45'/>")]
+    public async Task RejectsAmbiguousSavedDesignAngle(double design, string declaration)
+    {
+        var images = WriteFiles(Xml(declaration));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Verify(images, design));
+    }
+
+    [Theory]
+    [InlineData(12.5, """<DesignTimeValue ID="DesignTimeValue" DefaultValue="12.5"/>""")]
+    [InlineData(0, "")]
+    public async Task AcceptsMatchingAngleIdentifiers(double design, string declaration)
+    {
+        var images = WriteFiles(Xml(declaration).Replace("<InitialValue ", "<InitialValue ID='InitialValue' "));
+        await Verify(images, design);
+    }
+
+    [Theory]
     [InlineData(30, 0, "30", "0")]
     [InlineData(0, 90, "0", "90")]
     [InlineData(90, 45, "90", "45")]

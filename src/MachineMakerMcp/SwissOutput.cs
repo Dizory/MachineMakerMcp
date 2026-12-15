@@ -182,7 +182,8 @@ internal static class SwissOutput
         Number(Single(dimensions, "AxialTools"), "Thickness", thicknessMm);
 
         var joint = Single(Single(machine, "MachineStateParameters"), "AxisBPos");
-        if (Default(joint, "AxisControl") != "Manual") throw new InvalidDataException(Error);
+        if (Default(joint, "AxisControl") != "Manual" || !SwissAxisBDeclaration.UnambiguousAngles(joint))
+            throw new InvalidDataException(Error);
         Number(joint, "Min", 0);
         Number(joint, "Max", 90);
         Number(joint, "InitialValue", initial);
