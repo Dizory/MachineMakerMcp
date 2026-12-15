@@ -61,7 +61,7 @@ public static partial class OsdTools
         return differences.ToArray();
     }
 
-    private sealed record MachineLink(LinkOccurrence Source, LinkTarget Osd, LinkTarget Ch)
+    private sealed record MachineLink(LinkOccurrence Source, LinkTarget Osd, LinkTarget Ch, bool? MatchesOsdSibling)
     {
         // Unassigned links and empty axes are permitted outside the caller's required set.
         internal bool ReferencesValid => Ch.Status == "ok" ? Osd.Status == "ok" :
@@ -71,7 +71,8 @@ public static partial class OsdTools
     [McpServerTool(Name = "audit_machine_files", ReadOnly = true, Destructive = false, Idempotent = true),
      Description("Проверить файлы модели по локальному XML. Читает все ImageFile и их CHFileName. " +
         "Для каждого обязательного узла нужны одна ссылка, поверхность OSD и оболочки CH v1. " +
-        "Смотрите complete, requiredBodies и links. Для контрольного Swiss с CH нужны complete=true, " +
+        "Проверьте links[].ch.matchesOsdSibling. При false путь в XML отличается от соседнего CH с именем OSD. " +
+        "complete относится к файлам по ссылкам XML. Для контрольного Swiss с CH нужны complete=true, " +
         "imageComparison.matches=true для 10 моделей и xmlAxisComparison.matches=true для 9 осей. " +
         "Без проверки соответствия формы, кинематики и столкновений.")]
     public static Task<string> AuditMachineFiles(
@@ -176,9 +177,13 @@ public static partial class OsdTools
         foreach (var occurrence in occurrences)
         {
             if (occurrence.ParentId is { Length: > 255 }) throw new McpException("MACHINE_PARENT_ID_LIMIT");
-            var (_, osd) = await reader.Resolve(occurrence.Reference, ".osd");
-            var (_, ch) = await reader.Resolve(occurrence.ChReference, ".ch");
-            links.Add(new(occurrence, osd, ch));
+            var (osdPath, osd) = await reader.Resolve(occurrence.Reference, ".osd");
+            var (chPath, ch) = await reader.Resolve(occurrence.ChReference, ".ch");
+            // A fast transition planner may use the OSD's sibling even when the XML names a different CH.
+            // Compare only the normalized references. Never probe an undeclared file.
+            bool? matches = osdPath == null || chPath == null ? null :
+                string.Equals(Path.ChangeExtension(osdPath, ".ch"), chPath, StringComparison.OrdinalIgnoreCase);
+            links.Add(new(occurrence, osd, ch, matches));
         }
 
         var byParent = links.ToLookup(link => link.Source.ParentId, StringComparer.Ordinal);
@@ -216,7 +221,7 @@ public static partial class OsdTools
                 ch = new
                 {
                     reference = link.Source.ChReference, link.Ch.Status, link.Ch.Sha256, link.Ch.ByteCount,
-                    link.Ch.HullData
+                    link.Ch.HullData, link.MatchesOsdSibling
                 }
             }).ToArray(),
             branchActivityChecked = false, shapeMatchChecked = false, motionChecked = false, collisionsChecked = false

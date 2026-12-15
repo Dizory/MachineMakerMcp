@@ -15,9 +15,9 @@ if (args is ["--ch-worker"])
     return;
 }
 
-if (args is ["--step-worker", var version, var digest])
+if (args is ["--step-worker" or "--step-osd-worker", var version, var digest])
 {
-    Environment.ExitCode = StepWorker.Run(version, digest);
+    Environment.ExitCode = StepWorker.Run(version, digest, args[0] == "--step-osd-worker");
     return;
 }
 
@@ -89,6 +89,10 @@ builder.Services.AddMcpServer(options =>
         "в соответствующей записи items инструмента create_osd_package. " +
         "Для повторного открытия пакета используйте inspect_osd_package с сохранённым manifestSha256. " +
         "Указывайте placementFrame только при известной системе координат.\n" +
+        "Для произвольной схемы задайте явное дерево в preview_machine_kinematics, затем передайте " +
+        "тот же definition в create_kinematic_draft. STEP даёт геометрию, связи осей задаются отдельно. " +
+        "Для своего доверенного STEP используйте inspect_step_source и convert_step_to_osd. " +
+        "Проверьте единицы и положение деталей до назначения image узлам дерева. " +
         "Для контрольного Swiss Type A с ручной B вызовите prepare_swiss_control_example " +
         "с splitHead=true и acceptanceSetup=true. Для сборки передайте assemblyArguments целиком " +
         "в assemble_swiss_osd_package, затем headAuditArguments из сборки в audit_machine_files. " +

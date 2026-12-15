@@ -1,0 +1,152 @@
+using System.Text.Json;
+using System.Xml.Linq;
+
+namespace MachineMakerMcp;
+
+// The authoring frame has no rotation at design. SprutCAM rotates a joint around its
+// local Z. Carry the change of basis into the next joint AND the local OSD, once.
+internal static class KinematicXml
+{
+    internal static string Group(KinematicTree tree) => tree.Group == "Milling" ? "Milling" : "LatheMilling";
+
+    internal static double[] Basis(KinematicNode node)
+    {
+        if (node.Kind != "rotary") return [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+        var d = node.Direction;
+        // Choose a stable horizontal X for a tilt around Y, including a vertical spindle.
+        double length = double.Hypot(d[0], d[2]);
+        double x = length == 0 ? 1 : d[2] / length;
+        double z = length == 0 ? 0 : -d[0] / length;
+        return [x, d[1]*z, d[0], 0,
+                0, d[2]*x-d[0]*z, d[1], 0,
+                z, -d[1]*x, d[2], 0,
+                0, 0, 0, 1];
+    }
+
+    internal static double[] InverseBasis(KinematicNode node)
+    {
+        var b = Basis(node);
+        return [b[0],b[4],b[8],0, b[1],b[5],b[9],0, b[2],b[6],b[10],0, 0,0,0,1];
+    }
+
+    private static XElement Value(string name, object value) => new(name, new XAttribute("DefaultValue", value));
+    private static XElement Item(string id, string type) =>
+        new("SCType", new XAttribute("ID", id), new XAttribute("Type", type), new XAttribute("Caption", id));
+
+    private static void Frame(XElement element, KinematicNode node, double[] parentInverse)
+    {
+        var frame = node.Kind == "rotary" ? Basis(node) : KinematicPoses.Orientation(node);
+        for (int i = 0; i < 3; i++) frame[4*i+3] = node.Origin[i];
+        var m = KinematicPoses.Multiply(parentInverse, frame);
+        // Fixed XYZ, R = Rz * Ry * Rx. At gimbal lock fix Z = 0.
+        double cosY = Math.Sqrt(m[0]*m[0] + m[4]*m[4]);
+        double rx = cosY > 1e-12 ? Math.Atan2(m[9], m[10]) : Math.Atan2(-m[6], m[5]);
+        double ry = Math.Atan2(-m[8], cosY);
+        double rz = cosY > 1e-12 ? Math.Atan2(m[4], m[0]) : 0;
+        var matrix = new XElement("Matrix");
+        int index = 0;
+        void Add(string type, double value)
+        {
+            if (value != 0) matrix.Add(new XElement("SCType", new XAttribute("ID", "T" + ++index),
+                new XAttribute("Type", type), new XAttribute("DefaultValue", value)));
+        }
+        Add("TRotateX", rx * (180 / Math.PI));
+        Add("TRotateY", ry * (180 / Math.PI));
+        Add("TRotateZ", rz * (180 / Math.PI));
+        Add("TTranslateX", m[3]);
+        Add("TTranslateY", m[7]);
+        Add("TTranslateZ", m[11]);
+        if (matrix.HasElements) element.Add(matrix);
+    }
+
+    internal static XDocument Build(KinematicTree tree, JsonElement definition, string id, Guid guid)
+    {
+        var schema = new XElement("Schema");
+        var machine = Item(id, "AbstractMachine");
+        machine.SetAttributeValue("Caption", tree.Name);
+        machine.SetAttributeValue("Enabled", "True");
+        var state = new XElement("MachineStateParameters");
+        machine.Add(schema, Value("GUID", guid.ToString("B")), Value("Name", tree.Name),
+            Value("Group", Group(tree)), state);
+        void Metadata(string key, string value) => schema.Add(new XElement("SCType",
+            new XAttribute("ID", key), new XAttribute("Type", "String"),
+            new XAttribute("DefaultValue", value), new XAttribute("Enabled", "False")));
+        Metadata("MechanismFamily", "CNCMachine");
+        // Plain AbstractMachine, as in multichannel CAM schemas. Forcing the editor's
+        // LatheMillingMachine here makes the v19 loader reuse holder #1 for holder #2.
+        if (tree.Group == "Milling") Metadata("MechanismType", "MillingMachine");
+        Metadata("MechanismGuid", guid.ToString("D"));
+        var elements = new Dictionary<string, XElement>();
+        var byId = tree.Nodes.ToDictionary(n => n.Id);
+        int order = 0;
+        foreach (var node in tree.Nodes)
+        {
+            var current = schema;
+            if (node.Parent is { } parentId)
+            {
+                var parent = elements[parentId];
+                var parentInverse = InverseBasis(byId[parentId]);
+                current = Item(node.Id, node.Kind switch
+                {
+                    "tool" => "TToolHolderNode",
+                    "workpiece" => "TWorkpieceHolderNode",
+                    _ => "TMachineAxis"
+                });
+                if (node.Kind == "workpiece")
+                {
+                    var wrapper = Item(node.Id + "WorkpieceWrapper", "TMachineNode");
+                    Frame(wrapper, node, parentInverse);
+                    parent.Add(wrapper);
+                    wrapper.Add(current);
+                }
+                else
+                {
+                    Frame(current, node, parentInverse);
+                    parent.Add(current);
+                }
+            }
+            elements.Add(node.Id, current);
+            if (node.Kind is "linear" or "rotary")
+            {
+                string type = node.Kind == "linear" ? "Linear" : "Rotary";
+                string parameter = node.Id + "Pos";
+                current.Add(Value("Channel", node.Channel), Value("AxisType", type),
+                    Value("ParameterName", parameter), Value("Scale", 1));
+                if (node.Kind == "linear")
+                    current.Add(new XElement("Direction", Value("X", node.Direction[0]),
+                        Value("Y", node.Direction[1]), Value("Z", node.Direction[2])));
+                var axis = Item(parameter, "TMachineStateParameter");
+                axis.Add(Value("Address", node.Address!), Value("Min", node.Min), Value("Max", node.Max),
+                    Value("InitialValue", node.Home), Value("DesignTimeValue", node.Design),
+                    Value("Group", type + "Axis"), Value("Priority", 0), Value("Order", ++order));
+                if (node.Control != "CNC") axis.Add(Value("AxisControl", node.Control));
+                if (node.Increment.HasValue) axis.Add(Value("Incr", node.Increment.Value));
+                if (node.HasBrake) axis.Add(Value("HasBrake", "True"));
+                state.Add(axis);
+            }
+            if (node.Kind is "tool" or "workpiece")
+            {
+                if (node.SpindleAxis != null) current.Add(Value("SpindleParamID", node.SpindleAxis + "Pos"));
+                if (node.HolderType != null) current.Add(Value("HolderType", node.HolderType));
+                if (node.Kind == "tool")
+                {
+                    // N belongs to the Swiss template. Generic workpiece holders have
+                    // neither field; their channel is specified by the submachine.
+                    current.Add(Value("ToolNumber", node.Number), Value("Channel", node.Channel));
+                    string tools = node.ToolType ?? tree.Group switch
+                    {
+                        "Milling" => "MillTool", "Turning" => "LatheCutter", _ => "Both"
+                    };
+                    current.Add(new XElement("SupportedToolTypes",
+                        Value("MillTool", (tools != "LatheCutter").ToString()),
+                        Value("LatheCutter", (tools != "MillTool").ToString())));
+                }
+            }
+            if (node.Image != null)
+                current.Add(Value("ImageFile", $@"Images\{node.Id}.osd"),
+                    new XElement("VisualProperties", new XAttribute("Use3DModelColors", "True"), Value("Visible", "True")));
+        }
+        KinematicSubmachines.Append(machine, tree, definition);
+        return new XDocument(new XElement("SCCollection", new XAttribute("ID", ""), machine));
+    }
+}

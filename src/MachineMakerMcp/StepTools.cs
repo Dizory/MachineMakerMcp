@@ -14,7 +14,7 @@ public static class StepTools
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static readonly StepSession Session = new();
     private const string Manifest = StepSession.Manifest;
-    private const int InspectionLimit = 64 * 1024 * 1024;
+    private const int InspectionLimit = StepWorker.GeneralSourceLimit;
 
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
@@ -32,7 +32,7 @@ public static class StepTools
 
     [McpServerTool(Name = "inspect_step_source", ReadOnly = true, Destructive = false),
      Description("Прочитать локальный STEP до 64 МиБ без конвертера. Возвращает SHA-256 всех байтов, размер, " +
-        "структурные признаки Part 21 и поддержку файла текущим импортом по хешу. " +
+        "структурные признаки Part 21. osdConversionTool относится к своим STEP, importSupported только к контрольному import_step_assembly. " +
         "Счётчики записей не определяют число деталей. Единицы неизвестны. Геометрия не проверяется.")]
     public static async Task<string> InspectStepSource(
         [Description("Абсолютный локальный путь к .step или .stp")] string path,
@@ -49,6 +49,7 @@ public static class StepTools
             return JsonSerializer.Serialize(new
             {
                 schema = "mm.step-source/1", sourceSha256, size = data.Length, profile,
+                osdConversionTool = part21.EntityRecords > 0 ? "convert_step_to_osd" : null,
                 importSupported = profile != null,
                 importBlocker = data.Length > StepWorker.SourceLimit ? "STEP_TOO_LARGE" :
                     profile == null ? "STEP_FIXTURE_REQUIRED" : null,
@@ -179,24 +180,44 @@ public static class StepTools
             throw new McpException("STEP_DIGEST_FORMAT");
     }
 
+    [McpServerTool(Name = "convert_step_to_osd", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("Преобразовать доверенный STEP Part 21 до 64 МиБ в OSD через штатный OSDMaker MachineMaker 19 или 20. " +
+        "Передайте SHA-256 из inspect_step_source. Создаёт отдельный каталог с манифестом и до 256 OSD. " +
+        "Проверьте complete, масштаб и локальные координаты. Для create_kinematic_draft используйте models[].image. " +
+        "Оси и связи задаются отдельно. SprutCAM не запускается.")]
+    public static Task<string> ConvertStepToOsd(
+        [Description("Абсолютный локальный путь к доверенному .step или .stp")] string path,
+        [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
+        CancellationToken cancellationToken = default) =>
+        ImportSource(path, sourceSha256, true, cancellationToken);
+
     [McpServerTool(Name = "import_step_assembly", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Экспериментальный импорт только девяти контрольных STEP на проверенных сборках 19 и 20. " +
         "Поддерживаются Pair, Twin CD и Twin DC в мм, см и м. Манифест и OSD временные до конца сеанса. " +
         "Единицы неизвестны. Для проверки " +
         "передайте manifestPath и layout.manifestSha256 в inspect_machine_layout.")]
-    public static async Task<string> ImportStepAssembly(
+    public static Task<string> ImportStepAssembly(
         [Description("Абсолютный локальный путь к контрольному .step или .stp")] string path,
         [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ImportSource(path, sourceSha256, false, cancellationToken);
+
+    private static async Task<string> ImportSource(string path, string sourceSha256, bool general,
+        CancellationToken cancellationToken)
     {
         ValidateDigest(sourceSha256, cancellationToken);
         await Gate.WaitAsync(cancellationToken);
         try
         {
-            var input = await ReadSource(path, StepWorker.SourceLimit, cancellationToken);
+            var input = await ReadSource(path, general ? InspectionLimit : StepWorker.SourceLimit, cancellationToken);
             if (Digest(input) != sourceSha256) throw new McpException("STEP_DIGEST_MISMATCH");
-            if (!StepWorker.Supports(sourceSha256, input.Length)) throw new McpException("STEP_FIXTURE_REQUIRED");
-            return await Import(input, sourceSha256, Installation(), cancellationToken);
+            if (general)
+            {
+                if (StepPart21.Inspect(input, cancellationToken).EntityRecords == 0)
+                    throw new McpException("STEP_STRUCTURE_FORMAT");
+            }
+            else if (!StepWorker.Supports(sourceSha256, input.Length)) throw new McpException("STEP_FIXTURE_REQUIRED");
+            return await Import(input, sourceSha256, Installation(), general, cancellationToken);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception
             or InvalidDataException or JsonException or ArgumentException)
@@ -218,7 +239,7 @@ public static class StepTools
         throw new McpException("STEP_INSTALLATION_REQUIRED");
     }
 
-    private static async Task ConvertInChild(string job, string scratch, string version, string digest,
+    private static async Task ConvertInChild(string job, string scratch, string version, string digest, bool general,
                                              CancellationToken token)
     {
         var host = Environment.ProcessPath;
@@ -231,7 +252,7 @@ public static class StepTools
         {
             UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
             WorkingDirectory = job, RedirectStandardInput = true, RedirectStandardError = true,
-            RedirectStandardOutput = true, ArgumentList = { assembly, "--step-worker", version, digest }
+            RedirectStandardOutput = true, ArgumentList = { assembly, general ? "--step-osd-worker" : "--step-worker", version, digest }
         };
         foreach (string key in new[] { "TEMP", "TMP", "TMPDIR" }) start.Environment[key] = scratch;
         token.ThrowIfCancellationRequested();
@@ -257,10 +278,10 @@ public static class StepTools
         }
     }
 
-    private static async Task<string> Import(byte[] input, string digest, string version, CancellationToken caller)
+    private static async Task<string> Import(byte[] input, string digest, string version, bool general, CancellationToken caller)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(caller);
-        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        timeout.CancelAfter(TimeSpan.FromSeconds(general ? 180 : 60));
         var token = timeout.Token;
         DirectoryInfo? stage = Directory.CreateTempSubdirectory("MachineMakerStepJob-");
         DirectoryInfo? result = null;
@@ -271,7 +292,7 @@ public static class StepTools
             string source = Path.Combine(job, "pair.step");
             string export = Path.Combine(job, "export");
             await File.WriteAllBytesAsync(source, input, token);
-            await ConvertInChild(job, scratch, version, digest, token);
+            await ConvertInChild(job, scratch, version, digest, general, token);
 
             // Never rerun the converter to validate an export. Even the Box bytes can change.
             foreach (string dir in new[] { stage.FullName, job, export })
@@ -282,34 +303,59 @@ public static class StepTools
             string candidate = Path.Combine(stage.FullName, Manifest);
             File.Move(Path.Combine(export, Manifest), candidate);
             byte[] bytes = await LocalSnapshot.Read(candidate, "STEP_OUTPUT", token);
-            var rebuilt = StepWorker.BuildManifest(job, version, digest);
+            var rebuilt = StepWorker.BuildManifest(job, version, digest, general);
             if (!bytes.AsSpan().SequenceEqual(rebuilt)) throw new McpException("STEP_OUTPUT_INVALID");
-            var (nodes, diagnostics, images, _) = AssemblyTools.CheckStepManifest(bytes);
+            var (nodes, diagnostics, images, occurrences) = AssemblyTools.CheckStepManifest(bytes);
             token.ThrowIfCancellationRequested();
 
             // Only verified images and the exact manifest leave staging. Never return logs, STEP or the raw tree.
             result = Directory.CreateTempSubdirectory("MachineMakerStep-");
+            var models = new List<object>();
             foreach (var (name, expected) in images)
             {
-                byte[] osd = await LocalSnapshot.Read(Path.Combine(export, name), "STEP_OUTPUT", token);
+                byte[] osd = general
+                    ? await LocalSnapshot.Read(Path.Combine(export, name), "STEP_OUTPUT", token, StepWorker.ImageLimit)
+                    : await LocalSnapshot.Read(Path.Combine(export, name), "STEP_OUTPUT", token);
                 if (Digest(osd) != expected) throw new McpException("STEP_OUTPUT_INVALID");
-                await File.WriteAllBytesAsync(Path.Combine(result.FullName, name), osd, token);
+                string destination = Path.Combine(result.FullName, name);
+                if (general)
+                {
+                    var mesh = OsdExchange.Read(osd, token, out _);
+                    models.Add(new
+                    {
+                        nodeId = occurrences.Single(o => o.Model == name).NodeId,
+                        image = new { path = destination, sha256 = expected, allowEmptyAxis = mesh.metadataOnly },
+                        mesh.surfaceVertices, mesh.min, mesh.max, mesh.matrixRowMajor
+                    });
+                }
+                await File.WriteAllBytesAsync(destination, osd, token);
             }
             string path = Path.Combine(result.FullName, Manifest);
             string pin = Digest(bytes);
-            var summary = JsonSerializer.Serialize(new
+            var summary = general ? JsonSerializer.Serialize(new
+            {
+                schema = "mm.step-osd/1", sourceSha256 = digest, manifestPath = path, manifestSha256 = pin,
+                units = "unknown", nodeCount = nodes, modelCount = images.Count, diagnosticCount = diagnostics,
+                complete = diagnostics == 0, models
+            }) : JsonSerializer.Serialize(new
             {
                 manifestPath = path, manifestSha256 = pin, sourceSha256 = digest, temporary = true,
                 units = "unknown", nodeCount = nodes, modelCount = images.Count,
                 diagnosticCount = diagnostics, geometryChecked = false
             });
-            if (Encoding.UTF8.GetByteCount(summary) > 4096) throw new McpException("STEP_RESULT_SIZE");
+            if (Encoding.UTF8.GetByteCount(summary) > (general ? 1024 * 1024 : 4096))
+                throw new McpException("STEP_RESULT_SIZE");
             await RemoveStage(stage);
             stage = null;
             await File.WriteAllBytesAsync(path, bytes, token);
             token.ThrowIfCancellationRequested();
-            images.Add(Manifest, pin);
-            Session.Register(result.FullName, images, digest);
+            // Standalone OSD files survive EOF, like create_kinematic_draft outputs.
+            // Only the original control profiles can enter the Swiss confirmation flow.
+            if (!general)
+            {
+                images.Add(Manifest, pin);
+                Session.Register(result.FullName, images, digest);
+            }
             result = null;
             return summary;
         }
