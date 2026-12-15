@@ -38,7 +38,8 @@ public static partial class OsdTools
     [McpServerTool(Name = "preview_swiss_osd_package", ReadOnly = true, Destructive = false, Idempotent = true),
      Description("Статическая поза неподвижной и поворотной частей ручной B для Swiss Type A (X2 - Y). " +
         "Подавайте исходный пакет mm.assembly/1 в мм при равных углах. Matrix каждого OSD задаёт позу " +
-        "в assembly-zero. До 256 вхождений, первые восемь Snap каждого в системе X1. Без записи и запуска CAM.")]
+        "в assembly-zero. До 256 вхождений, первые восемь Snap каждого в системе X1. Без записи и запуска CAM. " +
+        "При потере точности setup в XML поле xmlPrecisionErrors перечислит причины. Позы рассчитаны без округления.")]
     public static Task<string> PreviewSwissOsdPackage(string path, string manifestSha256,
         [Description("Как в preview_swiss_manual_b. initialDeg, designDeg, centerInX1Mm, thicknessMm.")] JsonElement setup,
         [Description("Объект frame=X1, units=mm, matrixRowMajor из assembly-zero в X1 при равных углах.")]
@@ -80,9 +81,12 @@ public static partial class OsdTools
             manifestSha256, manual.EffectiveDeg, manual.AxisB, placements, document.Diagnostics,
             camVerified = false, motionChecked = false, chChecked = false
         };
-        if (selection is null && head is null) return result;
+        var precisionErrors = new SwissOsdDraft.XmlParameters(setup).PrecisionErrors(manual.Holders).ToArray();
+        if (selection is null && head is null && precisionErrors.Length == 0) return result;
 
         var response = JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web)!.AsObject();
+        if (precisionErrors.Length != 0)
+            response["xmlPrecisionErrors"] = JsonSerializer.SerializeToNode(precisionErrors);
         ResolvedHolders? holders = null;
         if (selection != null)
         {

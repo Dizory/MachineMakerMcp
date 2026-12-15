@@ -50,7 +50,8 @@ public static partial class OsdTools
         [Description(RebaseOrientationsDescription)] bool rebaseOrientations = false,
         [Description(HolderSnapDescription + " В imageSnaps указаны индексы в выходных OSD. " +
             "Проверьте отклонения xmlCandidate перед использованием holderSelection.assemblyArguments " +
-            "для отдельной сборки. В holderSelection.auditInputs указаны хеши и индексы для аудита.")]
+            "для отдельной сборки. При наличии xmlPrecisionErrors поле assemblyArguments равно null. " +
+            "В holderSelection.auditInputs указаны хеши и индексы для аудита.")]
         JsonElement? holderSnaps = null,
         [Description("Добавить swissHead с границами поверхностей и зазором проекций в X1 при начальном угле B. " +
             "В surfaceSeparation значение inconclusive не подтверждает контакт. Без поверхности результат null.")]
@@ -312,7 +313,7 @@ public static partial class OsdTools
             details["holderSelection"] = JsonSerializer.SerializeToNode(new
             {
                 holderSnaps = selection, holders.Points, holders.Localization, holders.ImageSnaps, setup = candidate,
-                assemblyArguments = candidate is null ? null : new
+                assemblyArguments = candidate is null || precisionErrors.Length != 0 ? null : new
                 {
                     path, manifestSha256, setup = candidate, assemblyToX1, bindings,
                     groupByBranch, rebaseTranslations, rebaseOrientations

@@ -375,6 +375,8 @@ public sealed class SwissOsdImageTests
         using var preview = JsonDocument.Parse(await OsdTools.PreviewSwissOsdPackage(package.ManifestPath,
             package.Pin, setup, assemblyToX1, bindings, holderSnaps: holderSnaps));
 
+        Assert.False(preview.RootElement.TryGetProperty("xmlPrecisionErrors", out _));
+        Assert.False(output.Root.TryGetProperty("xmlPrecisionErrors", out _));
         Assert.False(baseline.Root.TryGetProperty("holderSelection", out _));
         Assert.False(baseline.Root.TryGetProperty("assemblyArguments", out _));
         Assert.False(baseline.Root.TryGetProperty("auditInputs", out _));
@@ -413,6 +415,45 @@ public sealed class SwissOsdImageTests
             setup = selectedSetup
         });
         Assert.True(JsonElement.DeepEquals(expectedAssemblyArguments, selection.GetProperty("assemblyArguments")));
+        AssertHolderAuditInputs(output.Root, selection);
+    }
+
+    [Theory]
+    [InlineData(0.1, 8, "SWISS_ANGLE_PRECISION")]
+    [InlineData(0, 0.0005, "SWISS_DIMENSION_PRECISION")]
+    public async Task HolderSnapsKeepPreviewDataButOmitAssemblyArgumentsOnXmlPrecisionLoss(
+        double designDeg, double centerX, string expectedError)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var package = new Package(sharedModel: GroupMember(SourcePose));
+        var setup = JsonSerializer.SerializeToElement(new
+        {
+            initialDeg = 90, designDeg, centerInX1Mm = new[] { centerX, -2, 5 }, thicknessMm = 7
+        });
+        var (_, assemblyToX1) = Inputs(90, 0, false);
+        var bindings = Bindings("fixed");
+        var holderSnaps = HolderSnaps(Fixed, 0, Rotating, 0);
+        using var preview = JsonDocument.Parse(await OsdTools.PreviewSwissOsdPackage(package.ManifestPath,
+            package.Pin, setup, assemblyToX1, bindings, holderSnaps: holderSnaps));
+        using var output = new Output(await OsdTools.CreateSwissOsdImages(package.ManifestPath, package.Pin,
+            setup, assemblyToX1, bindings, holderSnaps: holderSnaps));
+
+        var errors = preview.RootElement.GetProperty("xmlPrecisionErrors");
+        Assert.Equal(expectedError, Assert.Single(errors.EnumerateArray()).GetString());
+        Assert.True(JsonElement.DeepEquals(errors, output.Root.GetProperty("xmlPrecisionErrors")));
+
+        var previewSelection = preview.RootElement.GetProperty("holderSelection");
+        var selection = output.Root.GetProperty("holderSelection");
+        var candidate = selection.GetProperty("localization").GetProperty("xmlCandidate");
+        Assert.Equal(JsonValueKind.Object, candidate.ValueKind);
+        Assert.True(JsonElement.DeepEquals(
+            previewSelection.GetProperty("localization").GetProperty("xmlCandidate"), candidate));
+        var selectedSetup = selection.GetProperty("setup");
+        foreach (var property in setup.EnumerateObject())
+            Assert.True(JsonElement.DeepEquals(property.Value, selectedSetup.GetProperty(property.Name)), property.Name);
+        Assert.True(JsonElement.DeepEquals(candidate.GetProperty("holderPositionsMm"),
+            selectedSetup.GetProperty("holderPositionsMm")));
+        Assert.Equal(JsonValueKind.Null, selection.GetProperty("assemblyArguments").ValueKind);
         AssertHolderAuditInputs(output.Root, selection);
     }
 
