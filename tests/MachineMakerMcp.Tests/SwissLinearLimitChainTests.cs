@@ -14,6 +14,48 @@ public sealed class SwissLinearLimitChainTests
     public void AcceptsMissingY2WhenUnrequested() =>
         Plan("X1", "Y1", "Z1", "X2", "Z2").VerifyChains(Chains() with { Y2 = null });
 
+    [Theory]
+    [InlineData("scale")]
+    [InlineData("inverted")]
+    [InlineData("reversed")]
+    [InlineData("tilted")]
+    [InlineData("missing")]
+    [InlineData("short")]
+    [InlineData("nonfinite")]
+    public void RejectsWrongZ2TravelEvenWithoutExpectedAxes(string mismatch)
+    {
+        var chains = Chains();
+        var z2 = chains.SubSpindle[2];
+        var joint = z2.Joint!;
+        var changed = mismatch switch
+        {
+            "scale" => joint with { Scale = 2 },
+            "inverted" => joint with { Inverted = true },
+            "reversed" => joint with { DirectionInBaseAtHome = [0, 0, 1] },
+            "tilted" => joint with { DirectionInBaseAtHome = [1e-6, 0, -1] },
+            "missing" => joint with { DirectionInBaseAtHome = null! },
+            "short" => joint with { DirectionInBaseAtHome = [0, 0] },
+            "nonfinite" => joint with { DirectionInBaseAtHome = [double.NaN, 0, -1] },
+            _ => throw new ArgumentOutOfRangeException(nameof(mismatch))
+        };
+        chains.SubSpindle[2] = z2 with { Joint = changed };
+        var error = Assert.Throws<McpException>(() => Plan("Z2").VerifyChains(chains));
+        Assert.Equal("SWISS_LINEAR_LIMITS_READBACK", error.Message);
+        Plan("X2").VerifyChains(chains);
+    }
+
+    [Fact]
+    public void DistinguishesX2FromIndependentY2()
+    {
+        var chains = Chains();
+        var x2 = chains.SubSpindle[1];
+        var y2 = chains.Y2![1];
+        chains.SubSpindle[1] = x2 with { Joint = x2.Joint! with { DirectionInBaseAtHome = [1, 0, 0] } };
+        chains.Y2[1] = y2 with { Joint = y2.Joint! with { DirectionInBaseAtHome = [0, 1, 0] } };
+        Assert.Throws<McpException>(() => Plan("X2").VerifyChains(chains));
+        Assert.Throws<McpException>(() => Plan("Y2").VerifyChains(chains));
+    }
+
     [Fact]
     public void RejectsDuplicateRoleOrAddressOutsideTheRequestedBranch()
     {
@@ -48,6 +90,7 @@ public sealed class SwissLinearLimitChainTests
     [InlineData("limits enabled")]
     [InlineData("home")]
     [InlineData("design")]
+    [InlineData("direction")]
     public void RequiresBothSharedBranchesToMatch(string mismatch)
     {
         var chains = Chains();
@@ -68,6 +111,7 @@ public sealed class SwissLinearLimitChainTests
             "limits enabled" => Replace(x1 with { Joint = joint with { LimitsEnabled = false } }),
             "home" => Replace(x1 with { Joint = joint with { Home = 1 } }),
             "design" => Replace(x1 with { Joint = joint with { Design = 1 } }),
+            "direction" => Replace(x1 with { Joint = joint with { DirectionInBaseAtHome = [-1, 0, 0] } }),
             _ => throw new ArgumentOutOfRangeException(nameof(mismatch))
         };
 

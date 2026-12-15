@@ -80,8 +80,9 @@ internal sealed class SwissLinearLimits
             if (path == null || path.Length <= index || path[0]?.Role != "Base" ||
                 path[index - 1]?.Role != parent || role == "Y2" && path.Length != 2 ||
                 path[index] is not { Connection: "Linear", Joint: { Units: "mm", LimitsEnabled: true,
-                    Home: 0, Design: 0 } joint } node || node.Role != role || node.Axis != role ||
-                joint.Min != range.Min || joint.Max != range.Max)
+                    Home: 0, Design: 0, Scale: 1, Inverted: false } joint } node ||
+                node.Role != role || node.Axis != role || joint.Min != range.Min || joint.Max != range.Max ||
+                !MatchesTypeADirection(role, joint.DirectionInBaseAtHome))
                 throw new McpException(ReadbackError);
 
             for (int i = 0; i <= index; i++)
@@ -93,6 +94,20 @@ internal sealed class SwissLinearLimits
                 ids[current.Role] = guid;
             }
         }
+    }
+
+    // Only the new Type A (X2 - Y) skeleton at zero Home and Design, never imported machines.
+    private static bool MatchesTypeADirection(string role, double[]? direction)
+    {
+        if (direction is not [var x, var y, var z]) return false;
+        static bool Near(double value, double expected) => Math.Abs(value - expected) <= 1e-8;
+        return role switch
+        {
+            "X1" or "Y2" => Near(x, 1) && Near(y, 0) && Near(z, 0),
+            "Y1" or "X2" => Near(x, 0) && Near(y, 1) && Near(z, 0),
+            "Z1" or "Z2" => Near(x, 0) && Near(y, 0) && Near(z, -1),
+            _ => false
+        };
     }
 
     internal void VerifyXml(XElement machine)
