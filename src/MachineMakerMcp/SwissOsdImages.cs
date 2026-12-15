@@ -55,6 +55,8 @@ public static partial class OsdTools
         bool checkSeparation = false,
         [Description("От 1 до 4 разных углов B от 0 до 90° включительно, отдельно от checkSeparation=true. " +
             "Вернёт swissHeads с границами и зазорами проекций в X1 в порядке запроса для одной пары OSD. " +
+            "При явных setup.holderPositionsMm поле holders содержит матрицы гнёзд №7 и №11 в X1 " +
+            "по строкам или null при невозможности расчёта. " +
             "Только статические положения. Движение между ними не проверяется.")]
         double[]? swissHeadAnglesDeg = null) => Run(cancellationToken, () =>
             PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, false, null, null, null,
@@ -129,8 +131,11 @@ public static partial class OsdTools
         if (groups.Length != 2) throw new McpException(pairError);
         var holders = selection is null ? null : ResolveHolderSnaps(setup, selection, plan.Placements.Select(p =>
             new HolderOccurrence(p.NodeId, p.Branch, p.ParentId, models[p.Model], p.OsdToX1!)));
+        // The plan also has fallback coordinates. Only report positions supplied by the caller.
+        var explicitHolders = swissHeadAnglesDeg != null && setup.TryGetProperty("holderPositionsMm", out _)
+            ? plan.Setup.Holders : null;
         var heads = checkSeparation || swissHeadAnglesDeg != null
-            ? SwissTools.ImageHeadFrames(setup, plan.Setup, swissHeadAnglesDeg)
+            ? SwissTools.ImageHeadFrames(setup, plan.Setup, swissHeadAnglesDeg, explicitHolders)
                 .Select(frame => new SwissSurfaceProjections(frame)).ToArray()
             : null;
         var copies = new byte[groups.Length][];
@@ -284,12 +289,15 @@ public static partial class OsdTools
                     images.Single(i => i.ParentId == "AxisX1").LocalMatrixRowMajor);
                 var rotatingToX1 = SwissTools.PlaceHeadImage(pose.Second,
                     images.Single(i => i.ParentId == "AxisB").LocalMatrixRowMajor);
-                return JsonSerializer.SerializeToNode(new
+                var result = JsonSerializer.SerializeToNode(new
                 {
                     frame = "X1", units = "mm", angleDeg = pose.Angle, effectiveDeg = pose.Effective,
                     fixedBoundsMm = surfaces.Fixed[0].Limits, rotatingBoundsMm = surfaces.Rotating[0].Limits,
                     surfaceSeparation = surfaces.Measure(fixedToX1, rotatingToX1)
-                }, JsonSerializerOptions.Web)!;
+                }, JsonSerializerOptions.Web)!.AsObject();
+                if (explicitHolders != null)
+                    result["holders"] = JsonSerializer.SerializeToNode(pose.Holders, JsonSerializerOptions.Web);
+                return result;
             }
             if (holders is null) return details;
             // Assembly reuses the pinned source package. Only the audit refers to the two generated images.

@@ -134,9 +134,61 @@ public sealed class SwissOsdImageTests
         {
             using var single = await Create(package, bindings, (int)angles[i], design, checkSeparation: true);
             Assert.Equal(angles[i] - design, heads[i].GetProperty("effectiveDeg").GetDouble());
+            Assert.False(heads[i].TryGetProperty("holders", out _));
             Assert.True(JsonElement.DeepEquals(single.Root.GetProperty("swissHead"), heads[i]),
                 $"Swiss head angle {angles[i]}°");
         }
+    }
+
+    private static readonly SwissTools.HolderPositions Positions = new([2, -3, 4], [-5, 6, 7]);
+
+    [Fact]
+    public async Task ReportsExplicitHolderFramesAtInitialAndRequestedAngles()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var package = new Package();
+        var bindings = Bindings("fixed");
+        using var output = await Create(package, bindings, 90, 90,
+            swissHeadAnglesDeg: [90, 0], positions: Positions);
+        using var single = await Create(package, bindings, 90, 90, checkSeparation: true, positions: Positions);
+
+        Assert.False(single.Root.GetProperty("swissHead").TryGetProperty("holders", out _));
+        Assert.Collection(output.Root.GetProperty("swissHeads").EnumerateArray(),
+            initial => AssertHolderFrames(initial, 90, 0, [0,-1,0,2, -1,0,0,3, 0,0,-1,-2, 0,0,0,1]),
+            requested => AssertHolderFrames(requested, 0, -90, [0,-1,0,2, 0,0,-1,-9, 1,0,0,0, 0,0,0,1]));
+    }
+
+    [Fact]
+    public async Task OverflowAtAnotherAngleKeepsBoundsWithoutInventingHolderPositions()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var package = new Package();
+        using var output = await Create(package, Bindings("fixed"), swissHeadAnglesDeg: [0, 45],
+            positions: new([2, -3, 4], [-1.7e308, 6, 1.7e308]));
+        var heads = output.Root.GetProperty("swissHeads");
+        Assert.Equal(JsonValueKind.Object, heads[0].GetProperty("holders").ValueKind);
+        Assert.Equal(JsonValueKind.Null, heads[1].GetProperty("holders").ValueKind);
+        Assert.Equal(JsonValueKind.Array, heads[1].GetProperty("rotatingBoundsMm").ValueKind);
+    }
+
+    [Fact]
+    public async Task UsesHolderSnapsWithoutReportingExplicitHolderFrames()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var package = new Package();
+        var bindings = Bindings("fixed");
+        var snaps = HolderSnaps(Fixed, 0, Rotating, 0);
+        using var output = await Create(package, bindings, holderSnaps: snaps, swissHeadAnglesDeg: [0, 90]);
+
+        Assert.Equal(JsonValueKind.Object, output.Root.GetProperty("holderSelection").ValueKind);
+        Assert.All(output.Root.GetProperty("swissHeads").EnumerateArray(),
+            head => Assert.False(head.TryGetProperty("holders", out _)));
+        var error = await Assert.ThrowsAsync<McpException>(async () =>
+        {
+            using var conflicting = await Create(package, bindings, holderSnaps: snaps,
+                swissHeadAnglesDeg: [0, 90], positions: Positions);
+        });
+        Assert.Equal("SWISS_HOLDER_SNAP_CONFLICT", error.Message);
     }
 
     [Theory]
@@ -845,9 +897,9 @@ public sealed class SwissOsdImageTests
     private static async Task<Output> Create(Package package, JsonElement bindings,
         int initial = 0, int design = 0, bool groupByBranch = false, bool rebaseTranslations = false,
         bool identityAssembly = false, JsonElement? holderSnaps = null, bool checkSeparation = false,
-        double[]? swissHeadAnglesDeg = null)
+        double[]? swissHeadAnglesDeg = null, SwissTools.HolderPositions? positions = null)
     {
-        var (setup, assemblyToX1) = Inputs(initial, design, identityAssembly);
+        var (setup, assemblyToX1) = Inputs(initial, design, identityAssembly, positions);
         return new Output(await OsdTools.CreateSwissOsdImages(package.ManifestPath, package.Pin,
             setup, assemblyToX1, bindings, groupByBranch: groupByBranch, rebaseTranslations: rebaseTranslations,
             holderSnaps: holderSnaps, checkSeparation: checkSeparation, swissHeadAnglesDeg: swissHeadAnglesDeg));
@@ -856,6 +908,21 @@ public sealed class SwissOsdImageTests
     private static double[] ReadVector(JsonElement vector) =>
         vector.EnumerateArray().Select(value => value.GetDouble()).ToArray();
 
+    private static void AssertHolderFrames(JsonElement head, double angle, double effective, double[] axial11)
+    {
+        Assert.Equal("X1", head.GetProperty("frame").GetString());
+        Assert.Equal("mm", head.GetProperty("units").GetString());
+        Assert.Equal(angle, head.GetProperty("angleDeg").GetDouble());
+        Assert.Equal(effective, head.GetProperty("effectiveDeg").GetDouble());
+        var holders = head.GetProperty("holders");
+        Assert.Equal([0d,0,1,4, -1,0,0,-2, 0,-1,0,3, 0,0,0,1],
+            ReadVector(holders.GetProperty("lathe7")));
+        var actualAxial11 = ReadVector(holders.GetProperty("axial11"));
+        Assert.Equal(axial11.Length, actualAxial11.Length);
+        for (int i = 0; i < axial11.Length; i++)
+            Assert.Equal(axial11[i], actualAxial11[i], precision: 8);
+    }
+
     private static void AssertBounds(JsonElement bounds, double[] min, double[] max)
     {
         Assert.Equal(2, bounds.GetArrayLength());
@@ -863,15 +930,18 @@ public sealed class SwissOsdImageTests
         Assert.Equal(max, ReadVector(bounds[1]));
     }
 
-    private static (JsonElement Setup, JsonElement AssemblyToX1) Inputs(int initial, int design, bool identityAssembly)
+    private static (JsonElement Setup, JsonElement AssemblyToX1) Inputs(int initial, int design, bool identityAssembly,
+        SwissTools.HolderPositions? positions = null)
     {
-        var setup = JsonSerializer.SerializeToElement(new
+        var setup = JsonSerializer.SerializeToNode(new
         {
             initialDeg = initial,
             designDeg = design,
             centerInX1Mm = new[] { 8, -2, 5 },
             thicknessMm = 7
-        });
+        })!.AsObject();
+        if (positions != null)
+            setup["holderPositionsMm"] = JsonSerializer.SerializeToNode(positions, JsonSerializerOptions.Web);
         var assemblyToX1 = JsonSerializer.SerializeToElement(new
         {
             frame = "X1",
@@ -879,7 +949,7 @@ public sealed class SwissOsdImageTests
             matrixRowMajor = identityAssembly ? new[] { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }
                 : new[] { 0,-1,0,10, 1,0,0,20, 0,0,1,30, 0,0,0,1 }
         });
-        return (setup, assemblyToX1);
+        return (JsonSerializer.SerializeToElement(setup), assemblyToX1);
     }
 
     private static JsonElement Bindings(string secondBranch, int count = 2)

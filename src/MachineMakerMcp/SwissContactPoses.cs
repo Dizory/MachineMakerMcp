@@ -38,13 +38,16 @@ public static partial class SwissTools
         }
     }
 
-    internal static ContactFrame[] ImageHeadFrames(JsonElement setup, ManualB initialPose, double[]? angles)
+    internal static ContactFrame[] ImageHeadFrames(JsonElement setup, ManualB initialPose, double[]? angles,
+        HolderPositions? explicitHolders)
     {
         var p = ReadSetup(setup);
-        var geometry = new OsdTools.ContactSetup(p.InitialDeg, p.DesignDeg, p.CenterInX1Mm, p.ThicknessMm);
+        var geometry = new OsdTools.ContactSetup(p.InitialDeg, p.DesignDeg, p.CenterInX1Mm, p.ThicknessMm,
+            explicitHolders);
         // The output OSDs are already node-local. Vary only the joint pose, never the file Matrix.
         return (angles ?? [p.InitialDeg]).Select(angle => angle == p.InitialDeg
-            ? new ContactFrame(initialPose.FixedTransform, initialPose.AxisB, angle, initialPose.EffectiveDeg)
+            ? new ContactFrame(initialPose.FixedTransform, initialPose.AxisB, angle, initialPose.EffectiveDeg,
+                explicitHolders is null ? null : new HolderFrames(initialPose.Lathe7, initialPose.Axial11))
             : HeadFrame(geometry, angle)).ToArray();
     }
 
