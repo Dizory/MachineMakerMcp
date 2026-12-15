@@ -803,6 +803,54 @@ public sealed class SwissContactTests : IDisposable
         Assert.Equal(Math.Sqrt(delta.Sum(value => value * value)), comparison.GetProperty("distanceMm").GetDouble(), 8);
     }
 
+    [Fact]
+    public async Task ComparesBothHeadFilesAndXmlWithTheIndependentPreview()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var xml = SwissPairWithHolders();
+        var (path, digest) = WriteOsdOnlyAudit(xml);
+        string Pin(string name) => OsdTools.Hash(File.ReadAllBytes(Path.Combine(root.FullName, name + ".osd")));
+        var reference = JsonSerializer.SerializeToElement(new
+        {
+            axisX1Sha256 = Pin("x"), axisBSha256 = Pin("b"),
+            setup = new
+            {
+                initialDeg = 0, designDeg = 90, centerInX1Mm = new[] { 12.5, -25.25, 37.75 }, thicknessMm = 10,
+                holderPositionsMm = new { lathe7 = new[] { 6.25, -8.75, 21.5 }, axial11 = new[] { -4.75, 3, 9.25 } }
+            }
+        });
+        async Task<JsonElement> Audit() => JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(
+            path, digest, ["AxisX1", "AxisB"], swissHeadAnglesDeg: [0, 30, 90], expectedSwissHead: reference,
+            expectedImages: [new("AxisX1", Pin("x")), new("AxisB", Pin("b"))]));
+        var response = await Audit();
+        Assert.False(response.GetProperty("complete").GetBoolean()); // No CH.
+        Assert.True(response.GetProperty("headComparison").GetProperty("matches").GetBoolean());
+        Assert.Equal(-60, response.GetProperty("swissHeads")[1].GetProperty("effectiveDeg").GetDouble());
+
+        (path, digest) = WriteOsdOnlyAudit(xml.Replace("21,5", "20").Replace("4,75", "4")
+            .Replace("12.5", "10").Replace("Thickness DefaultValue=\"10\"", "Thickness DefaultValue=\"9\"")
+            .Replace("InitialValue DefaultValue=\"0\"", "InitialValue DefaultValue=\"30\"")
+            .Replace("DesignTimeValue DefaultValue=\"90\"", "DesignTimeValue DefaultValue=\"60\""));
+        WriteOsd("x", B);
+        WriteOsd("b", X);
+        response = await Audit();
+        Assert.True(response.GetProperty("imageComparison").GetProperty("matches").GetBoolean());
+        var comparison = response.GetProperty("headComparison");
+        Assert.False(comparison.GetProperty("matches").GetBoolean());
+        Assert.Equal(["AxisX1", "AxisB", "initialDeg", "designDeg", "thicknessMm", "centerInX1Mm",
+            "lathe7", "axial11"], comparison.GetProperty("differences").EnumerateArray().Select(d => d.GetString()));
+    }
+
+    [Theory]
+    [InlineData("{}", "SWISS_HEAD_REFERENCE")]
+    [InlineData("null", "SWISS_HEAD_REFERENCE")]
+    public async Task RejectsInvalidHeadReferenceBeforeReadingFiles(string input, string error)
+    {
+        var ex = await Assert.ThrowsAsync<McpException>(() => OsdTools.AuditMachineFiles("", "", ["AxisX1"],
+            swissHeadDeg: 0, expectedSwissHead: JsonSerializer.Deserialize<JsonElement>(input)));
+        Assert.Equal(error, ex.Message);
+    }
+
     private static string SwissPairWithHolders()
     {
         const string neutral = """

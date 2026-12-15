@@ -111,7 +111,11 @@ public static partial class OsdTools
         [Description("Прочитать xmlAxisParameters из SwissLathe2ChannelTemplate без расчёта головки, даже при отключённой B. " +
             "Не задавайте углы B или параметры Snap. Статус limits_only означает явные Min и Max без InitialValue. " +
             "Обычная проверка файлов выполняется. Унаследованные значения не подставляются.")]
-        bool swissAxesOnly = false) => Run(cancellationToken, async () =>
+        bool swissAxesOnly = false,
+        [Description("С углом или углами B передайте headReference из create_swiss_osd_images до сборки. " +
+            "headComparison сверит обе поверхности по SHA-256, начальный и проектный углы, центр B, толщину и гнёзда №7 и №11. " +
+            "При пропуске holderPositionsMm ожидаются шаблонные [1,2,3]. На complete результат не влияет.")]
+        JsonElement? expectedSwissHead = null) => Run(cancellationToken, async () =>
     {
         if (requiredBodies is not { Length: > 0 and <= LinksCountLimit } ||
             requiredBodies.Any(id => !ValidParentId(id)) ||
@@ -125,11 +129,13 @@ public static partial class OsdTools
         ValidateSwissHeadAngles(swissHeadAnglesDeg, swissHeadDeg != null);
         if (swissSnapLimit is < 1 or > 32) throw new McpException("SWISS_SNAP_LIMIT");
         if (swissAxesOnly && (swissHeadDeg != null || swissHeadAnglesDeg != null ||
-            swissSnapLimit != null || swissHolderSnaps != null))
+            swissSnapLimit != null || swissHolderSnaps != null || expectedSwissHead != null))
             throw new McpException("SWISS_AXES_MODE_CONFLICT");
-        if ((expectedAxes != null && !swissAxesOnly || swissSnapLimit != null || swissHolderSnaps != null) &&
+        if ((expectedAxes != null && !swissAxesOnly || swissSnapLimit != null || swissHolderSnaps != null ||
+             expectedSwissHead != null) &&
             swissHeadDeg == null && swissHeadAnglesDeg == null)
             throw new McpException("SWISS_HEAD_ANGLE_REQUIRED");
+        var reference = expectedSwissHead is { } preview ? SwissHeadReference.Read(preview) : null;
         var picks = swissHolderSnaps is { } input ? ReadImageSnaps(input, expectedImages) : null;
         var axisSpec = expectedAxes is { } rows ? SwissAxisComparison.ParseXmlExpectations(rows) : null;
 
@@ -233,6 +239,8 @@ public static partial class OsdTools
         // Use the matrices from the exact OSD snapshots reported above. A missing surface has no pose.
         var fixedImage = byParent["AxisX1"].Single().Osd;
         var movingImage = byParent["AxisB"].Single().Osd;
+        if (reference != null)
+            response["headComparison"] = CompareSwissHead(reference, setup, fixedImage, movingImage);
         if (swissHeadAnglesDeg is null)
             response["swissHead"] = AuditHeadPose(setup, heads[0], fixedImage, movingImage, picks);
         else

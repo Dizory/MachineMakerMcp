@@ -60,6 +60,7 @@ public static partial class OsdTools
             "Вернёт swissHeads с границами и зазорами проекций в X1 в порядке запроса для одной пары OSD. " +
             "При явных setup.holderPositionsMm поле holders содержит матрицы гнёзд №7 и №11 в X1 " +
             "по строкам или null при невозможности расчёта. " +
+            "Для двух поверхностей без xmlPrecisionErrors сохраните headReference для expectedSwissHead в audit_machine_files. " +
             "Только статические положения. Движение между ними не проверяется.")]
         double[]? swissHeadAnglesDeg = null) => Run(cancellationToken, () =>
             PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, false, null, null, null,
@@ -328,7 +329,13 @@ public static partial class OsdTools
                 if (swissHeadAnglesDeg is null)
                     details["swissHead"] = Describe(heads[0]);
                 else
+                {
                     details["swissHeads"] = new JsonArray(heads.Select(Describe).ToArray());
+                    if (precisionErrors.Length == 0 && images.All(i => i.Status == "ok"))
+                        details["headReference"] = JsonSerializer.SerializeToNode(new SwissHeadReference(setup,
+                            images.Single(i => i.ParentId == "AxisX1").Sha256,
+                            images.Single(i => i.ParentId == "AxisB").Sha256), SwissTools.Input);
+                }
             }
 
             JsonNode Describe(SwissSurfaceProjections surfaces)
@@ -344,6 +351,11 @@ public static partial class OsdTools
                     fixedBoundsMm = surfaces.Fixed[0].Limits, rotatingBoundsMm = surfaces.Rotating[0].Limits,
                     surfaceSeparation = surfaces.Measure(fixedToX1, rotatingToX1)
                 }, JsonSerializerOptions.Web)!.AsObject();
+                if (images.All(i => i.Status == "ok"))
+                {
+                    result["fixedToX1"] = JsonSerializer.SerializeToNode(fixedToX1);
+                    result["rotatingToX1"] = JsonSerializer.SerializeToNode(rotatingToX1);
+                }
                 if (explicitHolders != null)
                     result["holders"] = JsonSerializer.SerializeToNode(pose.Holders, JsonSerializerOptions.Web);
                 return result;

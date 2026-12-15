@@ -38,6 +38,7 @@ public sealed class SwissOsdImageTests
         Assert.Equal(initial - design, head.GetProperty("effectiveDeg").GetDouble());
         Assert.Equal(-latheX, head.GetProperty("holders").GetProperty("lathe7")[7].GetDouble());
         Assert.Equal(2, images.Root.GetProperty("images").GetArrayLength());
+        Assert.Equal(errors.Length == 0, images.Root.TryGetProperty("headReference", out _));
         Assert.False(images.Root.GetProperty("machineCoreVerified").GetBoolean());
         if (errors.Length == 0)
         {
@@ -153,6 +154,12 @@ public sealed class SwissOsdImageTests
         using var baseline = await Create(package, bindings, 45, design);
         using var output = await Create(package, bindings, 45, design, swissHeadAnglesDeg: angles);
 
+        Assert.False(baseline.Root.TryGetProperty("headReference", out _));
+        var reference = output.Root.GetProperty("headReference");
+        Assert.Equal(design, reference.GetProperty("setup").GetProperty("designDeg").GetInt32());
+        foreach (var name in new[] { "AxisX1", "AxisB" })
+            Assert.Equal(Digest(File.ReadAllBytes(Path.Combine(output.Directory, name + ".osd"))),
+                reference.GetProperty("axis" + name[4..] + "Sha256").GetString());
         Assert.False(output.Root.TryGetProperty("swissHead", out _));
         var heads = output.Root.GetProperty("swissHeads");
         Assert.Equal(angles, heads.EnumerateArray().Select(head => head.GetProperty("angleDeg").GetDouble()));

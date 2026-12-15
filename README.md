@@ -981,6 +981,9 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 3. Передайте `previewArguments` целиком в `preview_swiss_osd_package`. Подготовка не открывает ваш пакет (`headPackageVerified=false`). Предпросмотр проверяет манифест и модели. Сверьте `neutralMatrixRowMajor` обеих деталей и назначение ветвей по `nodeId`.
 4. Передайте `headImageArguments` в `create_swiss_osd_images`. Проверьте положения и зазор при 0°, начальном угле B и 90°. Для начального угла на границе повтор исключён.
 5. После проверки передайте `assemblyArguments` в `assemble_swiss_osd_package`. Сохраните оба каталога до завершения сборки. Не подменяйте исходные модели выходом шага 4, иначе преобразование применится дважды.
+6. Для сверки с предпросмотром добавьте в `headAuditArguments` из шага 5 поле `expectedSwissHead` со значением `headReference` из шага 4. Передайте этот объект в `audit_machine_files`. Эталон доступен при запросе `swissHeadAnglesDeg`, если у обеих деталей есть поверхности и отсутствуют `xmlPrecisionErrors`.
+
+Проверьте `headComparison.matches`. В `differences` перечислены несовпадения по хешам локальных OSD (`AxisX1`, `AxisB`), углам (`initialDeg`, `designDeg`), центру B, толщине и координатам гнёзд №7 и №11. Например, при изменении только проектного угла результат содержит `["designDeg"]`, даже если хеши моделей, пределы и Home совпали. В обоих ответах `swissHeads[].fixedToX1` и `rotatingToX1` показывают матрицы деталей в X1 при запрошенных углах. Сверка независима от `complete` и не проверяет движение в CAM.
 
 Сервер берёт `home` и `design` оси B из `setup.initialDeg` и `setup.designDeg`. Остальные параметры осей задаёт контрольный шаблон. Проверьте их для своего станка. При `usesDefaultHolderPositions=true` обе позиции гнёзд условные, [1, 2, 3] мм. Перед сборкой укажите реальные `holderPositionsMm` и повторите подготовку. Проверочные позы столкновений контрольного станка на вашу геометрию не переносятся.
 
