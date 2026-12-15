@@ -342,8 +342,16 @@ public static partial class SwissTools
     private static Setup ReadSetup(JsonElement setup)
     {
         if (setup.ValueKind != JsonValueKind.Object) throw new McpException("SWISS_B_FORMAT");
-        try { return setup.Deserialize<Setup>(Input) ?? throw new JsonException(); }
+        Setup p;
+        try { p = setup.Deserialize<Setup>(Input) ?? throw new JsonException(); }
         catch (JsonException) { throw new McpException("SWISS_B_FORMAT"); }
+        // Leave out-of-range inputs to the usual range check. Validate both original
+        // numbers before subtraction, even if they round to the same angle.
+        if (p.InitialDeg is >= 0 and <= 90 && p.DesignDeg is >= 0 and <= 90 &&
+            (!SwissAxisComparison.ExactScalar(setup, "initialDeg", p.InitialDeg) ||
+             !SwissAxisComparison.ExactScalar(setup, "designDeg", p.DesignDeg)))
+            throw new McpException(SwissWorker.PrecisionError);
+        return p;
     }
 
     internal static ManualB CalculateManualB(JsonElement setup)

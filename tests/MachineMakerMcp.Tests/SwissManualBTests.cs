@@ -95,6 +95,28 @@ public class SwissManualBTests
         AssertSetupError("SWISS_B_RANGE", setup);
     }
 
+    [Theory]
+    [InlineData("90.000000000000001", "0")]
+    [InlineData("0", "-1e-500")]
+    [InlineData("45.250000000000001", "45.25")]
+    [InlineData("45.25", "45.250000000000001")]
+    public void RejectsRoundedAnglesBeforeTakingTheDifference(string initial, string design)
+    {
+        AssertSetupError("SWISS_ANGLE_PRECISION", $$"""
+            {"initialDeg":{{initial}},"designDeg":{{design}},"centerInX1Mm":[0,0,0],"thicknessMm":1}
+            """);
+    }
+
+    [Fact]
+    public void PreviewAcceptsEquivalentSpellingsWithoutEnforcingXmlPrecision()
+    {
+        using var setup = JsonDocument.Parse("""
+            {"initialDeg":-0.00e-25,"designDeg":100e-3,"centerInX1Mm":[0,0,0],"thicknessMm":1}
+            """);
+        using var preview = JsonDocument.Parse(SwissTools.PreviewSwissManualB(setup.RootElement));
+        Assert.Equal(-0.1, preview.RootElement.GetProperty("effectiveDeg").GetDouble());
+    }
+
     private static JsonDocument Preview(double initial, double design, double[] center, double thickness)
     {
         var setup = JsonSerializer.SerializeToElement(new
