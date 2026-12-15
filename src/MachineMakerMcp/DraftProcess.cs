@@ -49,7 +49,10 @@ internal static class DraftProcess
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
                 ArgumentList = { dll, mode }
             };
-            foreach (var key in new[] { "TEMP", "TMP", "TMPDIR" }) start.Environment[key] = workspace.FullName;
+            // The skeleton receipt must stay directly under TMP. Keep auxiliary TEMP
+            // files in a separate directory that is removed with the private workspace.
+            start.Environment["TMP"] = start.Environment["TMPDIR"] = workspace.FullName;
+            start.Environment["TEMP"] = keepWorkspace ? workspace.FullName : workspace.CreateSubdirectory("temp").FullName;
             using var worker = Process.Start(start) ?? throw new McpException(prefix + "_WORKER_FAILED");
             try
             {
