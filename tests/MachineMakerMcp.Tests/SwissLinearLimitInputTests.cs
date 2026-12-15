@@ -33,6 +33,7 @@ public sealed class SwissLinearLimitInputTests
             """);
         Assert.True(plan.IncludesY2);
         Assert.False(Parse("""[{"role":"X2","min":-0.0E-25,"max":50}]""").IncludesY2);
+        Assert.False(Parse("""[{"role":"Z1","min":-20200e-2,"max":2.0000000000000000000000e1}]""").IncludesY2);
     }
 
     [Theory]
@@ -70,6 +71,9 @@ public sealed class SwissLinearLimitInputTests
     [InlineData("0.0009765625")]   // MachineCore writes zero
     [InlineData("89.9990234375")]  // Single text shortens the value
     [InlineData("1e-500")]         // underflow on the way to Double
+    [InlineData("20.000000000000001")] // rounds to 20 before the check for Single
+    [InlineData("19999999999999999999999999999999e-30")]
+    [InlineData("1000000000.00000001")]
     public void RejectsLossOnEitherBoundary(string value)
     {
         foreach (var (min, max) in new[] { ("-" + value, "20"), ("-10", value) })

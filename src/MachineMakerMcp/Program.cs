@@ -23,6 +23,7 @@ if (args is ["--swiss-worker" or "--swiss-facet-worker" or "--swiss-osd-worker" 
             InvalidDataException { Message: SwissWorker.HolderPrecisionError } or
                 ModelContextProtocol.McpException { Message: SwissWorker.HolderPrecisionError } => SwissWorker.HolderPrecisionError,
             InvalidDataException e when e.Message is EditorBuild.Error or "CAM_PATH_REQUIRED" => e.Message,
+            InvalidDataException e when SwissLinearLimits.IsWorkerError(e.Message) => e.Message,
             System.Text.Json.JsonException or ModelContextProtocol.McpException => "SWISS_DRAFT_PROFILE",
             InvalidDataException => "SWISS_READBACK_FAILED",
             _ => "SWISS_WORKER_FAILED"
