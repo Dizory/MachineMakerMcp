@@ -71,11 +71,14 @@ public static partial class OsdTools
     [McpServerTool(Name = "audit_machine_files", ReadOnly = true, Destructive = false, Idempotent = true),
      Description("Проверить файлы модели по локальному XML. Читает все ImageFile и их CHFileName. " +
         "Для каждого обязательного узла нужны одна ссылка, поверхность OSD и оболочки CH v1. " +
-        "Смотрите complete, requiredBodies и links. Без проверки соответствия формы, кинематики и столкновений.")]
+        "Смотрите complete, requiredBodies и links. Для контрольного Swiss с CH нужны complete=true, " +
+        "imageComparison.matches=true для 10 моделей и xmlAxisComparison.matches=true для 9 осей. " +
+        "Без проверки соответствия формы, кинематики и столкновений.")]
     public static Task<string> AuditMachineFiles(
         [Description("Полный локальный путь к XML станка.")] string path,
         [Description("SHA-256 XML, 64 строчные шестнадцатеричные цифры.")] string sourceSha256,
-        [Description("От 1 до 512 разных ID прямых родителей ImageFile. При отсутствии ID укажите имя элемента, например AxisX1 и AxisB.")]
+        [Description("От 1 до 512 разных ID прямых родителей ImageFile. При отсутствии ID укажите имя элемента, например AxisX1 и AxisB. " +
+            "Пустые оси сохраняйте в expectedImages без включения в requiredBodies.")]
         string[] requiredBodies,
         [Description("Для Swiss Type A можно указать угол ручной B от 0 до 90°. " +
             "Вернёт в swissHead позы, габариты и привязки каждой поверхности в X1. " +
@@ -94,7 +97,9 @@ public static partial class OsdTools
             "Без проверки единиц и кинематики. Результат не влияет на complete.")]
         JsonElement? expectedAxes = null,
         [Description("От 1 до 4 разных углов ручной B от 0 до 90° включительно. Указывайте отдельно от swissHeadDeg. " +
-            "Вернёт swissHeads в порядке запроса по одним и тем же файлам. Только статические положения.")]
+            "Вернёт swissHeads в порядке запроса по одним и тем же файлам. Только статические положения. " +
+            "Для контрольной пары проверьте 0°, 45,25° и 90°, initialDeg=45.25, designDeg=0, " +
+            "effectiveDeg=angleDeg и отсутствие explicitlyDisabled=true. Проектный угол сверяйте отдельно от xmlAxisComparison.")]
         double[]? swissHeadAnglesDeg = null,
         [Description("С swissHeadDeg или swissHeadAnglesDeg. Сколько первых привязок Snap показать на каждой " +
             "половине головки при каждом угле. От 1 до 32, по умолчанию 8.")]

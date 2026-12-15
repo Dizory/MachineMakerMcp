@@ -85,9 +85,17 @@ builder.Services.AddMcpServer(options =>
         "export_osd_to_sc и import_sc_to_osd для сетки без плагинов. При возврате неизменённой геометрии " +
         "передавайте originalPath и originalSha256 для сохранения исходных привязок. " +
         "Для строго проверяемого возврата с поворотом или переносом дополнительно задайте deltaRowMajor. " +
-        "Для оси без геометрии используйте create_osd_package с явным allowEmptyAxis, без конвертации. " +
+        "Сохраняйте пустые оси в дереве. Для OSD только с метаданными укажите allowEmptyAxis=true " +
+        "в соответствующей записи items инструмента create_osd_package. " +
         "Для повторного открытия пакета используйте inspect_osd_package с сохранённым manifestSha256. " +
-        "Указывайте placementFrame только при известной системе координат.";
+        "Указывайте placementFrame только при известной системе координат.\n" +
+        "Для контрольного Swiss Type A с ручной B вызовите prepare_swiss_control_example " +
+        "с splitHead=true и acceptanceSetup=true. Для сборки передайте assemblyArguments целиком " +
+        "в assemble_swiss_osd_package, затем headAuditArguments из сборки в audit_machine_files. " +
+        "Только после успешной сверки осей, моделей и трёх поз контрольного примера передайте " +
+        "controlChPairArguments из сборки в check_ch_pair. Это статическая проверка. " +
+        "Для своих двух OSD используйте splitHead=true и customHead. Сначала передайте previewArguments " +
+        "в preview_swiss_osd_package. Не переносите контрольные позы на другую геометрию.";
 }).WithMessageFilters(filters => filters.AddIncomingFilter(MillingCollisionPairs.HandleInvalidText))
   .WithStdioServerTransport().WithToolsFromAssembly();
 using var host = builder.Build();

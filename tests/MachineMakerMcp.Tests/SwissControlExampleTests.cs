@@ -1,11 +1,48 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using ModelContextProtocol.Client;
 
 namespace MachineMakerMcp.Tests;
 
 public sealed class SwissControlExampleTests
 {
     private const string ManifestPin = "216f5b201474d4660f3b2452bf9c72493904994241c062a8a0ca1cb3bac228d5";
+
+    [Fact]
+    public async Task DiscoversSwissWorkflowWithoutInvokingTools()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var entry = Environment.GetEnvironmentVariable("MM_TEST_SERVER") ?? typeof(OsdTools).Assembly.Location;
+        await using var client = await McpClient.CreateAsync(new StdioClientTransport(new()
+        {
+            Name = "Swiss catalog", Command = "dotnet", Arguments = [entry], WorkingDirectory = Path.GetTempPath()
+        }), cancellationToken: timeout.Token);
+        var tools = (await client.ListToolsAsync(cancellationToken: timeout.Token)).ToDictionary(t => t.Name);
+        var instructions = client.ServerInstructions;
+        Assert.NotNull(instructions);
+        int offset = 0;
+        foreach (var name in new[] { "prepare_swiss_control_example", "assemble_swiss_osd_package",
+                     "audit_machine_files", "check_ch_pair" })
+        {
+            Assert.True(tools.ContainsKey(name));
+            int position = instructions.IndexOf(name, offset, StringComparison.Ordinal);
+            Assert.True(position >= 0, name);
+            offset = position + name.Length;
+        }
+        foreach (var field in new[] { "assemblyArguments", "headAuditArguments", "controlChPairArguments",
+                     "customHead", "preview_swiss_osd_package", "allowEmptyAxis" })
+            Assert.Contains(field, instructions);
+        string? Hint(string tool, string key) => tools[tool].ProtocolTool.InputSchema
+            .GetProperty("properties").GetProperty(key).GetProperty("description").GetString();
+        Assert.Contains("acceptanceSetup", tools["prepare_swiss_control_example"].Description);
+        Assert.Contains("usesDefaultHolderPositions", Hint("prepare_swiss_control_example", "customHead"));
+        Assert.Contains("manifestPath", tools["create_osd_package"].Description);
+        Assert.Contains("allowEmptyAxis", Hint("assemble_swiss_osd_package", "nodeImages"));
+        Assert.Contains("controlChPairUnavailable", tools["assemble_swiss_osd_package"].Description);
+        Assert.Contains("expectedImages", Hint("audit_machine_files", "requiredBodies"));
+        Assert.Contains("designDeg", Hint("audit_machine_files", "swissHeadAnglesDeg"));
+        Assert.Contains("controlChPairArguments", tools["check_ch_pair"].Description);
+    }
 
     [Fact]
     public async Task PreparesPinnedArgumentsAndIndependentTemporaryCopies()

@@ -68,14 +68,14 @@ public static partial class OsdTools
 
     [McpServerTool(Name = "assemble_swiss_osd_package", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Собрать временный Swiss Type A (X2 - Y) из двух частей головки, с возможностью добавить " +
-        "модели шпинделей, основания и линейных осей. " +
+        "модели шпинделей, основания и линейных осей. Для XML задайте MM19_HOME и MM_CAM_EXE от одной установки. " +
         "MachineCore создаёт и читает каркас с контрольными моделями. Ваши модели размещаются отдельно в C#. " +
         "Поле auditArguments содержит стартовые параметры audit_machine_files при наличии тел. " +
         "Если у X1 и B есть поверхности, передайте headAuditArguments в audit_machine_files для проверки " +
         "при 0°, начальном угле B и 90° без повторов. Таблица expectedAxes передаётся при уникальных axis. " +
         "Только для контрольной сборки с CH при B = 45,25° поле controlChPairArguments даёт запрос " +
-        "check_ch_pair для двух статических поз X1 и Y2. Если сверка осей или файлов не прошла, " +
-        "причина указана в controlChPairUnavailable. " +
+        "check_ch_pair для двух статических поз X1 и Y2. Сначала проверьте axisComparison.matches и аудит. " +
+        "При наличии controlChPairUnavailable или отсутствии аргументов остановитесь до проверки пары. " +
         "При подтверждённом Home и совпадении полных строк Y1 и X1 поле basePose можно передать в предпросмотр. " +
         "Финальный комплект XML и OSD не проверен в MachineCore, редакторе и CAM.")]
     public static Task<string> AssembleSwissOsdPackage(
@@ -95,7 +95,7 @@ public static partial class OsdTools
             "frame=axis-local, units=mm. Для пустой оси задайте allowEmptyAxis=true.")] JsonElement? spindleImages = null,
         [Description("Дополнительные модели для Base, X2, Y1, Y2, Z1, Z2. От 1 до 6 объектов " +
             "{role,path,sourceSha256,frame,units,allowEmptyAxis?} с разными ролями. " +
-            "Matrix в локальной системе узла, frame=node-local, units=mm. " +
+            "Matrix в локальной системе узла, frame=node-local, units=mm. Для OSD только с метаданными задайте allowEmptyAxis=true. " +
             "Модель с role=Y2 включает отдельную ветвь в skeleton.kinematicChains.")] JsonElement? nodeImages = null,
         CancellationToken cancellationToken = default,
         [Description(GroupDescription)] bool groupByBranch = false,

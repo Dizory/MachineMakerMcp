@@ -66,6 +66,7 @@ public static partial class OsdTools
 
     [McpServerTool(Name = "create_osd_package", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Собрать до 64 локальных OSD в новый каталог и создать манифест mm.assembly/1 для preview_machine_layout. " +
+        "Для customHead возьмите два OSD в мм в общей системе сборки, передайте manifestPath как path и manifestSha256 без изменений. " +
         "Каждое вхождение можно независимо повернуть и перенести с сохранением Snap. Суммарный размер до 96 МиБ.")]
     public static Task<string> CreatePackage(
         [Description("Массив {path,sourceSha256,allowEmptyAxis?,deltaRowMajor?}. Для пустой оси явно задайте allowEmptyAxis=true. " +

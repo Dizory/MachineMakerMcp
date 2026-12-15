@@ -11,6 +11,7 @@ public static partial class OsdTools
 {
     [McpServerTool(Name = "prepare_swiss_control_example", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Подготовить встроенный пример Swiss Type A с ручной B в новом временном каталоге. " +
+        "Для контрольной сборки с CH задайте только splitHead=true и acceptanceSetup=true. " +
         "Передайте previewArguments в preview_swiss_osd_package, imageArguments в create_swiss_osd_images. " +
         "При splitHead=true передайте headImageArguments в create_swiss_osd_images, чтобы получить обе " +
         "модели, положения гнёзд и зазоры при 0°, начальном угле B и 90° без повторов. " +
@@ -31,12 +32,14 @@ public static partial class OsdTools
         JsonElement? initialDeg = null,
         [Description("Только при splitHead=true. Подготовить assemblyArguments с шестью контрольными ходами, " +
             "согласованными expectedAxes, generateCh=true и позицией смены инструмента (0, −100, 0) мм. " +
-            "Генерация CH начнётся только при отдельном вызове assemble_swiss_osd_package.")]
+            "Генерация CH начнётся только при отдельном вызове assemble_swiss_osd_package. " +
+            "Для контрольной пары X1/Y2 оставьте начальный угол 45,25° и проектный 0°.")]
         bool acceptanceSetup = false,
         [Description("Только при splitHead=true, без initialDeg и measurements. Объект из пяти полей " +
             "path и manifestSha256 пакета create_osd_package в мм, setup с обоими углами B, " +
             "assemblyToX1 и bindings для /Items/0 и /Items/1, одна fixed и одна rotating. " +
-            "Восемь остальных моделей остаются контрольными. Пакет пользователя не открывается.")]
+            "Восемь остальных моделей остаются контрольными. До предпросмотра headPackageVerified=false. " +
+            "При usesDefaultHolderPositions=true уточните координаты гнёзд в setup.holderPositionsMm.")]
         JsonElement? customHead = null) =>
         Run(cancellationToken, () =>
         {
