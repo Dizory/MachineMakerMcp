@@ -1,6 +1,6 @@
 # MachineMakerMcp
 
-Локальный MCP-сервер для MachineMaker 19 и SprutCAM под Windows x64. Работает через stdio. Исследование форматов и кинематики находится в [отдельном репозитории](https://github.com/Dizory/MachineMaker19-Research).
+Локальный MCP-сервер для MachineMaker и SprutCAM под Windows x64. Работает через stdio. Исследование форматов и кинематики находится в [отдельном репозитории](https://github.com/Dizory/MachineMaker19-Research).
 
 ## Вторая бета 0.2.0
 
@@ -12,7 +12,38 @@
 
 ## Пример Swiss Type A для ветки разработки
 
-Для своих моделей см. [замену двух половин головки](#замена-двух-половин-головки-своими-osd).
+Для первого XML с десятью моделями и оболочками используйте [четыре вызова приёмки](#оболочки-ch-и-позиция-смены-инструмента). Для своих моделей см. [замену двух половин головки](#замена-двух-половин-головки-своими-osd).
+
+### Как подключить сборку разработки
+
+Загрузчик из раздела [Установка](#установка) получает подписанную 0.2.0 из `stable`. В ней 58 инструментов. Для примера нужен сервер из `integration/mm-tools-v1`. В этой сборке 60 инструментов, но номер версии пока тот же. Проверьте в `tools/list`, что у `prepare_swiss_control_example` есть параметр `acceptanceSetup`, а у `assemble_swiss_osd_package` есть `generateCh`.
+
+Из корня рабочей копии `integration/mm-tools-v1` в PowerShell с .NET SDK 10 выполните
+
+```powershell
+dotnet restore src/MachineMakerMcp/MachineMakerMcp.csproj --locked-mode
+if ($LASTEXITCODE) { throw "Restore failed" }
+dotnet build src/MachineMakerMcp/MachineMakerMcp.csproj -c Release --no-restore
+if ($LASTEXITCODE) { throw "Build failed" }
+(Resolve-Path -LiteralPath 'src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll').Path
+```
+
+Для отдельного подключения stdio в клиенте MCP укажите команду `dotnet` и единственный аргумент — выведенный абсолютный путь к DLL. Подключение с `Launcher.dll` можно оставить для беты. Для XML задайте в окружении нового сервера два полных локальных пути от одной установки. Пример для версии 19
+
+| Переменная | Значение |
+|---|---|
+| `MM19_HOME` | `C:\ProgramData\Sprut Technology\SprutCAM\Version 19\MachineMaker` |
+| `MM_CAM_EXE` | `C:\Program Files\Sprut Technology\SprutCAM 19\Bin64\sc.exe` |
+
+После изменения окружения перезапустите сервер. Для версии 20 имя `MM19_HOME` сохраняется, замените оба пути. Формирование CH проверено на установках 19.11.0 и 20.4.1. `machine_status` показывает каталог и наличие файлов. Даже при `chMaker=true` совместимость пары CHMaker и VHACD проверяется отдельно при генерации.
+
+| Если сборка остановилась | Что проверить |
+|---|---|
+| `CAM_PATH_REQUIRED` | В окружении сервера указан полный путь к существующему `sc.exe` |
+| `EDITOR_VERSION_READBACK_FAILED` | Сборка редактора распознана по [проверенным файлам](src/MachineMakerMcp/EditorBuild.cs), пути относятся к одной установке |
+| `CH_INSTALLATION_UNSUPPORTED` | Используется Windows x64 и [поддерживаемая пара библиотек](src/MachineMakerMcp/ChWorker.cs) из одной установки |
+
+### Выбор примера
 
 В ветке `integration/mm-tools-v1` инструмент `prepare_swiss_control_example` готовит один из двух синтетических комплектов. Оба используют девять осей и ручную B от 0 до 90°. По умолчанию начальный угол равен 45,25°. Для подготовки достаточно MCP без Python и плагинов.
 
@@ -47,7 +78,7 @@
 
 Чтобы проверить зазор до сборки XML, добавьте `"checkSeparation": true` к `imageArguments` для `create_swiss_osd_images`. Поле `swissHead` покажет начальный угол B, поворот относительно проектного положения и границы обеих сеток в X1 в мм. У раздельной головки при 0° и 90° в `swissHead.surfaceSeparation` получены `status="separated"`, `gapMm=0.5` и `normalInX1=[1,0,0]`. Это зазор между проекциями на указанную ось в одной позе. Статус `inconclusive` означает, что по проверенным направлениям установить зазор не удалось. Контакт при этом остаётся под вопросом. Если у одной из моделей нет поверхности, `surfaceSeparation` равно `null`.
 
-После сборки передайте поля `auditArguments` в `audit_machine_files`. Добавьте `expectedAxes` из `assemblyArguments` и `"swissHeadAnglesDeg": [0, 45.25, 52, 90]`. Без CH значение `complete` останется `false`.
+Для дополнительной проверки кубов после сборки передайте поля `auditArguments` в `audit_machine_files`. Добавьте `expectedAxes` из `assemblyArguments` и `"swissHeadAnglesDeg": [0, 45.25, 52, 90]`. Без CH значение `complete` останется `false`. Для раздельной головки берите готовый `headAuditArguments` без изменения углов.
 
 Только для варианта с кубами добавьте `"swissSnapLimit": 16`. В `swissHeads[1].rotatingSnaps.snapPreview[8].geometry.position` будет первая точка второго поворотного куба при 45,25° в X1, примерно `[52.5, -11.842867, 44.172522]` мм. В `swissHeads[2].surfaceSeparation.gapMm` ожидается зазор по проекции около 0,295 мм. При 90° проекции не позволяют подтвердить зазор. У сеток раздельной головки нет точек Snap.
 
@@ -1145,10 +1176,18 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 #### Оболочки CH и позиция смены инструмента
 
-1. Вызовите `prepare_swiss_control_example` с `{"splitHead":true,"acceptanceSetup":true}`. По умолчанию угол B равен 45,25°. Для другого положения добавьте `initialDeg`. Подготовка создаёт только исходные модели и манифест.
-2. Передайте полученный объект `assemblyArguments` целиком в `assemble_swiss_osd_package`. Этот вызов запускает сборку с MachineMaker и генерацию CH. Границы шести осей в `expectedAxes` уже заполнены для контрольного станка.
-3. Передайте `headAuditArguments` из результата сборки в `audit_machine_files`. Проверьте `axisComparison.matches=true` в сборке и оба признака `complete=true` и `xmlAxisComparison.matches=true` в аудите. В обеих сверках должны участвовать все девять осей.
+1. Вызовите `prepare_swiss_control_example` с `{"splitHead":true,"acceptanceSetup":true}`. Для всех четырёх шагов оставьте начальный угол B равным 45,25° и проектный 0°. Подготовка создаёт только исходные модели и манифест.
+2. Передайте `assemblyArguments` без изменений в `assemble_swiss_osd_package`. В ответе `xmlPath` указывает на XML, а `directory` на временную папку с XML и подкаталогом `Images` с 10 OSD и 10 CH. Держите комплект вместе. Для проверки используйте исходные пути. Проверьте `axisComparison.matches=true` по всем девяти осям.
+3. Передайте `headAuditArguments` из результата сборки в `audit_machine_files`. Проверьте `complete=true`, `imageComparison.matches=true`, `xmlAxisComparison.matches=true`, девять осей и 27 сравнённых полей. Дополнительно сверьте [три положения B](#три-положения-b).
 4. Для контрольного Type A при B = 45,25° после успешной сверки передайте целиком `controlChPairArguments` из ответа шага 2 в `check_ch_pair`. Если этого поля нет, остановитесь и проверьте [условия выдачи аргументов для X1 и Y2](#проверка-пары-x1-и-y2). Не подставляйте позы из другой сборки.
+
+##### Три положения B
+
+В `swissHeads` должны быть три записи в порядке 0°, 45,25° и 90°. В каждой из них проверьте `initialDeg=45.25`, `designDeg=0` и `effectiveDeg=angleDeg`. В `xmlAxisParameters` каждой позы сверьте все девять осей с `expectedAxes`, включая `min`, `max` и `initialValue` относительно `home`. При пропуске оси, статусе кроме `ok`, признаке `explicitlyDisabled=true` или расхождении остановитесь. Поле `xmlAxisComparison` не сравнивает проектный угол. [Проверка в Research](https://github.com/Dizory/MachineMaker19-Research/blob/fd6403dd0ccfef2a9a0009ab3640c4480908ce4a/tools/verify_swiss_split_machine.py#L228-L245) сверяет его отдельно.
+
+Для другого положения можно задать `initialDeg` на шаге 1. В таком случае используйте только первые три шага и углы из своего запроса. Для другой геометрии и проектного угла вычисляйте `effectiveDeg` как `angleDeg − designDeg`. При крайних начальных углах в ответе будут две разные позы.
+
+##### Параметры контрольной сборки
 
 Параметр `acceptanceSetup` по умолчанию выключен. Для него нужны `splitHead=true` и отсутствие `measurements`. При несовместимых параметрах сервер вернёт `SWISS_EXAMPLE_MODE_CONFLICT`. Аргументы предпросмотра и создания изображений остаются прежними.
 
@@ -1486,7 +1525,7 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 ## Установка
 
-Нужны Windows x64, .NET SDK 10, Git с доступом на чтение к этому репозиторию и PowerShell 7.3 или новее. Для чтения OSD требуется установленный MachineMaker 19. Скрипт собирает локальный загрузчик, получает подписанную версию сервера и проверяет её запуск.
+Нужны Windows x64, .NET SDK 10, Git с доступом на чтение к этому репозиторию и PowerShell 7.3 или новее. Скрипт собирает локальный загрузчик, получает подписанную версию сервера и проверяет её запуск. Без MachineMaker можно читать сетку и точки привязки через `inspect_osd_mesh` и `inspect_osd_snaps`. Для `inspect_osd` через MachineCore и сборки станка нужна установка MachineMaker. Для контрольного примера с CH см. [как подключить сборку разработки](#как-подключить-сборку-разработки).
 
 ```powershell
 pwsh -NoProfile -File scripts/Install.ps1
