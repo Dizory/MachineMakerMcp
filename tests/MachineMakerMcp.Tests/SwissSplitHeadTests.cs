@@ -170,11 +170,13 @@ public sealed class SwissSplitHeadTests
 
             var spindles = await OsdTools.ReadSpindleImages(args.GetProperty("spindleImages"), default);
             var nodes = await OsdTools.ReadSwissNodeImages(args.GetProperty("nodeImages"), default);
-            // Stop at the managed preparation step. ReadY2 is a separate worker flag, not part of Plan.
+            // Reading the requested Y2 chain does not imply a write to its limits.
             var job = new SwissControlPair.SkeletonJob(setup, spindles.Length != 0,
                 nodes.Select(image => image.Axis).ToArray(), spec.IncludesY2);
             Assert.True(job.ReadY2);
             var plan = SwissControlPair.Prepare(job, default);
+            Assert.True(plan.ReadY2);
+            Assert.Null(plan.LinearLimits);
             Assert.True(plan.IncludeSpindles);
             Assert.Equal(NodeRoles, plan.NodeRoles);
             Assert.Equal(new[] { ("fixed", "AxisX1"), ("rotating", "AxisB") },

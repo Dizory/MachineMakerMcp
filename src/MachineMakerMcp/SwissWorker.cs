@@ -15,7 +15,8 @@ internal static class SwissWorker
     internal sealed record Plan(double Initial, double Design, double[] Center, double Thickness,
         SwissTools.StepLocalPart[] Parts,
         Dictionary<string, byte[]> Images, SwissTools.ManualB Setup, SwissFacetImages? Facets = null,
-        bool IncludeSpindles = false, string[]? NodeRoles = null);
+        bool IncludeSpindles = false, string[]? NodeRoles = null,
+        SwissLinearLimits? LinearLimits = null, bool ReadY2 = false);
     internal sealed record Receipt(string Directory, string Id, string Guid, SwissNative.ReadBack ReadBack,
         MillingInventory Inventory);
     private static readonly JsonSerializerOptions Strict = new()
@@ -143,9 +144,9 @@ internal static class SwissWorker
         double Initial, double Design, double[] Center, double Thickness, SwissTools.HolderPositions Holders);
 
     internal static Task<Skeleton> CreateSkeleton(JsonElement setup, bool includeSpindles, string[] nodeRoles,
-        bool readY2, CancellationToken cancellationToken)
+        bool readY2, CancellationToken cancellationToken, JsonElement? linearLimitsMm = null)
     {
-        var job = new SwissControlPair.SkeletonJob(setup, includeSpindles, nodeRoles, readY2);
+        var job = new SwissControlPair.SkeletonJob(setup, includeSpindles, nodeRoles, readY2, linearLimitsMm);
         var plan = SwissControlPair.Prepare(job, cancellationToken);
         return DraftProcess.Run(true, job, TimeSpan.FromSeconds(60), cancellationToken, async (text, workspace, token) =>
         {
@@ -215,6 +216,16 @@ internal static class SwissWorker
         });
     }
 
+    internal static Plan PrepareSkeleton(ReadOnlySpan<byte> payload)
+    {
+        var request = JsonSerializer.Deserialize<JsonElement>(payload);
+        var job = request.Deserialize<SwissControlPair.SkeletonJob>(Strict) ?? throw new JsonException();
+        // A JSON null must not silently erase a requested write when binding to JsonElement?.
+        if (job.LinearLimitsMm is null && request.TryGetProperty(nameof(job.LinearLimitsMm), out _))
+            throw new JsonException();
+        return SwissControlPair.Prepare(job, CancellationToken.None);
+    }
+
     internal static async Task Run(string mode)
     {
         using var input = Console.OpenStandardInput();
@@ -222,13 +233,9 @@ internal static class SwissWorker
         int length = await input.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false);
         if (length == buffer.Length) throw new McpException("SWISS_DRAFT_PROFILE");
         Plan plan;
-        bool readY2 = false;
         if (mode == "--swiss-skeleton-worker")
         {
-            var job = JsonSerializer.Deserialize<SwissControlPair.SkeletonJob>(buffer.AsSpan(0, length), Strict)
-                ?? throw new JsonException();
-            plan = SwissControlPair.Prepare(job, CancellationToken.None);
-            readY2 = job.ReadY2;
+            plan = PrepareSkeleton(buffer.AsSpan(0, length));
         }
         else if (mode == "--swiss-osd-worker")
         {
@@ -259,7 +266,8 @@ internal static class SwissWorker
         }
         var readBack = await SwissNative.Save(folder, id, guid, plan.Initial, plan.Design,
             plan.Center, plan.Thickness, plan.Setup, includeChains: mode is "--swiss-osd-worker" or "--swiss-skeleton-worker",
-            includeSpindles: plan.IncludeSpindles, nodeRoles: plan.NodeRoles ?? [], readY2: readY2);
+            includeSpindles: plan.IncludeSpindles, nodeRoles: plan.NodeRoles ?? [], readY2: plan.ReadY2,
+            linearLimits: plan.LinearLimits);
         var inventory = await SwissOutput.Verify(folder, id, guid, readBack.EditorVersion, plan.Initial, plan.Design,
             plan.Center, plan.Thickness, plan.Images, CancellationToken.None, plan.Setup.Holders,
             plan.IncludeSpindles, plan.NodeRoles);
