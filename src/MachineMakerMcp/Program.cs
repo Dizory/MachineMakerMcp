@@ -93,6 +93,9 @@ builder.Services.AddMcpServer(options =>
         "Указывайте placementFrame только при известной системе координат.\n" +
         "Для произвольной схемы задайте явное дерево в preview_machine_kinematics, затем передайте " +
         "тот же definition в create_kinematic_draft. STEP даёт геометрию, связи осей задаются отдельно. " +
+        "Для штатной двухканальной схемы задайте definition.swiss вместо nodes. Для револьвера задайте stations, " +
+        "для съёмного узла equipment. Для проверки пары из pathBodies в заданных позах используйте check_kinematic_path. " +
+        "Промежутки между позами остаются непроверенными. " +
         "Для своего доверенного STEP используйте inspect_step_source и convert_step_to_osd. " +
         "Проверьте единицы и положение деталей до назначения image узлам дерева. Для геометрии в общей " +
         "системе станка задайте image.frame по позе сборки. Для переноса комплекта включите createArchive. " +

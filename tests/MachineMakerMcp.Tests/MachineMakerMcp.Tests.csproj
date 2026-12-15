@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="../../examples/kinematics/split-head.json" LogicalName="kinematics.split-head.json" />
+    <EmbeddedResource Include="../../examples/kinematics/swiss-native.json" LogicalName="kinematics.swiss-native.json" />
     <ProjectReference Include="..\..\src\MachineMakerMcp\MachineMakerMcp.csproj" />
   </ItemGroup>
 

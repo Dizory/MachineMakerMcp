@@ -107,65 +107,66 @@ public static partial class SwissTools
         double toleranceMm, CancellationToken token)
     {
         long remainingWork = 80_000_000;
+        var separation = MeasureContactFrame(first, second, separatedFrame, toleranceMm, token, ref remainingWork);
+        var overlap = MeasureContactFrame(first, second, overlapFrame, toleranceMm, token, ref remainingWork);
+        return (separation, overlap, separation.Status == "separated" && overlap.Status == "overlap");
+    }
+
+    internal static ContactPose MeasureContactFrame(HullContact.Hull[] first, HullContact.Hull[] second,
+        ContactFrame frame, double toleranceMm, CancellationToken token, ref long remainingWork)
+    {
         ContactPart[] Place(HullContact.Hull[] hulls, double[] matrix) =>
             hulls.Select(hull => ContactPart.Create(new HullContact.Hull(
                 hull.Vertices.Select(p => TransformPoint(matrix, p)).ToArray(), hull.Triangles), token)).ToArray();
         try
         {
-            var separation = Measure(separatedFrame);
-            var overlap = Measure(overlapFrame);
-            return (separation, overlap, separation.Status == "separated" && overlap.Status == "overlap");
-
-            ContactPose Measure(ContactFrame frame)
+            // A common translation cannot affect contact. Remove it before placing
+            // either body so small differences survive a remote Base origin.
+            double[] aPose = [.. frame.First], bPose = [.. frame.Second];
+            for (int k = 3; k < 12; k += 4)
             {
-                // A common translation cannot affect contact. Remove it before placing
-                // either body so small differences survive a remote Base origin.
-                double[] aPose = [.. frame.First], bPose = [.. frame.Second];
-                for (int k = 3; k < 12; k += 4)
-                {
-                    bPose[k] -= aPose[k];
-                    aPose[k] = 0;
-                }
-                var stationary = Place(first, aPose);
-                var moving = Place(second, bPose);
-
-                // A separated pair of boxes proves separation of their contents. An overlapping
-                // pair of boxes alone never establishes contact. Test the convex hulls in that case.
-                int tested = 0, skipped = 0, fixedIndex = -1, rotatingIndex = -1;
-                double minimum = double.PositiveInfinity;
-                string status = "separated";
-                for (int i = 0; i < stationary.Length; i++)
-                for (int j = 0; j < moving.Length; j++)
-                {
-                    token.ThrowIfCancellationRequested();
-                    var a = stationary[i];
-                    var b = moving[j];
-                    double gap = a.BoundsGap(b);
-                    if (!double.IsFinite(gap)) throw new McpException("CH_CONTACT_GEOMETRY");
-                    string pairStatus;
-                    if (gap > toleranceMm)
-                    {
-                        pairStatus = "separated";
-                        skipped++;
-                    }
-                    else
-                    {
-                        var result = HullContact.Compare(a.Prepared, b.Prepared, toleranceMm, token, ref remainingWork);
-                        gap = result.ProjectionMm;
-                        pairStatus = result.Status;
-                        tested++;
-                    }
-                    if (gap < minimum)
-                    {
-                        minimum = gap;
-                        status = pairStatus;
-                        fixedIndex = i;
-                        rotatingIndex = j;
-                    }
-                }
-                return new ContactPose(frame.Angle, frame.Effective, frame.First, frame.Second, status, minimum,
-                    fixedIndex, rotatingIndex, tested, skipped);
+                bPose[k] -= aPose[k];
+                aPose[k] = 0;
             }
+            var stationary = Place(first, aPose);
+            var moving = Place(second, bPose);
+
+            // A separated pair of boxes proves separation of their contents. An overlapping
+            // pair of boxes alone never establishes contact. Test the convex hulls in that case.
+            int tested = 0, skipped = 0, fixedIndex = -1, rotatingIndex = -1;
+            double minimum = double.PositiveInfinity;
+            string status = "separated";
+            for (int i = 0; i < stationary.Length; i++)
+            for (int j = 0; j < moving.Length; j++)
+            {
+                token.ThrowIfCancellationRequested();
+                var a = stationary[i];
+                var b = moving[j];
+                double gap = a.BoundsGap(b);
+                if (!double.IsFinite(gap)) throw new McpException("CH_CONTACT_GEOMETRY");
+                string pairStatus;
+                if (gap > toleranceMm)
+                {
+                    pairStatus = "separated";
+                    skipped++;
+                }
+                else
+                {
+                    var result = HullContact.Compare(a.Prepared, b.Prepared, toleranceMm, token, ref remainingWork);
+                    gap = result.ProjectionMm;
+                    pairStatus = result.Status;
+                    tested++;
+                }
+                if (gap < minimum)
+                {
+                    minimum = gap;
+                    status = pairStatus;
+                    fixedIndex = i;
+                    rotatingIndex = j;
+                }
+            }
+            return new ContactPose(frame.Angle, frame.Effective, frame.First, frame.Second, status, minimum,
+                fixedIndex, rotatingIndex, tested, skipped);
         }
         catch (InvalidDataException) { throw new McpException("CH_CONTACT_GEOMETRY"); }
     }
