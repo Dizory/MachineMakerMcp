@@ -219,6 +219,29 @@ public sealed class SwissContactTests : IDisposable
         Assert.False(audit.GetProperty("complete").GetBoolean());
     }
 
+    [Fact]
+    public async Task AuditXmlAxisDisabledY2WithEmptyBlockHasNoImplicitTravel()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string xml = Xml.Replace("</MachineDimensions>", "<Y2Axis DefaultValue='False'/></MachineDimensions>")
+            .Replace("</MachineStateParameters>", "<AxisY2Pos/></MachineStateParameters>");
+        const string expected = """
+            {"role":"Y2","parentRole":"Base","axis":"Y2","connection":"Linear","directionInBaseAtHome":[1,0,0],
+             "units":"mm","min":0,"max":1000,"home":0,"limitsEnabled":true,"control":"Continues"}
+            """;
+        var audit = await AuditSwiss(xml, 0, XmlAxisSpec(expected));
+        var y2 = audit.GetProperty("swissHead").GetProperty("xmlAxisParameters").EnumerateArray()
+            .Single(row => row.GetProperty("axis").GetString() == "Y2");
+        Assert.True(y2.GetProperty("explicitlyDisabled").GetBoolean());
+        AssertXmlAxisUnavailable(y2, "incomplete");
+        var comparison = audit.GetProperty("xmlAxisComparison");
+        Assert.False(comparison.GetProperty("matches").GetBoolean());
+        Assert.Equal(0, comparison.GetProperty("comparedFields").GetInt32());
+        var unresolved = Assert.Single(comparison.GetProperty("unresolved").EnumerateArray());
+        Assert.Equal("Y2", unresolved.GetProperty("axis").GetString());
+        Assert.Equal("incomplete", unresolved.GetProperty("status").GetString());
+    }
+
     [Theory]
     [InlineData("", true)]
     [InlineData("<SCType ID='MachineDimensions'/>", false)]
