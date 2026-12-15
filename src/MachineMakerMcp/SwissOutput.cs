@@ -15,7 +15,8 @@ internal static class SwissOutput
     internal static async Task<MillingInventory> Verify(string folder, string id, string guid, string editorVersion,
         double initial, double design, double[] centerInX1Mm, double thicknessMm,
         IReadOnlyDictionary<string, byte[]> images, CancellationToken token, SwissTools.HolderPositions? holders = null,
-        bool includeSpindles = false, string[]? nodeRoles = null)
+        bool includeSpindles = false, string[]? nodeRoles = null, string[]? chStems = null,
+        SwissHulls.Result[]? hulls = null)
     {
         token.ThrowIfCancellationRequested();
         holders ??= SwissTools.HolderPositions.Default;
@@ -36,7 +37,13 @@ internal static class SwissOutput
             throw new InvalidDataException(Error);
 
         string xml = id + ".xml";
-        string[] imageFiles = stems.Select(stem => stem + ".osd").Order(StringComparer.Ordinal).ToArray();
+        // The skeleton workspace has links but no user geometry. Only the final package carries CH.
+        var generated = (hulls ?? []).ToDictionary(h => h.Model, StringComparer.Ordinal);
+        if (hulls != null && !generated.Keys.ToHashSet(StringComparer.Ordinal)
+            .SetEquals((chStems ?? []).Select(stem => $"Images/{stem}.ch")))
+            throw new InvalidDataException(Error);
+        string[] imageFiles = stems.Select(stem => stem + ".osd")
+            .Concat(generated.Keys.Select(k => k[7..])).Order(StringComparer.Ordinal).ToArray();
         string[] paths = [.. imageFiles.Select(file => "Images/" + file), xml];
         var entries = new MillingInventory.Entry[paths.Length];
         try
@@ -52,7 +59,12 @@ internal static class SwissOutput
                     isXml ? MillingInventory.SmallLimit : MillingInventory.ImageLimit);
                 if (isXml)
                     VerifyXml(saved, id, guid, editorVersion, initial, design, centerInX1Mm, thicknessMm, holders,
-                        includeSpindles, roles, imageFiles.Length);
+                        includeSpindles, roles, stems.Length, chStems);
+                else if (generated.TryGetValue(path, out var hull))
+                {
+                    if (OsdTools.Hash(saved) != hull.Sha256 || OsdTools.Hash(images[path[7..^3]]) != hull.SourceOsdSha256)
+                        throw new InvalidDataException(Error);
+                }
                 else VerifyImage(images[path[7..^4]], saved, token);
                 entries[i] = new(path, saved.Length, Convert.ToHexStringLower(SHA256.HashData(saved)));
             }
@@ -97,7 +109,7 @@ internal static class SwissOutput
 
     private static void VerifyXml(byte[] bytes, string id, string guid, string editorVersion,
         double initial, double design, double[] centerInX1Mm, double thicknessMm, SwissTools.HolderPositions holders,
-        bool includeSpindles, string[] nodeRoles, int imageCount)
+        bool includeSpindles, string[] nodeRoles, int imageCount, string[]? chStems)
     {
         using var buffer = new MemoryStream(bytes, writable: false);
         using var reader = XmlReader.Create(buffer, new XmlReaderSettings
@@ -124,6 +136,7 @@ internal static class SwissOutput
             Default(machine, "GUID") != guid || Default(machine, "Name") != id)
             throw new InvalidDataException(Error);
 
+        SwissHulls.VerifyReferences(root, chStems);
         var schema = Single(machine, "Schema");
         if (Default(schema, "SCType[@ID='MechanismType']") != "SwissType2FBMachine")
             throw new InvalidDataException(Error);

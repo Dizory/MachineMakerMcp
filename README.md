@@ -987,7 +987,7 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 
 ### Сборка временного комплекта Swiss Type A
 
-`assemble_swiss_osd_package(path, manifestSha256, setup, assemblyToX1, bindings, expectedAxes?, spindleImages?, nodeImages?, groupByBranch?, rebaseTranslations?, rebaseOrientations?, linearLimitsMm?)` создаёт XML и модели двух частей головки `Images/AxisX1.osd` и `Images/AxisB.osd` в отдельном каталоге. Дополнительно можно назначить модели шпинделей, основания и линейных осей, всего до десяти OSD. Укажите `MM19_HOME` и `MM_CAM_EXE` от одной установки. CAM не запускается. Пример аргументов для пакета, в котором первой идёт неподвижная часть
+`assemble_swiss_osd_package(path, manifestSha256, setup, assemblyToX1, bindings, expectedAxes?, spindleImages?, nodeImages?, groupByBranch?, rebaseTranslations?, rebaseOrientations?, linearLimitsMm?, generateCh?, toolChangeMm?)` создаёт XML и модели двух частей головки `Images/AxisX1.osd` и `Images/AxisB.osd` в отдельном каталоге. Дополнительно можно назначить модели шпинделей, основания и линейных осей, всего до десяти OSD. Укажите `MM19_HOME` и `MM_CAM_EXE` от одной установки. CAM не запускается. Пример аргументов для пакета, в котором первой идёт неподвижная часть
 
 ```json
 {
@@ -1069,6 +1069,33 @@ dotnet src/MachineMakerMcp/bin/Release/net10.0/MachineMakerMcp.dll
 Изолированный процесс получает только параметры `setup`, признак включения шпинделей и список дополнительных ролей. Он сам создаёт контрольные модели и проверяет каркас в MachineCore. Сервер сверяет результаты повторной загрузки, извлекает исходные байты нового XML и удаляет временный каталог каркаса. В отдельный каталог он записывает этот XML без правок и ваши модели с локальными матрицами.
 
 В ответе `mm.swiss-osd-assembly/1` используйте `directory`, `xmlPath` и `inventory`. Поле `skeleton.machineCoreVerified=true` относится только к каркасу с контрольной парой. Для итогового комплекта проверены ссылки XML, состав каталога и хеши всех файлов. У него `machineCoreVerified=false`. Повторная загрузка с вашей геометрией, проверка движений и столкновений остаются отдельными этапами.
+
+#### Оболочки CH и позиция смены инструмента
+
+Для контрольного станка вызовите `prepare_swiss_control_example({"splitHead":true})`. Добавьте к полученным `assemblyArguments` следующие поля и передайте весь объект в `assemble_swiss_osd_package`. Если сверяете оси с контрольной спецификацией, перенесите указанные границы в соответствующие строки `expectedAxes`. В рабочем проекте задайте собственные ходы и позицию по документации станка.
+
+```json
+{
+  "generateCh": true,
+  "toolChangeMm": { "x1": 0, "z1": -100, "z2": 0 },
+  "linearLimitsMm": [
+    { "role": "X1", "min": -42.5, "max": 75 },
+    { "role": "Y1", "min": -64, "max": 32.5 },
+    { "role": "Z1", "min": -160, "max": 5 },
+    { "role": "X2", "min": -25, "max": 50.125 },
+    { "role": "Y2", "min": -15, "max": 30.25 },
+    { "role": "Z2", "min": -120.5, "max": 20 }
+  ]
+}
+```
+
+При `generateCh=true` MCP создаёт файл CH для каждой модели со статусом `ok`. Оси без поверхности сохраняют OSD без ссылки на CH. Для примера выше ожидаются 21 файл в `inventory` и десять записей в `generatedCh`. В каждой записи есть путь `model`, хеши `sourceOsdSha256` и `sha256`, а также статистика `geometry`. По умолчанию генерация отключена.
+
+Для каждого окончательного OSD сервер запускает отдельный процесс с локальным CHMaker в режиме pmLow. Python и внешние плагины не нужны. Поддержаны проверенные пары CHMaker и VHACD из установок 19.11.0 и 20.4.1 для Windows x64. При несовпадении SHA-256 библиотек возвращается `CH_INSTALLATION_UNSUPPORTED`. На одну модель допускается до 16 МиБ входного OSD и 8 МиБ выходного CH. Проверяются формат, матрицы, хеши и ссылки XML. При ошибке сборка не выдаёт частичный результат.
+
+Передайте `headAuditArguments` в `audit_machine_files`. Для этого примера ожидается `complete=true`. Вершины CH уже учитывают Matrix из OSD. Для `check_ch_pair` задавайте позы родительских узлов. Сама сборка не запускает симуляцию и оставляет `chChecked`, `motionChecked` и `camVerified` равными `false`.
+
+Поле `toolChangeMm` независимо от генерации оболочек. Нужны все три координаты в мм. MCP сверяет их с включёнными ограничениями повторно загруженного каркаса. Выход за предел возвращает `SWISS_TOOL_CHANGE_OUT_OF_RANGE`. Без параметра сохраняется штатная позиция Type A X1 = 40, Z1 = 0, Z2 = 200 мм. Если переданы `linearLimitsMm` и позиция шаблона выходит за пределы, в ответе появится `templateToolChangeOutsideLimits` со списком осей. Проверка координат не учитывает путь инструмента.
 
 #### Ходы линейных осей
 

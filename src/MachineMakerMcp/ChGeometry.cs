@@ -10,6 +10,7 @@ internal sealed class ChGeometry(double[] osdMatrix)
     private readonly List<double[]> vertices = [];
     private readonly List<int[]> triangles = [];
     private bool matrixPending;
+    internal bool MatrixPending => matrixPending;
 
     internal void Matrix(ReadOnlySpan<byte> data, bool inHull)
     {

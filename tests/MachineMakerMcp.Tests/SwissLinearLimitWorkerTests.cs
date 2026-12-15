@@ -33,6 +33,30 @@ public sealed class SwissLinearLimitWorkerTests
 
     public enum Role { X1 }
 
+    [Theory]
+    [InlineData("AxisY2", "AxisX1")]
+    [InlineData("AxisB", "AxisB")]
+    [InlineData("AxisX1", "../AxisB")]
+    public void RejectsUnassignedOrRepeatedHullStems(string first, string second)
+    {
+        var job = new SwissControlPair.SkeletonJob(Setup(), false, [], ChStems: [first, second]);
+        var error = Assert.Throws<InvalidDataException>(() =>
+            SwissWorker.PrepareSkeleton(JsonSerializer.SerializeToUtf8Bytes(job)));
+        Assert.Equal("SWISS_CH_BINDING", error.Message);
+    }
+
+    [Fact]
+    public void SerializesOnlyTheRequestedBodiesAndTheExplicitToolChange()
+    {
+        var position = JsonSerializer.SerializeToElement(new { x1 = 0, z1 = -100, z2 = 0 });
+        var job = new SwissControlPair.SkeletonJob(Setup(), false, ["Y2"],
+            ChStems: ["AxisX1", "AxisB"], ToolChangeMm: position);
+        var plan = SwissWorker.PrepareSkeleton(JsonSerializer.SerializeToUtf8Bytes(job));
+        Assert.Equal(job.ChStems, plan.ChStems);
+        Assert.True(plan.ReadY2);
+        Assert.Equal("X1(0) Z1(-100) Z2(0)", plan.ToolChange!.State);
+    }
+
     public sealed class Mechanism(Joint joint)
     {
         public JointNode GetNodeByNodeType(Role role) => new(role.ToString(), joint);
@@ -117,6 +141,7 @@ public sealed class SwissLinearLimitWorkerTests
     [Theory]
     [InlineData("\"Extra\":true")]
     [InlineData("\"LinearLimitsMm\":null")]
+    [InlineData("\"ToolChangeMm\":null")]
     [InlineData("\"LinearLimitsMm\":[],\"LinearLimitsMm\":[]")]
     [InlineData("\"LinearLimitsMm\":[{\"role\":\"Y2\",\"min\":-15,\"max\":30,\"max\":31}]")]
     public void RejectsMalformedJobFields(string extra)
