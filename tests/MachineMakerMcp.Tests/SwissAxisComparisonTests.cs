@@ -227,6 +227,36 @@ public class SwissAxisComparisonTests
     }
 
     [Theory]
+    [InlineData(""" "min":-45 """, """ "min":-45.000000000000001 """)]
+    [InlineData(""" "max":90 """, """ "max":20.000000000000001 """)]
+    [InlineData(null, """ "home":-1e-500 """)]
+    [InlineData(null, """ "design":12.5000000000000001 """)]
+    [InlineData(null, """ "scale":1.00000000000000001 """)]
+    public void ExpectedJointNumbersRejectLostDecimalValues(string? original, string replacement)
+    {
+        var row = original is null ? WithJointFields(B, replacement) : B.Replace(original.Trim(), replacement.Trim());
+        using var input = JsonDocument.Parse($"[{row}]");
+
+        Assert.Equal("SWISS_EXPECTED_AXES_INVALID",
+            Assert.Throws<McpException>(() => SwissAxisComparison.Parse(input.RootElement)).Message);
+        Assert.Equal("SWISS_EXPECTED_AXES_INVALID",
+            Assert.Throws<McpException>(() => SwissAxisComparison.ParseXmlExpectations(input.RootElement)).Message);
+    }
+
+    [Fact]
+    public void ExpectedJointNumbersAcceptEquivalentDecimalSpellings()
+    {
+        var row = WithJointFields(
+            B.Replace("\"min\":-45", """ "min":-45.000 """)
+                .Replace("\"max\":90", """ "max":9.00e+1 """),
+            """ "home":-0.0,"design":0.1,"scale":100e-2 """);
+        using var input = JsonDocument.Parse($"[{row}]");
+
+        Assert.True(SwissAxisComparison.Parse(input.RootElement).HasUniqueAxisNames);
+        Assert.True(SwissAxisComparison.ParseXmlExpectations(input.RootElement).HasUniqueAxisNames);
+    }
+
+    [Theory]
     [InlineData(""" "home":null """)]
     [InlineData(""" "design":null """)]
     [InlineData(""" "scale":null """)]

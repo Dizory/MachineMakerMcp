@@ -38,7 +38,11 @@ internal sealed class SwissAxisComparison
         const string error = "SWISS_EXPECTED_AXES_INVALID";
         static bool Invalid(string value) => string.IsNullOrWhiteSpace(value) || value.Length > 128 ||
             value.Any(char.IsControl) || value != value.Trim();
-        static bool Finite(double? value) => value is null || double.IsFinite(value.Value);
+        // Scalars are compared for equality. Reject rounding before it can hide a mismatch.
+        // Direction components use a separate geometric tolerance.
+        static bool Exact(JsonElement item, string field, double? value) =>
+            value is null || double.IsFinite(value.Value) &&
+                JsonElement.DeepEquals(item.GetProperty(field), JsonSerializer.SerializeToElement(value.Value));
 
         if (input.ValueKind != JsonValueKind.Array || input.GetArrayLength() is < 1 or > 256)
             throw new McpException(error);
@@ -50,10 +54,12 @@ internal sealed class SwissAxisComparison
                 var row = item.Deserialize<Row>(SwissTools.Input) ?? throw new JsonException();
                 // Only omission skips a check. Explicit null must not silently disable it.
                 if (item.EnumerateObject().Any(p => p.Value.ValueKind == JsonValueKind.Null) ||
-                    !Finite(row.Home) || !Finite(row.Design) || !Finite(row.Scale) ||
+                    !Exact(item, "min", row.Min) || !Exact(item, "max", row.Max) ||
+                    !Exact(item, "home", row.Home) || !Exact(item, "design", row.Design) ||
+                    !Exact(item, "scale", row.Scale) ||
                     Invalid(row.Role) || Invalid(row.ParentRole) || Invalid(row.Axis) || Invalid(row.Connection) ||
-                    Invalid(row.Units) || Invalid(row.Control) || !double.IsFinite(row.Min) ||
-                    !double.IsFinite(row.Max) || row.Min > row.Max || row.DirectionInBaseAtHome.Length != 3 ||
+                    Invalid(row.Units) || Invalid(row.Control) || row.Min > row.Max ||
+                    row.DirectionInBaseAtHome.Length != 3 ||
                     !(Math.Abs(row.DirectionInBaseAtHome.Sum(v => v * v) - 1) <= 1e-8) ||
                     !spec.rows.TryAdd(row.Role, row))
                     throw new McpException(error);
