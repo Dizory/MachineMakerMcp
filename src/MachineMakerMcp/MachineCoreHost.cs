@@ -11,6 +11,7 @@ internal sealed class MachineCoreHost
     private readonly Assembly core;
     internal Assembly Math { get; }
     internal string? EditorVersion { get; }
+    internal string? VerifiedCoreSha256 { get; }
     internal dynamic Assembly { get; set; } = null!;
     internal dynamic Load { get; set; } = null!;
     internal dynamic Save { get; set; } = null!;
@@ -29,8 +30,11 @@ internal sealed class MachineCoreHost
     {
         this.cam = cam;
         var managed = Path.Combine(MachineTools.Root, "MachineMaker_Data", "Managed");
-        core = System.Reflection.Assembly.LoadFrom(Path.Combine(managed, "MachineCore.dll"));
-        EditorVersion = EditorBuild.Identify(MachineTools.Root, core.Location);
+        // Keep the installed file stable across LoadFrom and the digest check.
+        using var file = File.OpenRead(Path.Combine(managed, "MachineCore.dll"));
+        core = System.Reflection.Assembly.LoadFrom(file.Name);
+        EditorVersion = EditorBuild.Identify(MachineTools.Root, core.Location, out var verifiedCore);
+        VerifiedCoreSha256 = verifiedCore;
         Math = System.Reflection.Assembly.LoadFrom(Path.Combine(managed, "MachineCore.Math.dll"));
     }
 

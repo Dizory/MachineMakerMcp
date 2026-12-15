@@ -9,10 +9,11 @@ namespace MachineMakerMcp;
 internal sealed class StepSession
 {
     internal const string Manifest = "pair.mm.json";
+    private const string FacetManifest = "assembly.mm.json";
     private const string Invalid = "STEP_OUTPUT_INVALID";
     private sealed record Package(string Directory, Dictionary<string, string> Files, string SourceSha256, bool Confirmed);
     private readonly Dictionary<string, Package> packages = new(StringComparer.Ordinal);
-    // Output images have no manifest and can never be used as registered STEP inputs.
+    // Managed images, even with a layout manifest, are never registered native STEP inputs.
     private readonly List<StepImageDirectory> imageDirectories = [];
     private int facetBatches;
 
@@ -150,50 +151,143 @@ internal sealed class StepSession
         return await SwissWorker.Create(job, token);
     }
 
-    private sealed record FacetFile(int[] Path, int DefinitionId, int SolidId, string File, string Sha256,
+    internal sealed record FacetFile(int[] Path, int DefinitionId, int SolidId, string File, string Sha256,
         int Size, int TriangleCount);
 
-    internal async Task<string> CreateFacetImages(StepFacets.Result geometry, string sourceSha256,
-        CancellationToken token)
+    private sealed record FacetBatch(List<FacetFile> Files, Dictionary<string, byte[]> Contents,
+        Dictionary<string, string> Hashes, StepFacetPackage.Result? Package);
+
+    private static FacetBatch BuildFacetBatch(StepFacets.Result geometry, string sourceSha256,
+        CancellationToken token, bool includeManifest, List<double[][]>? points = null)
     {
         token.ThrowIfCancellationRequested();
-        if (facetBatches >= 64 || geometry.Parts.Count is < 1 or > 256)
+        if (geometry.Parts.Count is < 1 or > StepFacets.MaxParts)
             throw new McpException("STEP_FACET_LIMIT");
 
-        // Encode the whole batch before writing anything. A late precision error must
-        // not leave a partial directory or register a native import.
         var files = new List<FacetFile>(geometry.Parts.Count);
-        var contents = new List<byte[]>(geometry.Parts.Count);
+        var contents = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var part in geometry.Parts)
         {
-            var bytes = StepFacetImage.Encode(part, token);
+            var vertices = points == null ? null : new double[part.Triangles.Length * 3][];
+            var bytes = StepFacetImage.Encode(part, token, vertices);
+            if (vertices != null) points!.Add(vertices);
             string name = FormattableString.Invariant($"part-{files.Count + 1:D4}.osd");
             files.Add(new(part.Path, part.DefinitionId, part.SolidId, name, Digest(bytes),
                 bytes.Length, part.Triangles.Length));
-            contents.Add(bytes);
+            contents.Add(name, bytes);
         }
 
+        var package = includeManifest
+            ? StepFacetPackage.Build(geometry.Occurrences, files, sourceSha256, token) : null;
+        var hashes = files.ToDictionary(f => f.File, f => f.Sha256, StringComparer.Ordinal);
+        if (package != null)
+        {
+            contents.Add(FacetManifest, package.Bytes);
+            hashes.Add(FacetManifest, Digest(package.Bytes));
+        }
+
+        return new(files, contents, hashes, package);
+    }
+
+    internal static (SwissTools.StepPart[] Parts, int[][] Paths) PrepareSwissFacets(StepFacets.Result geometry,
+        string sourceSha256, string manifestSha256, CancellationToken token)
+    {
+        var (batch, parts) = CheckedSwissBatch(geometry, sourceSha256, manifestSha256, token, collectPoints: true);
+        return (parts, batch.Files.Select(file => file.Path).ToArray());
+    }
+
+    private static (FacetBatch Batch, SwissTools.StepPart[] Parts) CheckedSwissBatch(StepFacets.Result geometry,
+        string sourceSha256, string manifestSha256, CancellationToken token, bool collectPoints)
+    {
+        var points = collectPoints ? new List<double[][]>() : null;
+        var batch = BuildFacetBatch(geometry, sourceSha256, token, includeManifest: true, points: points);
+        if (batch.Hashes[FacetManifest] != manifestSha256)
+            throw new McpException("STEP_MANIFEST_MISMATCH");
+
+        var parts = new SwissTools.StepPart[batch.Files.Count];
+        int index = 0;
+        foreach (var node in batch.Package!.Nodes)
+        {
+            token.ThrowIfCancellationRequested();
+            if (node.Model is not { } model) continue;
+            parts[index] = new(node.NodeId, model, batch.Hashes[model], points?[index] ?? []);
+            index++;
+        }
+        return (batch, parts);
+    }
+
+    internal Task<string> CreateFacetImages(StepFacets.Result geometry, string sourceSha256,
+        CancellationToken token, bool includeManifest)
+    {
+        token.ThrowIfCancellationRequested();
+        if (facetBatches >= 64) throw new McpException("STEP_FACET_LIMIT");
+
+        // Encode the whole batch before writing anything. A late precision error must
+        // not leave a partial directory or register a native import.
+        var (files, contents, hashes, package) = BuildFacetBatch(geometry, sourceSha256, token, includeManifest);
+        return SaveFacets(contents, hashes, includeManifest ? 2048 : 160, token, directory =>
+            package == null ? new
+            {
+                schema = "mm.step-facet-images/1", sourceSha256, units = "mm", geometry.SourceToMm,
+                frame = "assembly-root", converterRun = false, topologyChecked = false,
+                temporary = true, directory, geometry.TriangleCount, images = files
+            } : new
+            {
+                schema = "mm.step-facet-package/1", sourceSha256, units = "mm", geometry.SourceToMm,
+                frame = "assembly-root", converterRun = false, topologyChecked = false,
+                temporary = true, directory, geometry.TriangleCount, images = files,
+                manifestPath = Path.Combine(directory, FacetManifest),
+                manifestSha256 = hashes[FacetManifest], package.Nodes
+            });
+    }
+
+    internal static (SwissTools.StepLocalPlan Plan, SwissFacetImages Images) BuildSwissFacetImages(
+        StepFacets.Result geometry, string sourceSha256, string manifestSha256, JsonElement setup,
+        JsonElement assemblyToX1, JsonElement bindings, CancellationToken token)
+    {
+        var (batch, parts) = CheckedSwissBatch(geometry, sourceSha256, manifestSha256, token, collectPoints: false);
+        var plan = SwissTools.BuildStepLocalPlan(setup, assemblyToX1, bindings, parts);
+        try { return (plan, SwissFacetImages.Build(plan, batch.Files, batch.Contents, token)); }
+        catch (InvalidDataException) { throw new McpException(Invalid); }
+    }
+
+    internal Task<string> CreateSwissFacetImages(StepFacets.Result geometry, string sourceSha256,
+        string manifestSha256, JsonElement setup, JsonElement assemblyToX1, JsonElement bindings,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (facetBatches >= 64) throw new McpException("STEP_FACET_LIMIT");
+        var (plan, result) = BuildSwissFacetImages(geometry, sourceSha256, manifestSha256,
+            setup, assemblyToX1, bindings, token);
+        var hashes = result.Images.ToDictionary(image => image.File, image => image.Sha256, StringComparer.Ordinal);
+        return SaveFacets(result.Contents, hashes, 512, token, directory => new
+        {
+            schema = "mm.swiss-facet-images/1", template = "Type A (X2 - Y)", units = "mm",
+            sourceSha256, manifestSha256, plan.EffectiveDeg, geometry.TriangleCount, temporary = true,
+            directory, result.Images, result.Occurrences, converterRun = false, topologyChecked = false,
+            camVerified = false, motionChecked = false, chChecked = false
+        });
+    }
+
+    private async Task<string> SaveFacets(Dictionary<string, byte[]> contents, Dictionary<string, string> hashes,
+        int maxKiB, CancellationToken token, Func<string, object> describe)
+    {
         StepImageDirectory? output = null;
         try
         {
             token.ThrowIfCancellationRequested();
             output = StepImageDirectory.Create(facets: true);
-            for (int i = 0; i < files.Count; i++)
+            foreach (var (name, bytes) in contents)
             {
                 token.ThrowIfCancellationRequested();
-                var file = files[i];
-                output.Write(file.File, contents[i], file.Sha256);
-                var saved = await Snapshot(Path.Combine(output.Path, file.File), token);
-                if (!saved.AsSpan().SequenceEqual(contents[i])) throw new McpException(Invalid);
+                output.Write(name, bytes, hashes[name]);
+                var saved = await Snapshot(Path.Combine(output.Path, name), token);
+                if (!saved.AsSpan().SequenceEqual(bytes)) throw new McpException(Invalid);
             }
-            CheckEntries(output.Path, files.ToDictionary(f => f.File, f => f.Sha256, StringComparer.Ordinal));
-            var response = JsonSerializer.Serialize(new
-            {
-                schema = "mm.step-facet-images/1", sourceSha256, units = "mm", geometry.SourceToMm,
-                frame = "assembly-root", converterRun = false, topologyChecked = false,
-                temporary = true, directory = output.Path, geometry.TriangleCount, images = files
-            }, JsonSerializerOptions.Web);
-            if (Encoding.UTF8.GetByteCount(response) > 160 * 1024) throw new McpException("STEP_RESULT_SIZE");
+            CheckEntries(output.Path, hashes);
+            var response = JsonSerializer.Serialize(describe(output.Path), JsonSerializerOptions.Web);
+            if (Encoding.UTF8.GetByteCount(response) > maxKiB * 1024)
+                throw new McpException("STEP_RESULT_SIZE");
             token.ThrowIfCancellationRequested();
             imageDirectories.Add(output);
             facetBatches++;

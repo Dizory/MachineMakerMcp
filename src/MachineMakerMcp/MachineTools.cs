@@ -123,7 +123,7 @@ public static class MachineTools
     }
 
     // Validate record boundaries before handing the stream to the native-format reader.
-    static bool IsMetadataOnly(ReadOnlySpan<byte> data, OsdLines? lines = null, CancellationToken token = default)
+    internal static bool IsMetadataOnly(ReadOnlySpan<byte> data, OsdLines? lines = null, CancellationToken token = default)
     {
         if (data[..100].IndexOf("OpenGL stream file (version 2.00)"u8) < 0 ||
             (lines != null && BinaryPrimitives.ReadInt32LittleEndian(data[101..]) != 2))
@@ -165,5 +165,31 @@ public static class MachineTools
             return true;
         if (mode != 0 || primitives == 0) throw new InvalidDataException("Нет завершённой сетки OSD.");
         return false;
+    }
+
+    [McpServerTool(Name = "compare_osd_placement", ReadOnly = true, Destructive = false, Idempotent = true),
+     Description("Сравнить два OSD 2.00 без внешнего ПО. Проверить SHA-256, Matrix, поток, типы и размещение Snap, " +
+        "границы и упорядоченные вершины треугольников после Matrix и округления до float32. " +
+        "Иной порядок треугольников может описывать ту же форму. Схема станка не применяется.")]
+    public static async Task<string> CompareOsdPlacement(
+        [Description("Локальный путь к исходному OSD")] string beforePath,
+        [Description("SHA-256 всех исходных байтов, 64 строчные шестнадцатеричные цифры")] string beforeSha256,
+        [Description("Локальный путь к результату обмена")] string afterPath,
+        [Description("SHA-256 всех байтов результата, 64 строчные шестнадцатеричные цифры")] string afterSha256,
+        CancellationToken cancellationToken = default)
+    {
+        await Gate.WaitAsync(cancellationToken);
+        try
+        {
+            var before = await OsdTools.Snapshot(beforePath, beforeSha256, cancellationToken);
+            var after = await OsdTools.Snapshot(afterPath, afterSha256, cancellationToken);
+            return OsdExchange.Compare(before, after, cancellationToken);
+        }
+        catch (InvalidDataException) { throw new McpException("OSD_INVALID"); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        { throw new McpException("OSD_NOT_FOUND"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        { throw new McpException("OSD_READ_FAILED"); }
+        finally { Gate.Release(); }
     }
 }

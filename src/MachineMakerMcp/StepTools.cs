@@ -81,7 +81,8 @@ public static class StepTools
         ProcessAssembly(path, sourceSha256, Operation.Placements, cancellationToken);
 
     [McpServerTool(Name = "inspect_step_facets", ReadOnly = true, Destructive = false),
-     Description("Прочитать треугольники FACETED_BREP в конечных вхождениях поддерживаемой STEP-сборки " +
+     Description("Получить треугольники из треугольных и выпуклых плоских четырёхугольных граней FACETED_BREP " +
+        "в конечных вхождениях поддерживаемой STEP-сборки " +
         "без конвертера. Возвращает вершины в системе корня в мм. Укажите SHA-256 из inspect_step_source. " +
         "Масштаб и поза уже учтены. Топология тела и соответствие OSD не проверяются.")]
     public static Task<string> InspectStepFacets(
@@ -90,8 +91,18 @@ public static class StepTools
         CancellationToken cancellationToken = default) =>
         ProcessAssembly(path, sourceSha256, Operation.Facets, cancellationToken);
 
+    [McpServerTool(Name = "inspect_step_facet_metrics", ReadOnly = true, Destructive = false, Idempotent = true),
+     Description("Измерить каждое вхождение FACETED_BREP в корне сборки STEP без записи OSD. " +
+        "Габариты в мм, площадь в мм², рёбра исходных контуров по ID точек. Ориентированный объём в мм³ " +
+        "доступен только при согласованных парах рёбер. Замкнутость тела не подтверждается.")]
+    public static Task<string> InspectStepFacetMetrics(
+        [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
+        [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
+        CancellationToken cancellationToken = default) =>
+        ProcessAssembly(path, sourceSha256, Operation.FacetMetrics, cancellationToken);
+
     [McpServerTool(Name = "create_step_facet_images", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Записать временные OSD из треугольных граней STEP без нативного конвертера. " +
+     Description("Записать временные OSD из треугольников и выпуклых плоских четырёхугольников STEP без нативного конвертера. " +
         "Передайте SHA-256 из inspect_step_source. Один файл на конечное вхождение, до 256 файлов. " +
         "Вершины уже в мм в системе корня, Matrix единичная. Скопируйте нужные файлы до конца сеанса. " +
         "Топология и пригодность для симуляции не проверены.")]
@@ -101,17 +112,23 @@ public static class StepTools
         CancellationToken cancellationToken = default) =>
         ProcessAssembly(path, sourceSha256, Operation.FacetImages, cancellationToken);
 
-    private enum Operation { Structure, Placements, Facets, FacetImages }
+    [McpServerTool(Name = "create_step_facet_package", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("Подготовить временные OSD и mm.assembly/1 из треугольников и выпуклых плоских четырёхугольников STEP без конвертера. " +
+        "Укажите SHA-256 из inspect_step_source. Вершины уже в мм в системе сборки. " +
+        "Для проверки компоновки передайте manifestPath, layout.manifestSha256 и привязки по nodeId. " +
+        "Скопируйте нужные файлы до конца сеанса. Топология тела и движения не проверяются.")]
+    public static Task<string> CreateStepFacetPackage(
+        [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
+        [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
+        CancellationToken cancellationToken = default) =>
+        ProcessAssembly(path, sourceSha256, Operation.FacetPackage, cancellationToken);
 
-    private static async Task<string> ProcessAssembly(string path, string sourceSha256, Operation operation,
-        CancellationToken cancellationToken)
-    {
-        ValidateDigest(sourceSha256, cancellationToken);
-        await Gate.WaitAsync(cancellationToken);
-        try
+    private enum Operation { Structure, Placements, Facets, FacetMetrics, FacetImages, FacetPackage }
+
+    private static Task<string> ProcessAssembly(string path, string sourceSha256, Operation operation,
+        CancellationToken cancellationToken) =>
+        WithCheckedSource(path, sourceSha256, cancellationToken, async input =>
         {
-            var input = await ReadSource(path, InspectionLimit, cancellationToken);
-            if (Digest(input) != sourceSha256) throw new McpException("STEP_DIGEST_MISMATCH");
             if (operation == Operation.Structure)
                 return StepPart21.Parse(input, cancellationToken).Serialize(sourceSha256, cancellationToken);
             if (operation == Operation.Placements)
@@ -121,8 +138,34 @@ public static class StepTools
                 return model.Resolve(tree, cancellationToken).Serialize(sourceSha256);
             }
             var geometry = StepPart21.ReadFacets(input, cancellationToken);
-            return operation == Operation.Facets ? geometry.Serialize(sourceSha256)
-                : await Session.CreateFacetImages(geometry, sourceSha256, cancellationToken);
+            if (operation == Operation.Facets) return geometry.Serialize(sourceSha256);
+            if (operation == Operation.FacetMetrics)
+                return JsonSerializer.Serialize(new
+                {
+                    schema = "mm.step-facet-metrics/1",
+                    sourceSha256,
+                    units = "mm",
+                    geometry.SourceToMm,
+                    frame = "assembly-root",
+                    converterRun = false,
+                    topologyChecked = false,
+                    geometry.TriangleCount,
+                    parts = geometry.Parts.Select(part => StepFacetMetrics.Measure(part, cancellationToken)).ToArray()
+                }, JsonSerializerOptions.Web);
+            return await Session.CreateFacetImages(geometry, sourceSha256, cancellationToken,
+                includeManifest: operation == Operation.FacetPackage);
+        });
+
+    private static async Task<string> WithCheckedSource(string path, string sourceSha256,
+        CancellationToken cancellationToken, Func<byte[], Task<string>> process)
+    {
+        ValidateDigest(sourceSha256, cancellationToken);
+        await Gate.WaitAsync(cancellationToken);
+        try
+        {
+            var input = await ReadSource(path, InspectionLimit, cancellationToken);
+            if (Digest(input) != sourceSha256) throw new McpException("STEP_DIGEST_MISMATCH");
+            return await process(input);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException)
         { throw new McpException("STEP_READ_FAILED"); }
@@ -326,6 +369,65 @@ public static class StepTools
         "matrixRowMajor из 16 чисел по строкам. Исходные размещения уже учтены в вершинах OSD.";
     private const string SwissBindings = "Массив объектов с nodeId и branch (fixed или rotating). " +
         "Назначьте каждое вхождение ровно один раз.";
+
+    [McpServerTool(Name = "preview_swiss_facet_placements", ReadOnly = true, Destructive = false, Idempotent = true),
+     Description("Статически разместить треугольные детали STEP на неподвижной и поворотной частях Swiss " +
+        "Type A (X2 - Y). Восстанавливает комплект в памяти и сверяет оба хеша до привязок. " +
+        "Возвращает позы и вершины в X1 и локальные матрицы для AxisX1 и AxisB. " +
+        "Без записи файлов, конвертера и проверки движений в CAM.")]
+    public static Task<string> PreviewSwissFacetPlacements(
+        [Description("Абсолютный локальный путь к исходному .step или .stp до 64 МиБ")] string path,
+        [Description("SHA-256 исходных байтов STEP из create_step_facet_package")] string sourceSha256,
+        [Description("Проверенный manifestSha256 из того же комплекта create_step_facet_package")] string manifestSha256,
+        [Description(SwissSetup)] JsonElement setup, [Description(SwissPose)] JsonElement assemblyToX1,
+        [Description(SwissBindings)] JsonElement bindings, CancellationToken cancellationToken = default)
+    {
+        ValidateDigest(manifestSha256, cancellationToken);
+        return WithCheckedSource(path, sourceSha256, cancellationToken, input =>
+        {
+            var geometry = StepPart21.ReadFacets(input, cancellationToken);
+            var (parts, paths) = StepSession.PrepareSwissFacets(geometry, sourceSha256, manifestSha256, cancellationToken);
+            return Task.FromResult(SwissTools.PreviewFacets(setup, assemblyToX1, bindings, sourceSha256,
+                manifestSha256, parts, paths, geometry.TriangleCount, cancellationToken));
+        });
+    }
+
+    [McpServerTool(Name = "create_swiss_facet_images", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("Записать по одному временному OSD для каждой непустой ветви AxisX1 и AxisB из треугольного STEP. " +
+        "Как в preview_swiss_facet_placements. Матрицы уже записаны в локальных координатах родителей. " +
+        "Скопируйте нужные файлы до окончания сеанса. Без конвертера, XML станка и проверки движений в CAM.")]
+    public static Task<string> CreateSwissFacetImages(
+        [Description("Абсолютный локальный путь к исходному .step или .stp до 64 МиБ")] string path,
+        [Description("SHA-256 исходных байтов STEP из create_step_facet_package")] string sourceSha256,
+        [Description("Проверенный manifestSha256 из того же комплекта create_step_facet_package")] string manifestSha256,
+        [Description(SwissSetup)] JsonElement setup, [Description(SwissPose)] JsonElement assemblyToX1,
+        [Description(SwissBindings)] JsonElement bindings, CancellationToken cancellationToken = default)
+    {
+        ValidateDigest(manifestSha256, cancellationToken);
+        return WithCheckedSource(path, sourceSha256, cancellationToken, input =>
+            Session.CreateSwissFacetImages(StepPart21.ReadFacets(input, cancellationToken), sourceSha256,
+                manifestSha256, setup, assemblyToX1, bindings, cancellationToken));
+    }
+
+    [McpServerTool(Name = "create_swiss_facet_draft", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("Записать временный черновик Swiss Type A (X2 - Y) через MachineCore. Только эталон " +
+        "pair-distinct.step. Задайте жёсткую позу сборки в X1 при равных углах и назначьте все три " +
+        "вхождения, хотя бы одно на каждую ветвь. В setup можно добавить holderPositionsMm с тройками " +
+        "lathe7 и axial11 в локальных координатах соответствующих блоков, по умолчанию обе [1,2,3] мм. " +
+        "Центр B в X1 и положительная толщина в мм " +
+        "должны точно сохраняться в XML, оба угла от 0 до 90° в Single и XML. Без проверки в CAM и редакторе.")]
+    public static Task<string> CreateSwissFacetDraft(
+        [Description("Абсолютный локальный путь к эталонному pair-distinct.step, 5778 байт")] string path,
+        [Description("SHA-256 исходных байтов STEP из create_step_facet_package")] string sourceSha256,
+        [Description("Проверенный manifestSha256 из того же комплекта create_step_facet_package")] string manifestSha256,
+        [Description(SwissSetup)] JsonElement setup, [Description(SwissPose)] JsonElement assemblyToX1,
+        [Description(SwissBindings)] JsonElement bindings, CancellationToken cancellationToken = default)
+    {
+        ValidateDigest(manifestSha256, cancellationToken);
+        return WithCheckedSource(path, sourceSha256, cancellationToken, input =>
+            SwissWorker.CreateFacet(new SwissFacetDraft.Job(input, sourceSha256, manifestSha256, setup,
+                assemblyToX1, bindings), cancellationToken));
+    }
 
     [McpServerTool(Name = "preview_swiss_step_placements", ReadOnly = true, Destructive = false, Idempotent = true),
      Description("Статически разместить детали подтверждённой STEP-сборки в X1 для Swiss Type A (X2 - Y). " +

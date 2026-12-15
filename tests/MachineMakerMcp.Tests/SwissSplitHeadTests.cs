@@ -1,0 +1,189 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using ModelContextProtocol;
+
+namespace MachineMakerMcp.Tests;
+
+public sealed class SwissSplitHeadTests
+{
+    private const string ManifestPin = "ce821b43ce21520680463baff09890a0e4b134e2527adaad702fa48ce6f80237";
+    private static readonly string[] HeadFiles = ["part-0001.osd", "part-0002.osd"];
+    private static readonly string[] SpindleAxes = ["C1", "C2"];
+    private static readonly string[] NodeRoles = ["Base", "X2", "Y1", "Y2", "Z1", "Z2"];
+    private static readonly Dictionary<string, string> ImagePins = new()
+    {
+        ["C1"] = "ccfdcab2839932d53b3c0e4e1212e6bdaa26aeb4c98a69c091c2fb729d188996",
+        ["C2"] = "454bc477a388ad881782af3e96d90c0c040899876a78b51b3e1bf9610e9ae067",
+        ["Base"] = "9891084b3f7a4fd015ac084c6a324970bab6869dcdb8d2e830628d6e8867fc31",
+        ["X2"] = "95499eda28dda443a30083cce3142bf948514b2c6c251f1d6e863fd723e4430f",
+        ["Y1"] = "41b99d7bac786e426c5d53283144083b88f90a75e9259c62ecea674f9c2dd8e2",
+        ["Y2"] = "954d952dcbb829a16409773a57e3a99b06c1ab76face4993d6feecc4cceb574a",
+        ["Z1"] = "683c9635b8fbf3be32b90490952901e336a226e7a894027c98ad4cda9417ac3f",
+        ["Z2"] = "1031b298fe446c333d390e54df70e20917d9ae13784bd5c0323ad525be8ccb13"
+    };
+
+    [Theory]
+    [InlineData(null, 45.25)]
+    [InlineData("0", 0d)]
+    [InlineData("37.5", 37.5)]
+    [InlineData("90", 90d)]
+    public async Task PreparesPinnedSplitHeadPackageAndArguments(string? initialDegJson, double expectedInitialDeg)
+    {
+        string temp = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+        var existing = Directory.GetDirectories(temp, "MachineMakerSwissImages-*")
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        using var initialDeg = initialDegJson is null ? null : JsonDocument.Parse(initialDegJson);
+        using var document = JsonDocument.Parse(initialDeg is null
+            ? await OsdTools.PrepareSwissControlExample(splitHead: true)
+            : await OsdTools.PrepareSwissControlExample(splitHead: true, initialDeg: initialDeg.RootElement));
+        var result = document.RootElement;
+        string directory = ReadString(result, "directory");
+        Assert.True(Path.IsPathFullyQualified(directory), directory);
+        directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        Assert.Equal(temp, Path.GetDirectoryName(directory), StringComparer.OrdinalIgnoreCase);
+        Assert.StartsWith("MachineMakerSwissImages-", Path.GetFileName(directory), StringComparison.Ordinal);
+        Assert.False(existing.Contains(directory), directory);
+        Assert.False(File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint), directory);
+
+        string[] names = ["assembly.mm.json", .. HeadFiles, .. SpindleAxes.Concat(NodeRoles).Select(id => id + ".osd")];
+        string manifest = Path.Combine(directory, "assembly.mm.json");
+        try
+        {
+            Assert.Equal("mm.swiss-control-example/1", ReadString(result, "schema"));
+            Assert.True(result.GetProperty("temporary").GetBoolean());
+            Assert.NotEmpty(ReadString(result, "source"));
+            Assert.Equal(ManifestPin, ReadString(result, "manifestSha256"));
+            foreach (string flag in new[] { "machineCoreVerified", "camVerified", "editorVerified", "motionChecked", "chChecked" })
+                Assert.False(result.GetProperty(flag).GetBoolean(), flag);
+            Assert.Equal(names.Order(StringComparer.Ordinal),
+                Directory.GetFileSystemEntries(directory).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+
+            Assert.Equal(ManifestPin, HashFile(manifest));
+            using var manifestDocument = JsonDocument.Parse(File.ReadAllBytes(manifest));
+            var models = manifestDocument.RootElement.GetProperty("models").EnumerateArray().ToArray();
+            Assert.Equal(HeadFiles, models.Select(model => ReadString(model, "path")));
+            foreach (var model in models)
+                Assert.Equal(ReadString(model, "sha256"), HashFile(Path.Combine(directory, ReadString(model, "path"))));
+
+            foreach (string field in new[] { "previewArguments", "imageArguments", "assemblyArguments" })
+            {
+                var args = result.GetProperty(field);
+                Assert.Equal(manifest, ReadString(args, "path"), StringComparer.OrdinalIgnoreCase);
+                Assert.Equal(ManifestPin, ReadString(args, "manifestSha256"));
+                Assert.False(args.TryGetProperty("groupByBranch", out _), field);
+                Assert.False(args.TryGetProperty("rebaseTranslations", out _), field);
+                Assert.Equal(new[] { ("/Items/0", "fixed"), ("/Items/1", "rotating") },
+                    args.GetProperty("bindings").EnumerateArray()
+                        .Select(binding => (ReadString(binding, "nodeId"), ReadString(binding, "branch")))
+                        .OrderBy(binding => binding.Item1, StringComparer.Ordinal));
+
+                var setup = args.GetProperty("setup");
+                Assert.Equal(expectedInitialDeg, setup.GetProperty("initialDeg").GetDouble());
+                Assert.Equal(0d, setup.GetProperty("designDeg").GetDouble());
+                Assert.Equal(10d, setup.GetProperty("thicknessMm").GetDouble());
+                Assert.Equal(new[] { 12.5, -25.25, 37.75 }, ReadVector(setup, "centerInX1Mm"));
+                var holders = setup.GetProperty("holderPositionsMm");
+                Assert.Equal(new[] { 9.25, -40.25, 7.25 }, ReadVector(holders, "lathe7"));
+                Assert.Equal(new[] { -32d, -5.25, -1.5 }, ReadVector(holders, "axial11"));
+
+                var transform = args.GetProperty("assemblyToX1");
+                Assert.Equal("X1", ReadString(transform, "frame"));
+                Assert.Equal("mm", ReadString(transform, "units"));
+                Assert.Equal(new[] { 1d, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 },
+                    ReadVector(transform, "matrixRowMajor"));
+            }
+
+            var assembly = result.GetProperty("assemblyArguments");
+            var axes = assembly.GetProperty("expectedAxes").EnumerateArray().ToArray();
+            Assert.Equal(new[] { "B", "C1", "C2", "X1", "X2", "Y1", "Y2", "Z1", "Z2" },
+                axes.Select(axis => ReadString(axis, "axis")).Order(StringComparer.Ordinal));
+            var head = Assert.Single(axes, axis => ReadString(axis, "axis") == "B");
+            Assert.Equal("X1", ReadString(head, "parentRole"));
+            Assert.Equal("Manual", ReadString(head, "control"));
+            Assert.Equal(expectedInitialDeg, head.GetProperty("home").GetDouble());
+            Assert.Equal(90d, head.GetProperty("max").GetDouble());
+
+            using var referenceStream = typeof(OsdTools).Assembly.GetManifestResourceStream("swiss-control.assemble.json")!;
+            var expectedAxes = JsonNode.Parse(referenceStream)!["expectedAxes"]!.AsArray();
+            var expectedHead = Assert.Single(expectedAxes, axis => axis!["axis"]!.GetValue<string>() == "B")!;
+            expectedHead["home"] = expectedInitialDeg;
+            Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(expectedAxes),
+                assembly.GetProperty("expectedAxes")));
+
+            CheckImages(assembly.GetProperty("spindleImages"), "axis", "axis-local", SpindleAxes);
+            CheckImages(assembly.GetProperty("nodeImages"), "role", "node-local", NodeRoles);
+        }
+        finally
+        {
+            foreach (string name in names)
+                File.Delete(Path.Combine(directory, name));
+            Directory.Delete(directory);
+        }
+
+        void CheckImages(JsonElement images, string idField, string frame, string[] ids)
+        {
+            Assert.Equal(ids, images.EnumerateArray().Select(image => ReadString(image, idField)).Order(StringComparer.Ordinal));
+            foreach (var image in images.EnumerateArray())
+            {
+                string id = ReadString(image, idField);
+                string path = Path.Combine(directory, id + ".osd");
+                Assert.Equal(path, ReadString(image, "path"), StringComparer.OrdinalIgnoreCase);
+                Assert.Equal("mm", ReadString(image, "units"));
+                Assert.Equal(frame, ReadString(image, "frame"));
+                Assert.Equal(ImagePins[id], ReadString(image, "sourceSha256"));
+                Assert.Equal(ImagePins[id], HashFile(path));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("null")]
+    [InlineData("7")]
+    public async Task SplitHeadRejectsExplicitMeasurements(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var error = await Assert.ThrowsAsync<McpException>(() =>
+            OsdTools.PrepareSwissControlExample(measurements: document.RootElement, splitHead: true));
+        Assert.Equal("SWISS_EXAMPLE_MODE_CONFLICT", error.Message);
+    }
+
+    [Theory]
+    [InlineData("null", "SWISS_B_FORMAT")]
+    [InlineData("\"37.5\"", "SWISS_B_FORMAT")]
+    [InlineData("true", "SWISS_B_FORMAT")]
+    [InlineData("{}", "SWISS_B_FORMAT")]
+    [InlineData("[]", "SWISS_B_FORMAT")]
+    [InlineData("-1", "SWISS_B_RANGE")]
+    [InlineData("90.25", "SWISS_B_RANGE")]
+    [InlineData("0.1", "SWISS_ANGLE_PRECISION")]
+    public async Task SplitHeadRejectsInvalidInitialDeg(string json, string expectedError)
+    {
+        using var document = JsonDocument.Parse(json);
+        var error = await Assert.ThrowsAsync<McpException>(() =>
+            OsdTools.PrepareSwissControlExample(splitHead: true, initialDeg: document.RootElement));
+        Assert.Equal(expectedError, error.Message);
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, "{}")]
+    public async Task InitialDegRejectsConflictingModes(bool splitHead, string? measurementsJson)
+    {
+        using var initialDeg = JsonDocument.Parse("37.5");
+        using var measurements = measurementsJson is null ? null : JsonDocument.Parse(measurementsJson);
+        var error = await Assert.ThrowsAsync<McpException>(() => OsdTools.PrepareSwissControlExample(
+            measurements: measurements?.RootElement, splitHead: splitHead, initialDeg: initialDeg.RootElement));
+        Assert.Equal("SWISS_EXAMPLE_MODE_CONFLICT", error.Message);
+    }
+
+    private static string ReadString(JsonElement element, string property) =>
+        Assert.IsType<string>(element.GetProperty(property).GetString());
+
+    private static IEnumerable<double> ReadVector(JsonElement element, string property) =>
+        element.GetProperty(property).EnumerateArray().Select(value => value.GetDouble());
+
+    private static string HashFile(string path) =>
+        Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+}

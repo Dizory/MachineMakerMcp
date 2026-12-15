@@ -1,0 +1,151 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using ModelContextProtocol;
+
+namespace MachineMakerMcp.Tests;
+
+public sealed class SwissBasePoseInputTests
+{
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("{}")]
+    public void RejectsInvalidBasePoseShape(string pose)
+    {
+        using var input = JsonDocument.Parse(pose);
+        AssertError("SWISS_BASE_FORMAT", input.RootElement);
+    }
+
+    [Theory]
+    [InlineData("frame", "X1")]
+    [InlineData("units", "in")]
+    [InlineData("x1Mm", "1")]
+    public void RejectsInvalidBasePoseFields(string field, string value)
+    {
+        var pose = CreatePose();
+        pose[field] = value;
+        AssertError("SWISS_BASE_FORMAT", pose);
+    }
+
+    [Theory]
+    [InlineData("[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0]")]
+    [InlineData("[2,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]")]
+    [InlineData("[-1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]")]
+    public void RejectsInvalidHomeMatrix(string matrix)
+    {
+        var pose = CreatePose();
+        pose["x1ToBaseAtHome"] = JsonNode.Parse(matrix);
+        AssertError("SWISS_BASE_MATRIX", pose);
+    }
+
+    [Fact]
+    public void RejectsMissingSelectedAxis()
+    {
+        var pose = CreatePose();
+        pose["expectedAxes"]!.AsArray().RemoveAt(1);
+        AssertError("SWISS_BASE_AXES", pose);
+    }
+
+    [Theory]
+    [InlineData(0, "parentRole", "\"X1\"")]
+    [InlineData(1, "connection", "\"Rotary\"")]
+    [InlineData(0, "units", "\"in\"")]
+    [InlineData(1, "home", null)]
+    [InlineData(0, "inverted", "true")]
+    [InlineData(1, "scale", "2")]
+    public void RejectsInvalidSelectedAxisProfile(int axisIndex, string field, string? json)
+    {
+        var pose = CreatePose();
+        SetAxisField(pose, axisIndex, field, json);
+        AssertError("SWISS_BASE_AXES", pose);
+    }
+
+    [Theory]
+    [InlineData("x1Mm", 11d)]
+    [InlineData("y1Mm", -11d)]
+    public void RejectsAbsolutePositionOutsideAxisLimits(string axisPosition, double value)
+    {
+        var pose = CreatePose();
+        pose[axisPosition] = value;
+        AssertError("SWISS_BASE_RANGE", pose);
+    }
+
+    [Fact]
+    public void RejectsHomeOutsideAxisLimits()
+    {
+        var pose = CreatePose();
+        SetAxisField(pose, 1, "home", "11");
+        AssertError("SWISS_BASE_RANGE", pose);
+    }
+
+    [Fact]
+    public void RejectsOverflowWhenSubtractingHomeFromAbsolutePosition()
+    {
+        var pose = CreatePose();
+        SetAxisField(pose, 1, "min", "-1e308");
+        SetAxisField(pose, 1, "max", "1e308");
+        SetAxisField(pose, 1, "home", "-1e308");
+        pose["x1Mm"] = 1e308;
+        AssertError("SWISS_BASE_RANGE", pose);
+    }
+
+    [Theory]
+    [InlineData("role", "\"Y1\"")]
+    [InlineData("axis", "\"Y1\"")]
+    [InlineData("directionInBaseAtHome", "[2,0,0]")]
+    [InlineData("connection", null)]
+    public void PreservesExpectedAxesParserErrors(string field, string? json)
+    {
+        var pose = CreatePose();
+        SetAxisField(pose, 1, field, json);
+        AssertError("SWISS_EXPECTED_AXES_INVALID", pose);
+    }
+
+    private static JsonObject CreatePose() => JsonNode.Parse("""
+        {
+            "frame": "Base",
+            "units": "mm",
+            "x1ToBaseAtHome": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1],
+            "x1Mm": 1,
+            "y1Mm": -2,
+            "expectedAxes": [
+                {
+                    "role": "Y1", "parentRole": "Base", "axis": "Y1", "connection": "Linear",
+                    "directionInBaseAtHome": [0,1,0], "units": "mm", "min": -10, "max": 10,
+                    "limitsEnabled": true, "control": "Continues", "home": 0, "design": 0,
+                    "scale": 1, "inverted": false
+                },
+                {
+                    "role": "X1", "parentRole": "Y1", "axis": "X1", "connection": "Linear",
+                    "directionInBaseAtHome": [1,0,0], "units": "mm", "min": -10, "max": 10,
+                    "limitsEnabled": true, "control": "Continues", "home": 0, "design": 0,
+                    "scale": 1, "inverted": false
+                }
+            ]
+        }
+        """)!.AsObject();
+
+    private static void SetAxisField(JsonObject pose, int axisIndex, string field, string? json)
+    {
+        var axis = pose["expectedAxes"]![axisIndex]!.AsObject();
+        if (json is null)
+            axis.Remove(field);
+        else
+            axis[field] = JsonNode.Parse(json);
+    }
+
+    private static void AssertError(string code, JsonObject pose) =>
+        AssertError(code, JsonSerializer.SerializeToElement(pose));
+
+    private static void AssertError(string code, JsonElement pose)
+    {
+        var setup = JsonSerializer.SerializeToElement(new
+        {
+            initialDeg = 0,
+            designDeg = 0,
+            centerInX1Mm = new[] { 0, 0, 0 },
+            thicknessMm = 1
+        });
+        var error = Assert.Throws<McpException>(() => SwissTools.PreviewSwissManualB(setup, pose));
+        Assert.Equal(code, error.Message);
+    }
+}

@@ -9,9 +9,9 @@ if (args is ["--step-worker", var version, var digest])
     return;
 }
 
-if (args is ["--swiss-worker"])
+if (args is ["--swiss-worker" or "--swiss-facet-worker" or "--swiss-osd-worker" or "--swiss-skeleton-worker"])
 {
-    try { await SwissWorker.Run(); }
+    try { await SwissWorker.Run(args[0]); }
     catch (Exception ex) when (ex is not OutOfMemoryException)
     {
         Console.Error.WriteLine(ex switch
@@ -20,6 +20,8 @@ if (args is ["--swiss-worker"])
                 ModelContextProtocol.McpException { Message: SwissWorker.PrecisionError } => SwissWorker.PrecisionError,
             InvalidDataException { Message: SwissWorker.DimensionPrecisionError } or
                 ModelContextProtocol.McpException { Message: SwissWorker.DimensionPrecisionError } => SwissWorker.DimensionPrecisionError,
+            InvalidDataException { Message: SwissWorker.HolderPrecisionError } or
+                ModelContextProtocol.McpException { Message: SwissWorker.HolderPrecisionError } => SwissWorker.HolderPrecisionError,
             InvalidDataException e when e.Message is EditorBuild.Error or "CAM_PATH_REQUIRED" => e.Message,
             System.Text.Json.JsonException or ModelContextProtocol.McpException => "SWISS_DRAFT_PROFILE",
             InvalidDataException => "SWISS_READBACK_FAILED",
@@ -64,7 +66,15 @@ builder.Services.AddMcpServer(options =>
 {
     options.ServerInstructions = "Для автономной справки вызовите mm_knowledge_list(). Найдите точное совпадение " +
         "кода диагностики в codes или выберите тему по ID или заголовку. Передайте её ID в mm_knowledge(id). " +
-        "Перед выбором пары для исключения из контроля столкновений откройте тему machine.collision_pairs.";
+        "Перед выбором пары для исключения из контроля столкновений откройте тему machine.collision_pairs. " +
+        "Для автономной работы с OSD начните с inspect_osd_mesh и inspect_osd_snaps. " +
+        "Используйте transform_osd для поворота и переноса без потери привязок, " +
+        "export_osd_to_sc и import_sc_to_osd для сетки без плагинов. При возврате неизменённой геометрии " +
+        "передавайте originalPath и originalSha256 для сохранения исходных привязок. " +
+        "Для строго проверяемого возврата с поворотом или переносом дополнительно задайте deltaRowMajor. " +
+        "Для оси без геометрии используйте create_osd_package с явным allowEmptyAxis, без конвертации. " +
+        "Для повторного открытия пакета используйте inspect_osd_package с сохранённым manifestSha256. " +
+        "Указывайте placementFrame только при известной системе координат.";
 }).WithMessageFilters(filters => filters.AddIncomingFilter(MillingCollisionPairs.HandleInvalidText))
   .WithStdioServerTransport().WithToolsFromAssembly();
 using var host = builder.Build();

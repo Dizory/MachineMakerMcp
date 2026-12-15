@@ -13,10 +13,10 @@ namespace MachineMakerMcp;
 [McpServerToolType]
 public static class AssemblyTools
 {
-    private sealed record Manifest(string Schema, string Units, Node[] Nodes, Asset[] Models, Diagnostic[] Diagnostics);
-    private sealed record Node(string Id, string? Parent, string? Name, string? Model);
-    private sealed record Asset(string Path, string? Sha256, string Ch);
-    private sealed record Diagnostic(string Code, int? Line);
+    internal sealed record Manifest(string Schema, string Units, Node[] Nodes, Asset[] Models, Diagnostic[] Diagnostics);
+    internal sealed record Node(string Id, string? Parent, string? Name, string? Model);
+    internal sealed record Asset(string Path, string? Sha256, string Ch);
+    internal sealed record Diagnostic(string Code, int? Line);
     private static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -57,6 +57,14 @@ public static class AssemblyTools
             doc.Nodes.Where(n => n.Model != null).Select(n => (n.Id, n.Model!)).ToArray());
     }
 
+    internal static void ValidateGeneratedManifest(byte[] bytes) => _ = ParseManifest(bytes);
+
+    internal static Manifest ParsePinnedManifest(byte[] bytes, string manifestSha256)
+    {
+        VerifyManifestDigest(bytes, manifestSha256);
+        return ParseManifest(bytes);
+    }
+
     private static Manifest ParseManifest(byte[] bytes)
     {
         Manifest document;
@@ -79,8 +87,14 @@ public static class AssemblyTools
         if (layout.ValueKind != JsonValueKind.Object || !layout.TryGetProperty("manifestSha256", out var pin))
             return;
         if (layout.EnumerateObject().Count(p => p.NameEquals("manifestSha256")) != 1 ||
-            pin.ValueKind != JsonValueKind.String || pin.GetString() is not { Length: 64 } expected ||
-            !expected.All(char.IsAsciiHexDigitLower))
+            pin.ValueKind != JsonValueKind.String)
+            throw new McpException("LAYOUT_FORMAT");
+        VerifyManifestDigest(bytes, pin.GetString());
+    }
+
+    private static void VerifyManifestDigest(byte[] bytes, string? expected)
+    {
+        if (expected is not { Length: 64 } || !expected.All(char.IsAsciiHexDigitLower))
             throw new McpException("LAYOUT_FORMAT");
         if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != expected)
             throw new McpException("LAYOUT_MANIFEST_MISMATCH");
@@ -484,9 +498,10 @@ public static class AssemblyTools
         return (result.ToJsonString(), preview);
     }
 
-    internal static bool IsRigid(double[] m)
+    internal static bool IsRigid(double[] m) => IsRigid(m, 1e-9);
+
+    internal static bool IsRigid(double[] m, double tolerance)
     {
-        const double tolerance = 1e-9;
         if (m.Length != 16 || !m.All(double.IsFinite) ||
             m[12] != 0 || m[13] != 0 || m[14] != 0 || m[15] != 1) return false;
         for (int i = 0; i < 3; i++)

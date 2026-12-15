@@ -9,11 +9,16 @@ namespace MachineMakerMcp;
 // MachineCore uses process-wide services. Keep only a validated result in the private workspace.
 internal static class DraftProcess
 {
-    internal static async Task<string> Run<T>(bool swiss, T request, TimeSpan timeout,
-        CancellationToken cancellationToken, Func<string, string, CancellationToken, Task<string>> validate)
+    internal static async Task<TResult> Run<T, TResult>(bool swiss, T request, TimeSpan timeout,
+        CancellationToken cancellationToken, Func<string, string, CancellationToken, Task<TResult>> validate,
+        bool keepWorkspace = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         string prefix = swiss ? "SWISS" : "MILLING";
+        string mode = !swiss ? "--milling-worker" :
+            request is SwissControlPair.SkeletonJob ? "--swiss-skeleton-worker" :
+            request is SwissOsdDraft.Job ? "--swiss-osd-worker" :
+            request is SwissFacetDraft.Job ? "--swiss-facet-worker" : "--swiss-worker";
         string? dotnet = Environment.ProcessPath;
         string dll = typeof(DraftProcess).Assembly.Location;
         if (dotnet == null || !Path.IsPathFullyQualified(dotnet) ||
@@ -42,7 +47,7 @@ internal static class DraftProcess
                 WorkingDirectory = AppContext.BaseDirectory, RedirectStandardInput = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
-                ArgumentList = { dll, swiss ? "--swiss-worker" : "--milling-worker" }
+                ArgumentList = { dll, mode }
             };
             foreach (var key in new[] { "TEMP", "TMP", "TMPDIR" }) start.Environment[key] = workspace.FullName;
             using var worker = Process.Start(start) ?? throw new McpException(prefix + "_WORKER_FAILED");
@@ -57,7 +62,7 @@ internal static class DraftProcess
                 string error = (await errors).Trim();
                 if (worker.ExitCode != 0 && swiss)
                     throw new McpException(error is "SWISS_DRAFT_PROFILE" or SwissWorker.PrecisionError or
-                        SwissWorker.DimensionPrecisionError or EditorBuild.Error or "CAM_PATH_REQUIRED"
+                        SwissWorker.DimensionPrecisionError or SwissWorker.HolderPrecisionError or EditorBuild.Error or "CAM_PATH_REQUIRED"
                         or "SWISS_READBACK_FAILED" ? error : "SWISS_WORKER_FAILED");
                 if (worker.ExitCode != 0)
                     throw new McpException(MillingCard.IsError(error) || MillingWorker.IsReferenceError(error) ||
@@ -66,8 +71,8 @@ internal static class DraftProcess
                         or "LAYOUT_FORMAT" or "LAYOUT_MANIFEST_MISMATCH"
                         or "CAM_PATH_REQUIRED" or "MILLING_RESOURCES_INVALID" or "POSE_MISMATCH" or "OSD_CONTENT_MISMATCH"
                         ? error : "MILLING_WORKER_FAILED");
-                string result = await validate(text, workspace.FullName, token);
-                complete = true;
+                TResult result = await validate(text, workspace.FullName, token);
+                complete = keepWorkspace;
                 return result;
             }
             finally

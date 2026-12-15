@@ -14,26 +14,35 @@ internal static class SwissOutput
 
     internal static async Task<MillingInventory> Verify(string folder, string id, string guid, string editorVersion,
         double initial, double design, double[] centerInX1Mm, double thicknessMm,
-        IReadOnlyDictionary<string, byte[]> images, CancellationToken token)
+        IReadOnlyDictionary<string, byte[]> images, CancellationToken token, SwissTools.HolderPositions? holders = null,
+        bool includeSpindles = false, string[]? nodeRoles = null)
     {
         token.ThrowIfCancellationRequested();
+        holders ??= SwissTools.HolderPositions.Default;
+        string[] roles = nodeRoles is null ? [] : [.. nodeRoles];
+        if (roles.Length > 0) SwissImageNodes.Validate(roles);
+        string[] axes = includeSpindles ? ["AxisB", "AxisC1", "AxisC2", "AxisX1"] : ["AxisB", "AxisX1"];
+        string[] stems = [.. axes, .. roles.Select(SwissImageNodes.Stem)];
         if (id is null || !Regex.IsMatch(id, @"\AMM_[0-9a-f]{32}\z") ||
             !Guid.TryParseExact(guid, "B", out var value) || value == Guid.Empty ||
             (guid.Length != 38 || guid[0] != '{' || guid[^1] != '}') ||
             string.IsNullOrWhiteSpace(editorVersion) ||
             !InRange(initial) || !InRange(design) || centerInX1Mm is not { Length: 3 } ||
             !centerInX1Mm.All(double.IsFinite) || !double.IsFinite(thicknessMm) || thicknessMm <= 0 ||
-            images is null || images.Count != 2 ||
-            !images.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(["AxisB", "AxisX1"]))
+            holders.Lathe7 is not { Length: 3 } || !holders.Lathe7.All(double.IsFinite) ||
+            holders.Axial11 is not { Length: 3 } || !holders.Axial11.All(double.IsFinite) ||
+            images is null || images.Count != stems.Length ||
+            !images.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(stems))
             throw new InvalidDataException(Error);
 
         string xml = id + ".xml";
-        string[] paths = ["Images/AxisB.osd", "Images/AxisX1.osd", xml];
+        string[] imageFiles = stems.Select(stem => stem + ".osd").Order(StringComparer.Ordinal).ToArray();
+        string[] paths = [.. imageFiles.Select(file => "Images/" + file), xml];
         var entries = new MillingInventory.Entry[paths.Length];
         try
         {
             folder = LocalSnapshot.LocalPath(Path.TrimEndingDirectorySeparator(folder), Error);
-            CheckFileSet(folder, xml, token);
+            CheckFileSet(folder, xml, imageFiles, token);
             for (int i = 0; i < paths.Length; i++)
             {
                 string path = paths[i];
@@ -41,11 +50,13 @@ internal static class SwissOutput
                 string local = LocalSnapshot.LocalPath(Path.Combine(folder, path), Error);
                 byte[] saved = await LocalSnapshot.Read(local, "SWISS_OUTPUT", token,
                     isXml ? MillingInventory.SmallLimit : MillingInventory.ImageLimit);
-                if (isXml) VerifyXml(saved, id, guid, editorVersion, initial, design, centerInX1Mm, thicknessMm);
+                if (isXml)
+                    VerifyXml(saved, id, guid, editorVersion, initial, design, centerInX1Mm, thicknessMm, holders,
+                        includeSpindles, roles, imageFiles.Length);
                 else VerifyImage(images[path[7..^4]], saved, token);
                 entries[i] = new(path, saved.Length, Convert.ToHexStringLower(SHA256.HashData(saved)));
             }
-            CheckFileSet(folder, xml, token);
+            CheckFileSet(folder, xml, imageFiles, token);
             return new MillingInventory(Version, entries);
         }
         catch (Exception ex) when (ex is McpException or XmlException or UnauthorizedAccessException or ArgumentException ||
@@ -57,7 +68,7 @@ internal static class SwissOutput
 
     private static bool InRange(double angle) => angle is >= 0 and <= 90;
 
-    private static void CheckFileSet(string folder, string xml, CancellationToken token)
+    private static void CheckFileSet(string folder, string xml, string[] imageFiles, CancellationToken token)
     {
         void Check(string directory, string[] files, bool expectImages)
         {
@@ -72,7 +83,7 @@ internal static class SwissOutput
                     throw new InvalidDataException(Error);
                 if (expectImages && item is DirectoryInfo images && item.Name == "Images")
                 {
-                    Check(images.FullName, ["AxisB.osd", "AxisX1.osd"], false);
+                    Check(images.FullName, imageFiles, false);
                     expectImages = false;
                 }
                 else if (item is not FileInfo || !pending.Remove(item.Name))
@@ -85,7 +96,8 @@ internal static class SwissOutput
     }
 
     private static void VerifyXml(byte[] bytes, string id, string guid, string editorVersion,
-        double initial, double design, double[] centerInX1Mm, double thicknessMm)
+        double initial, double design, double[] centerInX1Mm, double thicknessMm, SwissTools.HolderPositions holders,
+        bool includeSpindles, string[] nodeRoles, int imageCount)
     {
         using var buffer = new MemoryStream(bytes, writable: false);
         using var reader = XmlReader.Create(buffer, new XmlReaderSettings
@@ -117,9 +129,31 @@ internal static class SwissOutput
             throw new InvalidDataException(Error);
         var x1 = Single(Single(schema, "AxisY1"), "AxisX1");
         var b = Single(x1, "AxisB");
-        if (root.SelectNodes(".//*[local-name()='ImageFile']")!.Count != 2 ||
+        if (root.SelectNodes(".//*[local-name()='ImageFile']")!.Count != imageCount ||
             Default(x1, "ImageFile") != @"Images\AxisX1.osd" || Default(b, "ImageFile") != @"Images\AxisB.osd")
             throw new InvalidDataException(Error);
+        if (includeSpindles)
+        {
+            var c1 = Single(Single(schema, "AxisZ1"), "AxisC1");
+            var c2 = Single(Single(Single(schema, "AxisX2"), "AxisZ2"), "AxisC2");
+            if (Default(c1, "ImageFile") != @"Images\AxisC1.osd" ||
+                Default(c2, "ImageFile") != @"Images\AxisC2.osd")
+                throw new InvalidDataException(Error);
+            Single(c1, "MainSpindle");
+            Single(c2, "SubSpindle");
+        }
+        foreach (string role in nodeRoles)
+        {
+            var node = schema;
+            string path = SwissImageNodes.XmlPath(role);
+            if (path.Length > 0)
+                foreach (string component in path.Split('/'))
+                    node = Single(node, component);
+            string stem = SwissImageNodes.Stem(role);
+            if (Default(node, "ImageFile") != $@"Images\{stem}.osd" ||
+                node.SelectSingleNode("*[local-name()='Matrix']") is not null)
+                throw new InvalidDataException(Error);
+        }
 
         var dimensions = Single(machine, "MachineDimensions");
         var center = Single(dimensions, "BAxis");
@@ -127,8 +161,10 @@ internal static class SwissOutput
         Number(center, "CenterX", centerInX1Mm[0]);
         Number(center, "CenterY", centerInX1Mm[1]);
         Number(center, "CenterZ", centerInX1Mm[2]);
-        VerifyTool(dimensions, "LatheTools", 7);
-        VerifyTool(dimensions, "AxialTools", 11);
+        var lathe = holders.Lathe7;
+        var axial = holders.Axial11;
+        VerifyTool(dimensions, "LatheTools", 7, lathe[2], -lathe[0], -lathe[1]);
+        VerifyTool(dimensions, "AxialTools", 11, -axial[1], -axial[0], -axial[2]);
         Number(Single(dimensions, "AxialTools"), "Thickness", thicknessMm);
 
         var joint = Single(Single(machine, "MachineStateParameters"), "AxisBPos");
@@ -159,11 +195,22 @@ internal static class SwissOutput
             throw new InvalidDataException(Error);
     }
 
-    private static void VerifyTool(XmlElement dimensions, string group, int number)
+    private static void VerifyTool(XmlElement dimensions, string group, int number, double x, double y, double z)
     {
         var tool = Single(Single(dimensions, group), "Tool1");
         if (Default(tool, "Enabled") != "True") throw new InvalidDataException(Error);
         Number(tool, "N", number);
+        Coordinate("X", x);
+        Coordinate("Y", y);
+        Coordinate("Z", z);
+
+        void Coordinate(string axis, double expected)
+        {
+            string text = Default(tool, axis).Replace(',', '.');
+            if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ||
+                !double.IsFinite(value) || value != expected)
+                throw new InvalidDataException(Error);
+        }
     }
 
     private static void VerifyImage(byte[] expected, byte[] saved, CancellationToken token)

@@ -7,20 +7,33 @@ using ModelContextProtocol.Server;
 namespace MachineMakerMcp;
 
 [McpServerToolType]
-public static class SwissTools
+public static partial class SwissTools
 {
-    private sealed record Setup(double InitialDeg, double DesignDeg, double[] CenterInX1Mm, double ThicknessMm);
+    private sealed record Setup(double InitialDeg, double DesignDeg, double[] CenterInX1Mm, double ThicknessMm,
+        JsonElement HolderPositionsMm = default);
+    internal sealed record HolderPositions(double[] Lathe7, double[] Axial11)
+    {
+        internal static HolderPositions Default => new([1, 2, 3], [1, 2, 3]);
+    }
+
     internal sealed record ManualB(double EffectiveDeg, double[] AxisB, double[] Lathe7, double[] Axial11,
-        double[] PredictedCounter11, double[] FixedTransform, double[] RotatingTransform);
+        double[] PredictedCounter11, double[] FixedTransform, double[] RotatingTransform, HolderPositions Holders);
     private sealed record NeutralPoses(string Frame, string Units, Placement[] Placements);
     private sealed record Placement(string NodeId, string Branch, double[] MatrixRowMajor);
     private sealed record AssemblyPose(string Frame, string Units, double[] MatrixRowMajor);
     private sealed record StepBinding(string NodeId, string Branch);
     internal sealed record StepPart(string NodeId, string Model, string Sha256, double[][] Points);
-    internal sealed record StepLocalPlan(double EffectiveDeg, StepLocalPart[] Placements);
+    internal sealed record StepLocalPlan(ManualB Setup, StepLocalPart[] Placements)
+    {
+        internal double EffectiveDeg => Setup.EffectiveDeg;
+    }
     internal sealed record StepLocalPart(string NodeId, string Model, string Sha256, string Branch,
-        string ParentId, double[] ParentToX1RowMajor, double[] LocalMatrixRowMajor);
-    private static readonly JsonSerializerOptions Input = new()
+        string ParentId, double[] ParentToX1RowMajor, double[] LocalMatrixRowMajor)
+    {
+        // Keep the original placed pose for OSD point selection, before conversion to branch-local coordinates.
+        internal double[]? OsdToX1 { get; init; }
+    }
+    internal static readonly JsonSerializerOptions Input = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         RespectRequiredConstructorParameters = true,
@@ -36,18 +49,25 @@ public static class SwissTools
     public static string PreviewSwissManualB(
         [Description("Обязательны initialDeg и designDeg от 0 до 90 градусов, centerInX1Mm — три координаты " +
             "центра B в X1, thicknessMm — положительная толщина осевого блока в мм. " +
-            "Исходные точки гнёзд №7 и №11 в их блоках фиксированы по примеру MM-05.")]
-        JsonElement setup)
+            "Необязательный объект holderPositionsMm содержит lathe7 и axial11, по три координаты в мм " +
+            "в локальной системе соответствующего блока. Если объект опущен, обе позиции равны [1, 2, 3].")]
+        JsonElement setup,
+        [Description(BasePoseDescription)]
+        JsonElement? basePose = null)
     {
         var result = CalculateManualB(setup);
-        return JsonSerializer.Serialize(new
+        var preview = new
         {
             schema = "mm.swiss-manual-b/1", template = "Type A (X2 - Y)", frame = "X1", units = "mm",
             effectiveDeg = result.EffectiveDeg, axisB = result.AxisB, lathe7 = result.Lathe7,
             axial11 = result.Axial11, predictedCounter11 = result.PredictedCounter11,
             fixedTransform = result.FixedTransform, rotatingTransform = result.RotatingTransform,
             camVerified = false, motionChecked = false, chChecked = false
-        });
+        };
+        if (basePose is not { } input) return JsonSerializer.Serialize(preview);
+        var response = JsonSerializer.SerializeToNode(preview)!.AsObject();
+        response["basePose"] = JsonSerializer.SerializeToNode(HeadInBase(result, input), JsonSerializerOptions.Web);
+        return response.ToJsonString();
     }
 
     [McpServerTool(Name = "preview_swiss_placements", ReadOnly = true, Destructive = false, Idempotent = true),
@@ -127,6 +147,34 @@ public static class SwissTools
         });
     }
 
+    internal static string PreviewFacets(JsonElement setup, JsonElement assemblyToX1, JsonElement bindings,
+        string sourceSha256, string manifestSha256, StepPart[] parts, int[][] paths, int triangleCount,
+        CancellationToken token)
+    {
+        var plan = BuildStepLocalPlan(setup, assemblyToX1, bindings, parts);
+        var placements = plan.Placements.Select((item, index) =>
+        {
+            token.ThrowIfCancellationRequested();
+            var matrix = ApplyRotation(item.ParentToX1RowMajor, item.LocalMatrixRowMajor);
+            return new
+            {
+                path = paths[index], item.NodeId, item.Model, item.Sha256, item.Branch, item.ParentId,
+                item.ParentToX1RowMajor, item.LocalMatrixRowMajor, matrixRowMajor = matrix,
+                points = parts[index].Points.Select(point => TransformPoint(matrix, point)).ToArray()
+            };
+        }).ToArray();
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "mm.swiss-facet-placements/1", template = "Type A (X2 - Y)", frame = "X1", units = "mm",
+            sourceSha256, manifestSha256, plan.EffectiveDeg, triangleCount, placements,
+            converterRun = false, topologyChecked = false, camVerified = false, motionChecked = false, chChecked = false
+        }, JsonSerializerOptions.Web);
+        token.ThrowIfCancellationRequested();
+        if (bytes.Length > 1024 * 1024) throw new McpException("STEP_RESULT_SIZE");
+        return System.Text.Encoding.UTF8.GetString(bytes);
+    }
+
     internal static string LocalizeStep(JsonElement setup, JsonElement assemblyToX1, JsonElement bindings,
         string sourceSha256, string manifestSha256, StepPart[] parts)
     {
@@ -154,18 +202,8 @@ public static class SwissTools
         double[] rotatingLocal = matrix;
         if (branches.ContainsValue("rotating"))
         {
-            var axisB = result.AxisB;
-            // The inverse of the zero-angle AxisB maps X1 coordinates to (-Z, Y, X)
-            // after subtracting the B center. The center is the same at every angle.
-            rotatingLocal =
-            [
-                -matrix[8], -matrix[9], -matrix[10], axisB[11] - matrix[11],
-                 matrix[4],  matrix[5],  matrix[6],  matrix[7] - axisB[7],
-                 matrix[0],  matrix[1],  matrix[2],  matrix[3] - axisB[3],
-                 0,          0,          0,          1
-            ];
-            if (!rotatingLocal.All(double.IsFinite)) throw new McpException("POSE_MATRIX");
-            _ = ApplyRotation(axisB, rotatingLocal);
+            rotatingLocal = ToZeroAngleAxisB(result.AxisB, matrix);
+            _ = ApplyRotation(result.AxisB, rotatingLocal);
         }
 
         var placements = parts.Select(part =>
@@ -178,11 +216,56 @@ public static class SwissTools
                 rotating ? rotatingLocal : matrix);
         }).ToArray();
 
-        return new StepLocalPlan(result.EffectiveDeg, placements);
+        return new StepLocalPlan(result, placements);
+    }
+
+    internal static StepLocalPlan BuildOsdLocalPlan(JsonElement setup, JsonElement assemblyToX1,
+        JsonElement bindings, StepPart[] parts, double[][] matrices)
+    {
+        if (parts.Length != matrices.Length) throw new McpException("POSE_INCOMPLETE");
+        var result = CalculateManualB(setup);
+        var bindPose = BindOsdPoses(result, assemblyToX1, bindings, parts.Select(part => part.NodeId).ToArray());
+        var placements = parts.Select((part, index) =>
+        {
+            var (branch, neutral, placed) = bindPose(part.NodeId, matrices[index]);
+            bool rotating = branch == "rotating";
+            var parent = rotating ? result.AxisB : result.FixedTransform;
+            var local = rotating ? ToZeroAngleAxisB(parent, neutral) : neutral;
+            var reconstructed = ApplyRotation(parent, local);
+            if (!AssemblyTools.IsRigid(parent) || !AssemblyTools.IsRigid(local) ||
+                !AssemblyTools.IsRigid(reconstructed) ||
+                !reconstructed.Zip(placed).All(pair => Math.Abs(pair.First - pair.Second) <=
+                    1e-8 + 1e-12 * Math.Max(Math.Abs(pair.First), Math.Abs(pair.Second))))
+                throw new McpException("POSE_MATRIX");
+
+            return new StepLocalPart(part.NodeId, part.Model, part.Sha256, branch,
+                rotating ? "AxisB" : "AxisX1", parent, local) { OsdToX1 = placed };
+        }).ToArray();
+
+        return new StepLocalPlan(result, placements);
+    }
+
+    private static double[] ToZeroAngleAxisB(double[] axisB, double[] matrix)
+    {
+        // The inverse of the zero-angle AxisB maps X1 coordinates to (-Z, Y, X)
+        // after subtracting the B center. The center is the same at every angle.
+        double[] local =
+        [
+            -matrix[8], -matrix[9], -matrix[10], axisB[11] - matrix[11],
+             matrix[4],  matrix[5],  matrix[6],  matrix[7] - axisB[7],
+             matrix[0],  matrix[1],  matrix[2],  matrix[3] - axisB[3],
+             0,          0,          0,          1
+        ];
+        if (!local.All(double.IsFinite)) throw new McpException("POSE_MATRIX");
+        return local;
     }
 
     private static (double[] Matrix, Dictionary<string, string> Branches) ReadStepPlacements(
-        JsonElement assemblyToX1, JsonElement bindings, StepPart[] parts)
+        JsonElement assemblyToX1, JsonElement bindings, StepPart[] parts) =>
+        ReadBindings(assemblyToX1, bindings, parts.Select(part => part.NodeId).ToArray());
+
+    private static (double[] Matrix, Dictionary<string, string> Branches) ReadBindings(
+        JsonElement assemblyToX1, JsonElement bindings, string[] ids)
     {
         if (assemblyToX1.ValueKind != JsonValueKind.Object || bindings.ValueKind != JsonValueKind.Array)
             throw new McpException("POSE_FORMAT");
@@ -200,7 +283,7 @@ public static class SwissTools
         if (pose.Units != "mm") throw new McpException("POSE_UNITS");
         if (!AssemblyTools.IsRigid(pose.MatrixRowMajor)) throw new McpException("POSE_MATRIX");
 
-        var nodeIds = parts.Select(part => part.NodeId).ToHashSet(StringComparer.Ordinal);
+        var nodeIds = ids.ToHashSet(StringComparer.Ordinal);
         var branches = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var binding in stepBindings)
         {
@@ -208,8 +291,24 @@ public static class SwissTools
             if (!branches.TryAdd(binding.NodeId, binding.Branch)) throw new McpException("POSE_DUPLICATE");
             if (binding.Branch is not ("fixed" or "rotating")) throw new McpException("SWISS_B_BRANCH");
         }
-        if (branches.Count == 0 || branches.Count != parts.Length) throw new McpException("POSE_INCOMPLETE");
+        if (branches.Count == 0 || branches.Count != ids.Length) throw new McpException("POSE_INCOMPLETE");
         return (pose.MatrixRowMajor, branches);
+    }
+
+    internal static Func<string, double[], (string Branch, double[] Neutral, double[] Placed)> BindOsdPoses(
+        ManualB setup, JsonElement assemblyToX1, JsonElement bindings, string[] ids)
+    {
+        var (toX1, branches) = ReadBindings(assemblyToX1, bindings, ids);
+        return (nodeId, matrix) =>
+        {
+            if (!AssemblyTools.IsRigid(matrix)) throw new McpException("OSD_SOURCE_MATRIX");
+            string branch = branches[nodeId];
+            var neutral = ApplyRotation(toX1, matrix);
+            var placed = branch == "fixed" ? neutral : ApplyRotation(setup.RotatingTransform, neutral);
+            if (!AssemblyTools.IsRigid(neutral) || !AssemblyTools.IsRigid(placed))
+                throw new McpException("POSE_MATRIX");
+            return (branch, neutral, placed);
+        };
     }
 
     private static double[] TransformPoint(double[] matrix, double[] point)
@@ -240,15 +339,34 @@ public static class SwissTools
         return matrix;
     }
 
-    internal static ManualB CalculateManualB(JsonElement setup)
+    private static Setup ReadSetup(JsonElement setup)
     {
         if (setup.ValueKind != JsonValueKind.Object) throw new McpException("SWISS_B_FORMAT");
-        Setup p;
-        try { p = setup.Deserialize<Setup>(Input) ?? throw new JsonException(); }
+        try { return setup.Deserialize<Setup>(Input) ?? throw new JsonException(); }
         catch (JsonException) { throw new McpException("SWISS_B_FORMAT"); }
-        if (p.CenterInX1Mm.Length != 3) throw new McpException("SWISS_B_FORMAT");
+    }
+
+    internal static ManualB CalculateManualB(JsonElement setup)
+    {
+        var p = ReadSetup(setup);
+        HolderPositions holders;
+        try
+        {
+            holders = p.HolderPositionsMm.ValueKind == JsonValueKind.Undefined
+                ? HolderPositions.Default
+                : p.HolderPositionsMm.Deserialize<HolderPositions>(Input) ?? throw new JsonException();
+        }
+        catch (JsonException) { throw new McpException("SWISS_B_FORMAT"); }
+        return CalculateManualB(p, holders);
+    }
+
+    private static ManualB CalculateManualB(Setup p, HolderPositions holders)
+    {
+        if (p.CenterInX1Mm.Length != 3 || holders.Lathe7.Length != 3 || holders.Axial11.Length != 3)
+            throw new McpException("SWISS_B_FORMAT");
         if (!(p.InitialDeg is >= 0 and <= 90 && p.DesignDeg is >= 0 and <= 90)
-            || !p.CenterInX1Mm.All(double.IsFinite) || !double.IsFinite(p.ThicknessMm) || p.ThicknessMm <= 0)
+            || !p.CenterInX1Mm.All(double.IsFinite) || !double.IsFinite(p.ThicknessMm) || p.ThicknessMm <= 0
+            || !holders.Lathe7.All(double.IsFinite) || !holders.Axial11.All(double.IsFinite))
             throw new McpException("SWISS_B_RANGE");
 
         double x = p.CenterInX1Mm[0], y = p.CenterInX1Mm[1], z = p.CenterInX1Mm[2];
@@ -269,8 +387,16 @@ public static class SwissTools
 
         // MM-05 local node frames, not transforms to apply again to already placed geometry.
         double[] axisB = [0,0,1,x, s,c,0,y, -c,s,0,z, 0,0,0,1];
-        double[] lathe7 = [0,0,1,3, -1,0,0,-1, 0,-1,0,-2, 0,0,0,1];
-        double[] axial11 = [0,-1,0,x-2, -c,0,s,y-c+3*s, -s,0,-c,z-s-3*c, 0,0,0,1];
+        var lathe = holders.Lathe7;
+        var axial = holders.Axial11;
+        double[] lathe7 = [0,0,1,lathe[2], -1,0,0,-lathe[0], 0,-1,0,-lathe[1], 0,0,0,1];
+        double[] axial11 =
+        [
+             0,-1, 0, x - axial[1],
+            -c, 0, s, y - axial[0] * c + axial[2] * s,
+            -s, 0,-c, z - axial[0] * s - axial[2] * c,
+             0, 0, 0, 1
+        ];
 
         // MM-08 prediction only. The opposite socket is offset along the main socket's +Z.
         double[] predictedCounter11 = new double[16];
@@ -282,9 +408,11 @@ public static class SwissTools
             predictedCounter11[i + 3] = axial11[i + 3] + p.ThicknessMm * axial11[i + 2];
         }
         predictedCounter11[15] = 1;
-        if (!rotatingTransform.All(double.IsFinite) || !predictedCounter11.All(double.IsFinite))
+        if (!rotatingTransform.All(double.IsFinite) || !axial11.All(double.IsFinite)
+            || !predictedCounter11.All(double.IsFinite))
             throw new McpException("SWISS_B_RANGE");
 
-        return new ManualB(effectiveDeg, axisB, lathe7, axial11, predictedCounter11, fixedTransform, rotatingTransform);
+        return new ManualB(effectiveDeg, axisB, lathe7, axial11, predictedCounter11, fixedTransform, rotatingTransform,
+            holders);
     }
 }

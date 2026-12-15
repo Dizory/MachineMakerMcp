@@ -3,7 +3,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <UseAppHost>false</UseAppHost>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -28,6 +28,25 @@
     <EmbeddedResource Include="knowledge/swiss.tool1_enabled.json" LogicalName="knowledge.swiss.tool1_enabled.json" />
     <EmbeddedResource Include="knowledge/swiss.tool_placement.json" LogicalName="knowledge.swiss.tool_placement.json" />
     <None Update="knowledge/NOTICE.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="examples/type-a-control/assemble.json" LogicalName="swiss-control.assemble.json" />
+    <EmbeddedResource Include="examples/type-a-control/type-a-split-head.json" LogicalName="swiss-control.type-a-split-head.json" />
+    <EmbeddedResource Include="examples/type-a-control/type-a-head-checkpoints.json" LogicalName="swiss-control.type-a-head-checkpoints.json" />
+    <EmbeddedResource Include="examples/type-a-control/head/assembly.mm.json" LogicalName="swiss-control.head.assembly.mm.json" />
+    <EmbeddedResource Include="examples/type-a-control/head/part-0001.osd" LogicalName="swiss-control.head.part-0001.osd" />
+    <EmbeddedResource Include="examples/type-a-control/head/part-0002.osd" LogicalName="swiss-control.head.part-0002.osd" />
+    <EmbeddedResource Include="examples/type-a-control/head/part-0003.osd" LogicalName="swiss-control.head.part-0003.osd" />
+    <EmbeddedResource Include="examples/type-a-control/head/part-0004.osd" LogicalName="swiss-control.head.part-0004.osd" />
+    <EmbeddedResource Include="examples/type-a-control/models/Base.osd" LogicalName="swiss-control.models.Base.osd" />
+    <EmbeddedResource Include="examples/type-a-control/models/C1.osd" LogicalName="swiss-control.models.C1.osd" />
+    <EmbeddedResource Include="examples/type-a-control/models/C2.osd" LogicalName="swiss-control.models.C2.osd" />
+    <EmbeddedResource Include="examples/type-a-control/models/X2.osd" LogicalName="swiss-control.models.X2.osd" />
+    <EmbeddedResource Include="examples/type-a-control/models/Y1.osd" LogicalName="swiss-control.models.Y1.osd" />
+    <EmbeddedResource Include="examples/type-a-control/models/Y2.osd" LogicalName="swiss-control.models.Y2.osd" />
+    <EmbeddedResource Include="examples/type-a-control/models/Z1.osd" LogicalName="swiss-control.models.Z1.osd" />
+    <EmbeddedResource Include="examples/type-a-control/models/Z2.osd" LogicalName="swiss-control.models.Z2.osd" />
   </ItemGroup>
 
   <ItemGroup>

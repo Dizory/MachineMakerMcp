@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Text.Json.Serialization;
 using System.Xml;
 using static MachineMakerMcp.MachineCoreHost;
 
@@ -8,15 +9,33 @@ internal static class SwissNative
 {
     private const string TemplateName = "Type A (X2 - Y)";
 
-    internal sealed record ReadBack(string EditorVersion, bool TurnBlockEnabled, bool AxialBlockEnabled);
+    internal sealed record Holder(int Number, string Axis, string Block, string NodeType, string Connection, bool Enabled);
+
+    internal sealed record HolderReadback(int SocketNodeCount, int ToolBlockCount, Holder X1Turn, Holder BTools1)
+    {
+        // GetSocketNodes lists a different node type. Only the block children identify the holders.
+        internal bool IsValid() => SocketNodeCount >= 0 && ToolBlockCount == 6 &&
+            X1Turn == new Holder(7, "X1", "X1TurnBlockNode", "ToolHolderNode", "Fixed", true) &&
+            BTools1 == new Holder(11, "B", "BTools1BlockNode", "ToolHolderNode", "Fixed", true);
+    }
+
+    internal sealed record ReadBack(string EditorVersion, bool TurnBlockEnabled, bool AxialBlockEnabled,
+        HolderReadback HolderReadback, SwissChains? KinematicChains,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        double[]? X1ToBaseAtReadback = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        string? HomeCoreSha256 = null);
 
     internal static async Task<ReadBack> Save(string folder, string id, string guid, double initial,
-        double design, double[] centerInX1Mm, double thicknessMm, SwissTools.ManualB expected)
+        double design, double[] centerInX1Mm, double thicknessMm, SwissTools.ManualB expected, bool includeChains,
+        bool includeSpindles, string[] nodeRoles, bool readY2)
     {
         if (!SwissWorker.SupportedAngles(initial, design))
             throw new InvalidDataException(SwissWorker.PrecisionError);
         if (!SwissWorker.SupportedDimensions(centerInX1Mm, thicknessMm))
             throw new InvalidDataException(SwissWorker.DimensionPrecisionError);
+        if (!SwissWorker.SupportedHolders(expected.Holders))
+            throw new InvalidDataException(SwissWorker.HolderPrecisionError);
 
         var host = new MachineCoreHost(CamPath());
         string editorVersion = host.EditorVersion ?? throw new InvalidDataException(EditorBuild.Error);
@@ -72,17 +91,17 @@ internal static class SwissNative
 
         var holderType = host.Core(Model + "MachineNodeType.ToolHolderNode");
         dynamic fixedConnection = Enum.Parse(host.Core(Model + "MachineNode+ConnectionType"), "Fixed");
-        void AddHolder(dynamic block, int number)
+        void AddHolder(dynamic block, int number, double[] position)
         {
             block.Enabled = true;
             dynamic holder = Activator.CreateInstance(holderType, (object)machine)!;
             holder.Name = $"Test{number}";
             holder.N = number;
             holder.ConnectToNode(block, fixedConnection);
-            SetPosition((object)holder.Location, vector, 1, 2, 3);
+            SetPosition((object)holder.Location, vector, position[0], position[1], position[2]);
         }
-        AddHolder(machine.X1TurnBlockNode, 7);
-        AddHolder(machine.BTools1BlockNode, 11);
+        AddHolder(machine.X1TurnBlockNode, 7, expected.Holders.Lathe7);
+        AddHolder(machine.BTools1BlockNode, 11, expected.Holders.Axial11);
 
         var osdReader = host.Core(Model + "OSD.OSDReader");
         void AssignImage(dynamic node, string image)
@@ -96,6 +115,17 @@ internal static class SwissNative
         }
         AssignImage(machine.GetNodeByNodeType(x1Role), "AxisX1.osd");
         AssignImage(axis, "AxisB.osd");
+        if (includeSpindles)
+        {
+            AssignImage(machine.C1, "AxisC1.osd");
+            AssignImage(machine.C2, "AxisC2.osd");
+        }
+        foreach (var role in nodeRoles)
+        {
+            dynamic kind = Enum.Parse(roleType, role);
+            dynamic node = role == "Base" ? machine.BaseNode : machine.GetNodeByNodeType(kind);
+            AssignImage(node, SwissImageNodes.Stem(role) + ".osd");
+        }
 
         Call(swissData, "SaveSwiss2FBMachine", (object)schema, presenter);
         Call(host.Core(Scheme + "MachineSchemeData.MachineMakerData"), "SetMachineMakerData",
@@ -128,6 +158,12 @@ internal static class SwissNative
 
         dynamic restored = task.Result[0];
         CheckTree((object)machine, (object)restored);
+        if (includeSpindles &&
+            (!ReferenceEquals((object)restored.MainSpindle.GetParent(), (object)restored.C1) ||
+             !ReferenceEquals((object)restored.SubSpindle.GetParent(), (object)restored.C2) ||
+             restored.MainSpindle.GetIncomingConnectionType().ToString() != "Fixed" ||
+             restored.SubSpindle.GetIncomingConnectionType().ToString() != "Fixed"))
+            throw new InvalidDataException("SWISS_TREE_READBACK_FAILED");
         dynamic b = restored.GetNodeByNodeType(bRole);
         dynamic x1 = restored.GetNodeByNodeType(x1Role);
         dynamic restoredJoint = b.GetIncomingMovableConnection() ?? throw new InvalidDataException("SWISS_AXIS_READBACK_FAILED");
@@ -142,28 +178,44 @@ internal static class SwissNative
         if (restored.AxialToolsThickness != thicknessMm ||
             ((IEnumerable)restored.BTools2BlockNode.GetChilds()).Cast<object>().Any())
             throw new InvalidDataException("SWISS_HOLDER_READBACK_FAILED");
-        var turn = CheckHolder((object)restored.X1TurnBlockNode, 7);
-        var axial = CheckHolder((object)restored.BTools1BlockNode, 11);
-        // Check the restored frames in X1 independently of the visual model matrices.
-        dynamic basis = restored.GetNodeRealWorldD(x1, null);
-        void CheckFrame(dynamic node, double[] wanted)
+        var blocks = ((IEnumerable)restored.GetToolsBlockNodes()).Cast<object>().ToArray();
+        (object Node, Holder Report) CheckHolder(dynamic block, object parent, string name, double[] position)
         {
-            dynamic world = restored.GetNodeRealWorldD(node, null);
-            for (int r = 0; r < 3; r++)
-            for (int c = 0; c < 4; c++)
-            {
-                double value = 0;
-                for (int k = 0; k < 3; k++)
-                    value += (double)basis[k, r] * ((double)world[k, c] - (c == 3 ? (double)basis[k, 3] : 0));
-                if (!(Math.Abs(value - wanted[4 * r + c]) <= 1e-8))
-                    throw new InvalidDataException("SWISS_FRAME_MISMATCH");
-            }
+            var holders = ((IEnumerable)block.GetChilds()).Cast<object>().ToArray();
+            if (blocks.Count(item => ReferenceEquals(item, (object)block)) != 1 ||
+                !ReferenceEquals((object)block.GetParent(), parent) ||
+                holders.Length != 1 || holders[0].GetType() != holderType ||
+                !ReferenceEquals((object)((dynamic)holders[0]).GetParent(), (object)block) ||
+                !AtPosition(holders[0], position[0], position[1], position[2]))
+                throw new InvalidDataException("SWISS_HOLDER_READBACK_FAILED");
+            dynamic child = holders[0];
+            return (holders[0], new Holder((int)child.N, (string)((dynamic)parent).AxisParameters.Address,
+                name, holderType.Name, (string)child.GetIncomingConnectionType().ToString(), (bool)child.Enabled));
         }
-        CheckFrame(b, expected.AxisB);
-        CheckFrame(turn, expected.Lathe7);
-        CheckFrame(axial, expected.Axial11);
+        var turn = CheckHolder((object)restored.X1TurnBlockNode, (object)x1, "X1TurnBlockNode", expected.Holders.Lathe7);
+        var axial = CheckHolder((object)restored.BTools1BlockNode, (object)b, "BTools1BlockNode", expected.Holders.Axial11);
+        var report = new HolderReadback((int)restored.GetSocketNodes().Count, blocks.Length, turn.Report, axial.Report);
+        if (!report.IsValid()) throw new InvalidDataException("SWISS_HOLDER_READBACK_FAILED");
+        // Check the restored frames in X1 independently of the visual model matrices.
+        var frames = new SwissRelativeFrame(node => restored.GetNodeRealWorldD((dynamic)node, null));
+        void CheckFrame(object node, double[] wanted)
+        {
+            var actual = frames.RelativeTo((object)x1, node);
+            for (int i = 0; i < 12; i++)
+                if (!(Math.Abs(actual[i] - wanted[i]) <= 1e-8))
+                    throw new InvalidDataException("SWISS_FRAME_MISMATCH");
+        }
+        CheckFrame((object)b, expected.AxisB);
+        CheckFrame(turn.Node, expected.Lathe7);
+        CheckFrame(axial.Node, expected.Axial11);
         // The block flags after loading are distinct from the Tool1.Enabled fields in XML.
-        return new ReadBack(editorVersion, restored.X1TurnBlockNode.Enabled, restored.BTools1BlockNode.Enabled);
+        object? y2 = readY2 ? restored.GetNodeByNodeType((dynamic)Enum.Parse(roleType, "Y2")) : null;
+        var chains = includeChains ? SwissChains.Read((object)restored, turn.Node, axial.Node, y2, frames) : null;
+        var x1ToBase = includeChains ? frames.RelativeTo((object)restored.BaseNode, (object)x1) : null;
+        var homeCore = chains == null ? null :
+            SwissHomeFrame.Confirm(host, (object)restored, (object)x1, chains, frames);
+        return new ReadBack(editorVersion, restored.X1TurnBlockNode.Enabled, restored.BTools1BlockNode.Enabled,
+            report, chains, x1ToBase, homeCore);
     }
 
     private static void SetPosition(object location, Type vector, double x, double y, double z)
@@ -201,15 +253,6 @@ internal static class SwissNative
                     throw new InvalidDataException("SWISS_TREE_READBACK_FAILED");
             }
         }
-    }
-
-    private static object CheckHolder(dynamic block, int number)
-    {
-        var holders = ((IEnumerable)block.GetChilds()).Cast<dynamic>().ToArray();
-        if (holders.Length != 1 || holders[0].N != number ||
-            !AtPosition((object)holders[0], 1, 2, 3))
-            throw new InvalidDataException("SWISS_HOLDER_READBACK_FAILED");
-        return holders[0];
     }
 
     private static bool AtPosition(dynamic node, double x, double y, double z)
