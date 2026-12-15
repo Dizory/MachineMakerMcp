@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ModelContextProtocol;
 
 namespace MachineMakerMcp;
@@ -114,6 +115,59 @@ internal sealed class SwissAxisComparison
         };
     }
 
+    // The preview depends only on the shared linear branch. Other axes retain
+    // their own differences and missing rows in the full assembly comparison.
+    internal JsonObject? PreviewBasePose(SwissNative.ReadBack data)
+    {
+        if (!SwissHomeFrame.Confirmed(data) || !AssemblyTools.IsRigid(data.X1ToBaseAtReadback!) ||
+            !rows.TryGetValue("Y1", out var y) || y.Home is not double y1Mm ||
+            !rows.TryGetValue("X1", out var x) || x.Home is not double x1Mm ||
+            rows.Values.Count(r => r.Axis is "X1" or "Y1") != 2) return null;
+
+        try { HeadOffsetInBase(x1Mm, y1Mm); }
+        catch (McpException ex) when (ex.Message is "SWISS_BASE_AXES" or "SWISS_BASE_RANGE") { return null; }
+
+        var chains = data.KinematicChains!;
+        var differences = new List<Difference>();
+        foreach (var path in new[] { chains.Lathe7, chains.Axial11 })
+        {
+            CompareRow(y, path[1], path[0].Role, differences);
+            CompareRow(x, path[2], path[1].Role, differences);
+        }
+        if (differences.Count != 0) return null;
+        return JsonSerializer.SerializeToNode(new
+        {
+            frame = "Base", units = "mm", x1ToBaseAtHome = data.X1ToBaseAtReadback,
+            x1Mm, y1Mm, expectedAxes = new[] { y, x }
+        }, JsonSerializerOptions.Web)!.AsObject();
+    }
+
+    private static void CompareRow(Row row, SwissChainNode node, string parent, List<Difference> differences)
+    {
+        string role = row.Role;
+        var joint = node.Joint!;
+        void Check(string field, object expected, object? value)
+        {
+            if (!Equals(expected, value)) differences.Add(new(role, field, expected, value));
+        }
+        Check("parentRole", row.ParentRole, parent);
+        Check("axis", row.Axis, node.Axis);
+        Check("connection", row.Connection, node.Connection);
+        Check("units", row.Units, joint.Units);
+        Check("min", row.Min, joint.Min);
+        Check("max", row.Max, joint.Max);
+        Check("limitsEnabled", row.LimitsEnabled, joint.LimitsEnabled);
+        Check("control", row.Control, joint.Control);
+        if (row.Home is double home) Check("home", home, joint.Home);
+        if (row.Design is double design) Check("design", design, joint.Design);
+        if (row.Scale is double scale) Check("scale", scale, joint.Scale);
+        if (row.Inverted is bool inverted) Check("inverted", inverted, joint.Inverted);
+        var direction = joint.DirectionInBaseAtHome;
+        if (direction.Length != 3 || !direction.Zip(row.DirectionInBaseAtHome).All(
+                pair => Math.Abs(pair.First - pair.Second) <= 1e-8))
+            differences.Add(new(role, "directionInBaseAtHome", row.DirectionInBaseAtHome, direction));
+    }
+
     internal object Compare(SwissChains chains)
     {
         var actual = new Dictionary<string, (SwissChainNode Node, string Parent)>(StringComparer.Ordinal);
@@ -140,27 +194,7 @@ internal sealed class SwissAxisComparison
         foreach (var (role, (node, parent)) in actual)
         {
             if (!rows.TryGetValue(role, out var row)) continue;
-            var joint = node.Joint!;
-            void Check(string field, object expected, object? value)
-            {
-                if (!Equals(expected, value)) differences.Add(new(role, field, expected, value));
-            }
-            Check("parentRole", row.ParentRole, parent);
-            Check("axis", row.Axis, node.Axis);
-            Check("connection", row.Connection, node.Connection);
-            Check("units", row.Units, joint.Units);
-            Check("min", row.Min, joint.Min);
-            Check("max", row.Max, joint.Max);
-            Check("limitsEnabled", row.LimitsEnabled, joint.LimitsEnabled);
-            Check("control", row.Control, joint.Control);
-            if (row.Home is double home) Check("home", home, joint.Home);
-            if (row.Design is double design) Check("design", design, joint.Design);
-            if (row.Scale is double scale) Check("scale", scale, joint.Scale);
-            if (row.Inverted is bool inverted) Check("inverted", inverted, joint.Inverted);
-            var direction = joint.DirectionInBaseAtHome;
-            if (direction.Length != 3 || !direction.Zip(row.DirectionInBaseAtHome).All(
-                    pair => Math.Abs(pair.First - pair.Second) <= 1e-8))
-                differences.Add(new(role, "directionInBaseAtHome", row.DirectionInBaseAtHome, direction));
+            CompareRow(row, node, parent, differences);
         }
         return new
         {

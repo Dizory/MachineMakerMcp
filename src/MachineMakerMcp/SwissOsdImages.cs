@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
@@ -57,6 +58,7 @@ public static partial class OsdTools
         "модели шпинделей, основания и линейных осей. " +
         "MachineCore создаёт и читает каркас с контрольными моделями. Ваши модели размещаются отдельно в C#. " +
         "Поле auditArguments содержит стартовые параметры audit_machine_files при наличии тел. " +
+        "При подтверждённом Home и совпадении полных строк Y1 и X1 поле basePose можно передать в предпросмотр. " +
         "Финальный комплект XML и OSD не проверен в MachineCore, редакторе и CAM.")]
     public static Task<string> AssembleSwissOsdPackage(
         [Description("Локальный путь к *.mm.json из create_osd_package.")] string path,
@@ -81,6 +83,13 @@ public static partial class OsdTools
         [Description(RebaseOrientationsDescription)] bool rebaseOrientations = false) => Run(cancellationToken, () =>
             PublishSwissPair(path, manifestSha256, setup, assemblyToX1, bindings, true, expectedAxes, spindleImages,
                 nodeImages, cancellationToken, groupByBranch, rebaseTranslations, rebaseOrientations));
+
+    internal static void AddSwissHomePose(JsonObject response, SwissNative.ReadBack data, SwissAxisComparison? spec)
+    {
+        if (!SwissHomeFrame.Confirmed(data)) return;
+        response["skeleton"]!["x1ToBaseAtHome"] = JsonSerializer.SerializeToNode(data.X1ToBaseAtReadback);
+        if (spec?.PreviewBasePose(data) is { } pose) response["basePose"] = pose;
+    }
 
     private static async Task<object> PublishSwissPair(string path, string manifestSha256, JsonElement setup,
         JsonElement assemblyToX1, JsonElement bindings, bool assemble, JsonElement? expectedAxes,
@@ -207,11 +216,10 @@ public static partial class OsdTools
                     machineCoreVerified = false, editorVerified = false, camVerified = false,
                     motionChecked = false, chChecked = false
                 };
-                bool home = SwissHomeFrame.Confirmed(frame.ReadBack);
-                if (comparison == null && !includeSpindles && nodes.Length == 0 && !home) return result;
+                if (comparison == null && !includeSpindles && nodes.Length == 0 &&
+                    frame.ReadBack.HomeCoreSha256 == null) return result;
                 var response = JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web)!.AsObject();
-                if (home)
-                    response["skeleton"]!["x1ToBaseAtHome"] = JsonSerializer.SerializeToNode(frame.ReadBack.X1ToBaseAtReadback);
+                AddSwissHomePose(response, frame.ReadBack, spec);
                 if (comparison != null)
                     response["axisComparison"] = JsonSerializer.SerializeToNode(comparison, JsonSerializerOptions.Web);
                 if (includeSpindles)
