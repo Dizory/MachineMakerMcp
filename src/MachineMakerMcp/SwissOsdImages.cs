@@ -201,7 +201,8 @@ public static partial class OsdTools
                     skeleton = new
                     {
                         manifestSha256 = SwissOsdDraft.ManifestPin, frame.XmlSha256,
-                        machineCoreVerified = true, frame.ReadBack.KinematicChains, frame.ReadBack.HolderReadback
+                        machineCoreVerified = true, frame.ReadBack.KinematicChains, frame.ReadBack.HolderReadback,
+                        frame.ReadBack.X1ToBaseAtReadback
                     },
                     machineCoreVerified = false, editorVerified = false, camVerified = false,
                     motionChecked = false, chChecked = false

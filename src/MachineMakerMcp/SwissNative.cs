@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Text.Json.Serialization;
 using System.Xml;
 using static MachineMakerMcp.MachineCoreHost;
 
@@ -19,7 +20,9 @@ internal static class SwissNative
     }
 
     internal sealed record ReadBack(string EditorVersion, bool TurnBlockEnabled, bool AxialBlockEnabled,
-        HolderReadback HolderReadback, SwissChains? KinematicChains);
+        HolderReadback HolderReadback, SwissChains? KinematicChains,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        double[]? X1ToBaseAtReadback = null);
 
     internal static async Task<ReadBack> Save(string folder, string id, string guid, double initial,
         double design, double[] centerInX1Mm, double thicknessMm, SwissTools.ManualB expected, bool includeChains,
@@ -192,27 +195,24 @@ internal static class SwissNative
         var report = new HolderReadback((int)restored.GetSocketNodes().Count, blocks.Length, turn.Report, axial.Report);
         if (!report.IsValid()) throw new InvalidDataException("SWISS_HOLDER_READBACK_FAILED");
         // Check the restored frames in X1 independently of the visual model matrices.
-        dynamic basis = restored.GetNodeRealWorldD(x1, null);
-        void CheckFrame(dynamic node, double[] wanted)
+        var frames = new SwissRelativeFrame(node => restored.GetNodeRealWorldD((dynamic)node, null));
+        void CheckFrame(object node, double[] wanted)
         {
-            dynamic world = restored.GetNodeRealWorldD(node, null);
-            for (int r = 0; r < 3; r++)
-            for (int c = 0; c < 4; c++)
-            {
-                double value = 0;
-                for (int k = 0; k < 3; k++)
-                    value += (double)basis[k, r] * ((double)world[k, c] - (c == 3 ? (double)basis[k, 3] : 0));
-                if (!(Math.Abs(value - wanted[4 * r + c]) <= 1e-8))
+            var actual = frames.RelativeTo((object)x1, node);
+            for (int i = 0; i < 12; i++)
+                if (!(Math.Abs(actual[i] - wanted[i]) <= 1e-8))
                     throw new InvalidDataException("SWISS_FRAME_MISMATCH");
-            }
         }
-        CheckFrame(b, expected.AxisB);
+        CheckFrame((object)b, expected.AxisB);
         CheckFrame(turn.Node, expected.Lathe7);
         CheckFrame(axial.Node, expected.Axial11);
         // The block flags after loading are distinct from the Tool1.Enabled fields in XML.
         object? y2 = readY2 ? restored.GetNodeByNodeType((dynamic)Enum.Parse(roleType, "Y2")) : null;
-        var chains = includeChains ? SwissChains.Read((object)restored, turn.Node, axial.Node, y2) : null;
-        return new ReadBack(editorVersion, restored.X1TurnBlockNode.Enabled, restored.BTools1BlockNode.Enabled, report, chains);
+        var chains = includeChains ? SwissChains.Read((object)restored, turn.Node, axial.Node, y2, frames) : null;
+        // A null position vector is not evidence that both linear axes are at Home.
+        var x1ToBase = includeChains ? frames.RelativeTo((object)restored.BaseNode, (object)x1) : null;
+        return new ReadBack(editorVersion, restored.X1TurnBlockNode.Enabled, restored.BTools1BlockNode.Enabled,
+            report, chains, x1ToBase);
     }
 
     private static void SetPosition(object location, Type vector, double x, double y, double z)

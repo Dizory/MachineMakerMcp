@@ -16,7 +16,7 @@ internal static class SwissWorker
         SwissTools.StepLocalPart[] Parts,
         Dictionary<string, byte[]> Images, SwissTools.ManualB Setup, SwissFacetImages? Facets = null,
         bool IncludeSpindles = false, string[]? NodeRoles = null);
-    private sealed record Receipt(string Directory, string Id, string Guid, SwissNative.ReadBack ReadBack,
+    internal sealed record Receipt(string Directory, string Id, string Guid, SwissNative.ReadBack ReadBack,
         MillingInventory Inventory);
     private static readonly JsonSerializerOptions Strict = new()
     {
@@ -123,13 +123,20 @@ internal static class SwissWorker
         Write(job, SwissOsdDraft.Prepare(job, token), SwissOsdDraft.ManifestPin, SwissOsdDraft.ManifestPin,
             "mm.swiss-osd-draft/1", token);
 
-    private static async Task<Receipt> VerifyReceipt(string text, string workspace, Plan plan, CancellationToken token)
+    internal static Receipt ParseReceipt(string text, string workspace)
     {
         var result = JsonSerializer.Deserialize<Receipt>(text, Strict);
         if (result?.ReadBack?.HolderReadback?.IsValid() != true || !Path.IsPathFullyQualified(result.Directory) ||
+            (result.ReadBack.X1ToBaseAtReadback is { } matrix && !AssemblyTools.IsRigid(matrix)) ||
             !string.Equals(Path.GetDirectoryName(Path.GetFullPath(result.Directory)), workspace,
                 StringComparison.OrdinalIgnoreCase) || result.ReadBack.EditorVersion is not ("19.0.0.5" or "20.0.1.7"))
             throw new McpException("SWISS_READBACK_FAILED");
+        return result;
+    }
+
+    private static async Task<Receipt> VerifyReceipt(string text, string workspace, Plan plan, CancellationToken token)
+    {
+        var result = ParseReceipt(text, workspace);
         var inventory = await SwissOutput.Verify(result.Directory, result.Id, result.Guid, result.ReadBack.EditorVersion,
             plan.Initial, plan.Design, plan.Center, plan.Thickness, plan.Images, token, plan.Setup.Holders,
             plan.IncludeSpindles, plan.NodeRoles);
