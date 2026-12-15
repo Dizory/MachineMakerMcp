@@ -45,6 +45,36 @@ internal static class KinematicDriveExport
             }
 
             var root = byId[drive.RootId];
+            int depth = depths[node.Parent!] + 1 + descendantDepths.GetValueOrDefault(node.Id);
+            if (node.Kind == "rotary" && drive.XmlTolerance is { } angleTolerance)
+            {
+                var approximation = KinematicRotary.Fit(node, root, angleTolerance, Math.Max(0, 128 - depth));
+                approximations?.Add(node.Id, approximation);
+                string jointParent = node.Parent!;
+                for (int i = 0; i < approximation.RotaryJoints.Length; i++)
+                {
+                    var joint = approximation.RotaryJoints[i];
+                    string id = ReserveJointId(node.Id, "Rotary", i + 1);
+                    var rotation = MakeRotation(root, joint.Scale);
+                    Add(node with
+                    {
+                        Id = id, Parent = jointParent, Drive = rotation, Direction = joint.Direction,
+                        Origin = i == 0 ? node.Origin : [0, 0, 0],
+                        OriginExpressions = i == 0 ? node.OriginExpressions : null,
+                        Image = null, Home = joint.Scale * root.Home, Design = joint.Scale * root.Design
+                    });
+                    jointParent = id;
+                }
+                // All rotations share the authored pivot. The final fixed frame
+                // keeps the original ID, the geometry and the children's axes.
+                Add(node with
+                {
+                    Parent = jointParent, Kind = "fixed", Drive = null, ParameterId = null, Home = 0, Design = 0,
+                    Origin = approximation.RotaryJoints.Length == 0 ? node.Origin : [0, 0, 0],
+                    OriginExpressions = approximation.RotaryJoints.Length == 0 ? node.OriginExpressions : null
+                });
+                continue;
+            }
             KinematicHarmonic[] harmonics;
             if (drive.XmlTolerance == null && HasDirectSine(node, drive))
             {
@@ -62,7 +92,6 @@ internal static class KinematicDriveExport
             }
             else if (node.Kind == "linear" && drive.XmlTolerance is { } tolerance)
             {
-                int depth = depths[node.Parent!] + 1 + descendantDepths.GetValueOrDefault(node.Id);
                 int capacity = Math.Max(0, (128 - depth) / 3);
                 var approximation = KinematicHarmonics.Fit(node, root, tolerance, capacity);
                 harmonics = approximation.Harmonics;
@@ -70,7 +99,8 @@ internal static class KinematicDriveExport
             }
             else
                 throw new McpException("KINEMATIC_DRIVE_XML_UNSUPPORTED: " + node.Id +
-                    ". For approximate nonlinear slide motion specify drive.xmlTolerance in mm. " +
+                    ". For autonomous approximate motion specify drive.xmlTolerance in mm for a linear follower " +
+                    "or degrees for a rotary follower. " +
                     "For externally coordinated motion specify drive.outputAddress.");
 
             // With d the slide direction, r perpendicular to it and n = r cross d,
@@ -83,19 +113,12 @@ internal static class KinematicDriveExport
             string parent = node.Parent!;
             void Joint(int index, double scale, double[] origin)
             {
-                string id = node.Id + "Crank" + index;
-                KinematicTree.CheckId(id, node.Id);
-                if (!ids.Add(id) || ids.Contains(id + "OriginFrame"))
-                    throw new McpException("KINEMATIC_DRIVE_XML_ID: " + id);
+                string id = ReserveJointId(node.Id, "Crank", index);
                 // The editor reads Scale as a magnitude. Use the actual axis direction
                 // to encode the counter-rotation, including negative frequencies.
                 double[] direction = scale < 0 ? normal.Select(x => -x).ToArray() : normal;
                 scale = Math.Abs(scale);
-                var rotation = new KinematicDrive(root.Id, scale, 0)
-                {
-                    RootId = root.Id, RootRatio = scale, RootHome = root.Home, RootDesign = root.Design,
-                    SpeedFactor = Math.Abs(scale)
-                };
+                var rotation = MakeRotation(root, scale);
                 Add(node with { Id = id, Parent = parent, Kind = "rotary", Drive = rotation,
                     Direction = direction, Origin = origin, OriginExpressions = index == 1 ? node.OriginExpressions : null,
                     Home = scale * root.Home, Design = scale * root.Design, Image = null });
@@ -117,6 +140,36 @@ internal static class KinematicDriveExport
                 Home = 0, Design = 0 });
         }
         return tree with { Nodes = nodes.ToArray() };
+
+        string ReserveJointId(string owner, string type, int index)
+        {
+            string id = owner + type + index;
+            KinematicTree.CheckId(id, owner);
+            if (!ids.Add(id) || ids.Contains(id + "OriginFrame"))
+                throw new McpException("KINEMATIC_DRIVE_XML_ID: " + id);
+            return id;
+        }
+    }
+
+    private static KinematicDrive MakeRotation(KinematicNode root, double scale) => new(root.Id, scale, 0)
+    {
+        RootId = root.Id, RootRatio = scale, RootHome = root.Home, RootDesign = root.Design,
+        SpeedFactor = scale
+    };
+
+    internal static Dictionary<string, double[]> ImageTransforms(KinematicTree authored, KinematicTree expanded)
+    {
+        var transforms = KinematicPoses.ImageTransforms(authored);
+        var fixedIds = expanded.Nodes.Where(n => n.Kind == "fixed").Select(n => n.Id).ToHashSet();
+        foreach (var node in authored.Nodes)
+        {
+            if (node.Kind != "rotary" || node.Image == null || !fixedIds.Contains(node.Id)) continue;
+            if (node.Image.Frame == "local")
+                transforms.Remove(node.Id);
+            else if (transforms.TryGetValue(node.Id, out var transform))
+                transforms[node.Id] = KinematicPoses.Multiply(KinematicXml.Basis(node), transform);
+        }
+        return transforms;
     }
 
     private static bool HasDirectSine(KinematicNode node, KinematicDrive drive) =>

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using ModelContextProtocol;
@@ -22,7 +23,9 @@ internal static partial class KinematicTemplateEditor
         "TMachineAxis", "TMachineNode", "TMachineStateParameter", "TWorkpieceHolderNode",
         "TToolHolderNode", "TLatheCutterHolder", "TMillToolHolder", "TCutter6DToolHolder",
         "TMachineEquipmentBaseNode", "TCaseNode", "TComplexTransformation3d",
-        "TRotateX", "TRotateY", "TRotateZ", "TTranslateX", "TTranslateY", "TTranslateZ"
+        "TRotateX", "TRotateY", "TRotateZ", "TTranslateX", "TTranslateY", "TTranslateZ",
+        "ComplexType", "DynamicArray", "Enumerated", "None", "none", "TJ23ValuePair", "TMachineFlipType",
+        "boolean", "double", "integer", "string"
     };
 
     private static readonly HashSet<string> Attributes = new(StringComparer.Ordinal)
@@ -43,6 +46,9 @@ internal static partial class KinematicTemplateEditor
 
     [GeneratedRegex(@"\AImages\\[A-Za-z_][A-Za-z0-9_]{0,63}\.osd\z", RegexOptions.CultureInvariant)]
     private static partial Regex Model();
+
+    [GeneratedRegex(@"\A[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex PropertyReference();
 
     internal static XElement Validate(XDocument doc, string id)
     {
@@ -101,6 +107,8 @@ internal static partial class KinematicTemplateEditor
                      a.Name == "IsMachineEnclosure" && Type(e) == "TMachineNode") &&
                     bool.TryParse(a.Value, out _)) continue;
                 if (e.Name == "ImageFile" && (a.Name == "DefaultValue" || a.Name == "CHFileName")) continue;
+                if (a.Name.Namespace == XNamespace.None && StandardAttribute(a.Name.LocalName, a.Value)) continue;
+                if (a.Name == "Caption" && a.Value == "[LinearUnits$]") continue;
                 if (a.Name.Namespace != XNamespace.None || !Attributes.Contains(a.Name.LocalName) || !Literal().IsMatch(a.Value))
                     throw new McpException(Error);
             }
@@ -116,4 +124,17 @@ internal static partial class KinematicTemplateEditor
             throw new McpException(Error);
         return machine;
     }
+
+    private static bool StandardAttribute(string key, string value) => key switch
+    {
+        "Compact" or "Expanded" or "IsRadioEdit" or "IsStructural" => bool.TryParse(value, out _),
+        "AxisIdx" or "Priotity" => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _),
+        "InchDefaultValue" => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double result) &&
+            double.IsFinite(result),
+        "DimensionKind" => value is "Angular" or "Linear",
+        "EnumPresenter" => value == "RobotBaseAxisSelector",
+        "Parent" or "RadioEditValue" => value.Length <= 128 && PropertyReference().IsMatch(value),
+        "Visible" => bool.TryParse(value, out _) || value.StartsWith('[') && KinematicStandard.SafeStockValue(key, value),
+        _ => false
+    };
 }

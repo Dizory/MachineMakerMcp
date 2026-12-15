@@ -47,7 +47,7 @@ internal static partial class KinematicStandard
     internal static object List() => new
     {
         schema = "mm.standard-templates/1",
-        templates = Resources.Keys.Select(id => new { id, selection = "template.standard" }).ToArray(),
+        templates = Resources.Keys.Select(id => new { id, selection = "template.standard", canExpand = true }).ToArray(),
         millingLayouts = MillingLayouts.Select(id => new
         {
             id, canCreateDraft = true, selection = "template.standard",
@@ -58,9 +58,17 @@ internal static partial class KinematicStandard
 
     internal static bool IsMillingLayout(string id) => MillingLayouts.Contains(id, StringComparer.Ordinal);
 
-    internal static object Inspect(string id)
+    internal static object Inspect(string id, bool expand = false, int offset = 0, int limit = 100)
     {
-        var stock = IsMillingLayout(id) ? ReadMillingLayout(id) : Read(id);
+        bool milling = IsMillingLayout(id);
+        if (expand && milling) throw new McpException("KINEMATIC_STANDARD_EXPAND: milling layout is already explicit");
+        var stock = milling ? ReadMillingLayout(id) : Read(id);
+        if (expand)
+        {
+            var doc = ProjectExpanded(stock.Machine, id, id, Guid.Empty);
+            return OsdTools.DescribeKinematicTemplate(doc, doc.Root!.Element("SCType")!,
+                new { standard = id, sha256 = stock.Hash, expand = true }, offset, limit, expandedStandard: true);
+        }
         var schema = Part(stock.Machine, "Schema");
         var state = Part(stock.Machine, "MachineStateParameters");
         return new
@@ -79,17 +87,24 @@ internal static partial class KinematicStandard
                     .Where(x => x.Value != null).ToDictionary(x => x.Key, x => x.Value)
             }).ToArray(),
             settings = AxisSettings.Keys.ToArray(),
+            properties = milling ? null : KinematicStandardProperties.Inspect(stock.Machine),
+            canExpand = !milling,
             geometryRoot = "Schema"
         };
     }
 
     internal static XDocument Build(string id, string sha256, string name, string machineId, Guid guid,
-        JsonElement axes, JsonElement images, JsonElement toolChange = default)
+        JsonElement axes, JsonElement images, JsonElement toolChange = default, JsonElement properties = default)
     {
         // Bind after structural edits, so a newly added slide can receive its own image.
-        if (IsMillingLayout(id)) return BuildMillingLayout(id, sha256, name, machineId, guid, JsonSerializer.SerializeToElement(new { }));
+        if (IsMillingLayout(id))
+        {
+            if (properties.ValueKind != JsonValueKind.Undefined) throw new McpException("KINEMATIC_STANDARD_PROPERTIES");
+            return BuildMillingLayout(id, sha256, name, machineId, guid, JsonSerializer.SerializeToElement(new { }));
+        }
         var stock = Read(id, sha256);
         var result = Project(stock.Machine, id, name, machineId, guid, axes, images);
+        KinematicStandardProperties.Apply(stock.Machine, result.Root!.Element("SCType")!, properties);
         if (toolChange.ValueKind != JsonValueKind.Undefined)
         {
             var machine = result.Root!.Element("SCType")!;
@@ -263,10 +278,20 @@ internal static partial class KinematicStandard
 public static partial class OsdTools
 {
     [McpServerTool(Name = "inspect_standard_template", ReadOnly = true, Idempotent = true),
-     Description("Получить список штатных базовых шаблонов или метаданные одного шаблона из установки MM_CAM_EXE. " +
-        "Для create_kinematic_draft передайте template из ответа и images (можно {}). Возвращает структуру и явно объявленные настройки без XML.")]
-    public static string InspectStandardTemplate([Description("Идентификатор из списка шаблонов")] string? id = null) =>
-        JsonSerializer.Serialize(id == null ? KinematicStandard.List() : KinematicStandard.Inspect(id), JsonSerializerOptions.Web);
+     Description("Получить список штатных шаблонов или метаданные одного шаблона из MM_CAM_EXE. " +
+        "Для базового класса по умолчанию возвращает properties с допустимыми значениями. При expand=true возвращает явное дерево и поля для edits.value. " +
+        "Для create_kinematic_draft передайте template из ответа и images (можно {}).")]
+    public static string InspectStandardTemplate(
+        [Description("Идентификатор из списка шаблонов.")] string? id = null,
+        [Description("Развернуть один штатный базовый класс в явное дерево AbstractMachine.")] bool expand = false,
+        [Description("Начало страницы полей с нуля при expand=true.")] int offset = 0,
+        [Description("Число полей на странице от 1 до 500 при expand=true.")] int limit = 100)
+    {
+        if (offset < 0 || limit is < 1 or > 500) throw new McpException("KINEMATIC_TEMPLATE_PAGE");
+        if (expand && id == null) throw new McpException("KINEMATIC_STANDARD_ID");
+        return JsonSerializer.Serialize(id == null ? KinematicStandard.List() :
+            KinematicStandard.Inspect(id, expand, offset, limit), JsonSerializerOptions.Web);
+    }
 
     internal static void ApplyStandardAxes(XElement machine, XElement state, JsonElement axes) =>
         ApplyAxes(machine, state, axes, canRename: false);

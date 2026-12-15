@@ -109,8 +109,8 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
         var authored = ForPreview(definition, out xml);
         // The draft normalizes OSD geometry in its authored reference pose, then
         // moves it with the exported links. Keep external followers on their law.
-        normalization = authored.NativeSwiss ? new() : KinematicPoses.ImageTransforms(authored);
         var motion = KinematicDriveExport.Expand(authored, approximationsOnly: true);
+        normalization = authored.NativeSwiss ? new() : KinematicDriveExport.ImageTransforms(authored, motion);
         usesXmlApproximation = !ReferenceEquals(motion, authored);
         if (usesXmlApproximation && motion.Nodes.Length > 512)
             throw new McpException("KINEMATIC_PATH_INPUT: over 512 nodes including harmonic links");

@@ -28,6 +28,13 @@ public static partial class OsdTools
         if (doc.Root?.Name != "SCCollection" ||
             doc.Root.Elements("SCType").Where(e => e.Element("Schema") != null).ToArray() is not [var machine])
             throw new McpException("KINEMATIC_TEMPLATE_LAYOUT");
+        return DescribeKinematicTemplate(doc, machine, new { path, sha256 = Hash(bytes) },
+            offset, limit, cancellationToken);
+    });
+
+    internal static object DescribeKinematicTemplate(XDocument doc, XElement machine, object template,
+        int offset, int limit, CancellationToken cancellationToken = default, bool expandedStandard = false)
+    {
         XElement schema = TemplateChild(machine, "Schema");
         XElement state = TemplateChild(machine, "MachineStateParameters");
         var fields = new List<object>();
@@ -51,19 +58,23 @@ public static partial class OsdTools
         bool IsNode(XElement e) => e == schema || IsBranchElement(e) || e.Element("ImageFile") != null;
         return new
         {
-            format = "mm.template-inspection/1", template = new { path, sha256 = Hash(bytes) },
+            format = "mm.template-inspection/1", template,
             name = Value(machine, "Name"), xmlType = TemplateXmlType(machine),
             canEditStructure = TemplateXmlType(machine) == "AbstractMachine",
             nodes = schema.DescendantsAndSelf().Where(IsNode).Select(n => new
             {
                 id = KinematicCollisions.Id(n), type = TemplateXmlType(n), caption = (string?)n.Attribute("Caption"),
                 parent = n.Ancestors().FirstOrDefault(IsNode) is { } p ? KinematicCollisions.Id(p) : null,
+                path = expandedStandard ? string.Join('/', n.AncestorsAndSelf().TakeWhile(e => e != machine)
+                    .Reverse().Select(KinematicCollisions.Id)) : null,
                 image = Value(n, "ImageFile"), parameter = Value(n, "ParameterName"), axisType = Value(n, "AxisType")
             }).ToArray(),
             axes = state.Elements().Where(IsTemplateAxis).Select(e => new
             {
                 id = KinematicCollisions.Id(e), address = Value(e, "Address"), min = Value(e, "Min"),
-                max = Value(e, "Max"), home = Value(e, "InitialValue"), design = Value(e, "DesignTimeValue")
+                max = Value(e, "Max"), home = Value(e, "InitialValue"), design = Value(e, "DesignTimeValue"),
+                control = Value(e, "AxisControl"), increment = Value(e, "Incr"), hasBrake = Value(e, "HasBrake"),
+                priority = Value(e, "Priority"), order = Value(e, "Order")
             }).ToArray(),
             submachines = machine.Elements("SubMachinesList").Elements().Select(e => new
             {
@@ -73,7 +84,7 @@ public static partial class OsdTools
             collisionPairs = KinematicCollisions.Inspect(doc), fields, total,
             nextOffset = total - offset > fields.Count ? (int?)(offset + fields.Count) : null
         };
-    });
+    }
 
     // Structural keys, file references and validated settings use their own typed operations.
     private static string? TemplateScalarKind(XElement e)
@@ -92,12 +103,12 @@ public static partial class OsdTools
             key.Contains("Path", StringComparison.OrdinalIgnoreCase) ||
             e.Ancestors().Any(p => KinematicCollisions.Id(p) is "Direction" or "CDIgnoreList" or
                 "CADFiles" or "MachineStateParameters" or "SubMachinesList")) return null;
-        var type = TemplateXmlType(e);
-        if (type is "Integer" or "Int32") return int.TryParse(old, NumberStyles.Integer,
+        var type = TemplateXmlType(e)?.ToUpperInvariant();
+        if (type is "INTEGER" or "INT32") return int.TryParse(old, NumberStyles.Integer,
             CultureInfo.InvariantCulture, out _) ? "integer" : null;
-        if (type is "Boolean" or null && bool.TryParse(old, out _)) return "boolean";
-        if (type is null or "Double" or "Float" or "Real" or "Single" or "TTranslateX" or "TTranslateY"
-            or "TTranslateZ" or "TRotateX" or "TRotateY" or "TRotateZ" &&
+        if (type is "BOOLEAN" or null && bool.TryParse(old, out _)) return "boolean";
+        if (type is null or "DOUBLE" or "FLOAT" or "REAL" or "SINGLE" or "TTRANSLATEX" or "TTRANSLATEY"
+            or "TTRANSLATEZ" or "TROTATEX" or "TROTATEY" or "TROTATEZ" &&
             double.TryParse(old, NumberStyles.Float, CultureInfo.InvariantCulture, out double number) &&
             double.IsFinite(number)) return "number";
         return null;

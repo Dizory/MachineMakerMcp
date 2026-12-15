@@ -68,9 +68,8 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
             KinematicTree.ReadText(fields["outputAddress"], path + ".outputAddress");
         double? tolerance = fields["xmlTolerance"].ValueKind == JsonValueKind.Undefined ? null :
             KinematicSettings.Number(fields["xmlTolerance"], path + ".xmlTolerance");
-        if (tolerance.HasValue && (address != null || tolerance <= 0 ||
-            KinematicTree.ReadText(node["kind"], context + ".kind") != "linear"))
-            throw Error(path, "xmlTolerance requires a positive displacement tolerance, a linear follower and no outputAddress");
+        if (tolerance.HasValue && (address != null || tolerance <= 0))
+            throw Error(path, "xmlTolerance requires a positive tolerance and no outputAddress");
         if (fields["law"].ValueKind != JsonValueKind.Undefined)
         {
             if (fields["ratio"].ValueKind != JsonValueKind.Undefined || fields["offset"].ValueKind != JsonValueKind.Undefined)

@@ -108,7 +108,8 @@ builder.Services.AddMcpServer(options =>
         "для съёмного узла equipment, для ведомой оси drive. При editorReady=true сохраните новую схему или копию автономного шаблона через MachineCore. " +
         "Для копии существующей схемы используйте inspect_kinematic_template. Для штатной компоновки используйте inspect_standard_template. " +
         "Передайте полученный template и привязки images в create_kinematic_draft. Явное дерево меняйте через definition.edits, каналы через submachines. " +
-        "Для автономной записи таблицы, полинома или каскада законов на линейную ведомую ось укажите согласованный допуск drive.xmlTolerance в мм. " +
+        "У штатного класса смотрите properties. Для изменения структуры вызовите inspect_standard_template с expand=true. " +
+        "Для автономного нелинейного привода задайте drive.xmlTolerance в мм для ползуна или в градусах для поворотной оси. " +
         "Для нелинейной связи задайте drive.law. При requiresExternalCoordination=true XML не управляет ведомой осью автоматически. " +
         "Для проверки всех активных пар передайте pathBodies как bodies в check_kinematic_collisions. " +
         "Смотрите coverageComplete и separationProven. Для одной пары используйте check_kinematic_path. " +
