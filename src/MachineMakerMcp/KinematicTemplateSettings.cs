@@ -120,7 +120,7 @@ public static partial class OsdTools
     private static void ApplyTemplateHolders(XElement schema, JsonElement entries)
     {
         if (entries.ValueKind == JsonValueKind.Undefined) return;
-        foreach (var (node, fields) in TemplateItems(schema.Descendants("SCType"), entries, "holders",
+        foreach (var (node, fields) in TemplateItems(schema, entries, "holders",
                      "number", "channel", "holderType", "inverseRotationDirection"))
         {
             string? type = TemplateXmlType(node);
@@ -140,8 +140,12 @@ public static partial class OsdTools
                 SetTemplateLiteral(TemplateChild(node, "HolderType"), holderType);
             }
             if (fields["inverseRotationDirection"].ValueKind != JsonValueKind.Undefined)
-                SetTemplateLiteral(TemplateChild(node, "InverseRotationDirection"),
-                    TemplateBool(fields["inverseRotationDirection"], "holders.inverseRotationDirection"));
+            {
+                string inverse = TemplateBool(fields["inverseRotationDirection"], "holders.inverseRotationDirection");
+                if (!node.Elements().Any(e => KinematicCollisions.Id(e) == "InverseRotationDirection"))
+                    node.Add(KinematicSettings.Value("InverseRotationDirection", inverse));
+                else SetTemplateLiteral(TemplateChild(node, "InverseRotationDirection"), inverse);
+            }
         }
     }
 
@@ -296,17 +300,19 @@ public static partial class OsdTools
     }
 
     private static IEnumerable<(XElement Node, Dictionary<string, JsonElement> Fields)> TemplateItems(
-        IEnumerable<XElement> candidates, JsonElement entries, string path, params string[] settings)
+        XElement schema, JsonElement entries, string path, params string[] settings)
     {
         if (entries.ValueKind != JsonValueKind.Array)
             throw new McpException("KINEMATIC_TEMPLATE_ARRAY: " + path);
-        var index = candidates.ToLookup(KinematicCollisions.Id, StringComparer.Ordinal);
+        var index = schema.Descendants("SCType").ToLookup(KinematicCollisions.Id, StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var input in entries.EnumerateArray())
         {
             var fields = KinematicTree.Fields(input, path, ["id", .. settings]);
             var id = KinematicTree.ReadText(fields["id"], path + ".id");
-            if (!seen.Add(id) || index[id].ToArray() is not [var node])
+            var node = id.Contains('/') ? BranchAtPath(schema, id) :
+                index[id].ToArray() is [var match] ? match : null;
+            if (node == null || !seen.Add(string.Join('/', node.AncestorsAndSelf().Reverse().Select(KinematicCollisions.Id))))
                 throw new McpException("KINEMATIC_TEMPLATE_TARGET: " + path + "." + id);
             yield return (node, fields);
         }

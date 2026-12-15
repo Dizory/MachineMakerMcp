@@ -16,8 +16,8 @@ public static partial class OsdTools
         "При постоянном коэффициенте тип осей одинаковый. min и max покрывают весь ход, home и design вычисляются. Командуйте только ведущей осью. " +
         "Нелинейный привод drive:{source:'AxisC',law:{type:'sine',amplitude:10,frequency:1,phaseDeg:0,offset:0}}. " +
         "Допустимы law:{type:'table',points:[[0,0],[1,2],[2,1]]} и law:{type:'polynomial',coefficients:[0,1,2]}. " +
-        "В XML синус от прямого или линейно связанного входа на ползун передаётся тремя поворотами. Для таблицы, полинома или каскада законов на ползуне " +
-        "задайте drive.xmlTolerance в мм. MCP подберёт звенья на всём конечном ходе независимой оси или откажет. " +
+        "В XML синус от прямого или линейно связанного входа на ползун передаётся тремя поворотами. Для нелинейного поворота, таблицы или каскада " +
+        "задайте положительный drive.xmlTolerance в мм для ползуна или в градусах (меньше 180) для поворота. MCP подберёт звенья на всём конечном ходе независимой оси или откажет. " +
         "Предпросмотр показывает заданный закон, проверка CH учитывает приближение. Альтернатива drive.outputAddress создаёт " +
         "отдельную ось, для которой нужно извне задавать вычисленные axisPositions. XML сам эту связь не воспроизводит. " +
         "home и design по умолчанию 0, control CNC, Indexed или Manual, channel по умолчанию 1. " +
@@ -58,9 +58,9 @@ public static partial class OsdTools
         "копии привязанных OSD и по запросу CH. Можно начать без геометрии. Группа Swiss не наследует " +
         "технологические правила Swiss Type A. Не устанавливает станок и не проверяет его в CAM.")]
     public static Task<string> CreateKinematicDraft(
-        [Description(TreeContract + " Или {name,template:{path,sha256}|{standard,sha256},images:{ID:{path,sha256,allowEmptyAxis?}},edits?:[],axes?:[{id,min?,max?,home?,design?,control?,increment?,hasBrake?,priority?,order?,address?}],machineDimensions?,holders?,submachines?,toolChange?,collisionPairs?}. " +
+        [Description(TreeContract + " Или {name,template:{path,sha256}|{standard,sha256,expand?},images:{ID:{path,sha256,allowEmptyAxis?}},properties?:[{path,value}],edits?:[],axes?:[{id,min?,max?,home?,design?,control?,increment?,hasBrake?,priority?,order?,address?}],machineDimensions?,holders?,submachines?,toolChange?,collisionPairs?}. " +
             "Получите template через inspect_kinematic_template или inspect_standard_template. Для явного AbstractMachine применяются по порядку edits с op add(parent,nodes с корнем Base), move(id,parent), remove(id,subtree?), frame(id,origin,rotation), axis(id,channel?,direction?,scale?,rapidFeed?), image(id,enabled), caption(id,value), value(path,value из fields). " +
-            "В submachines задайте id и operation update (по умолчанию), add, replace или remove. Для базовых наследуемых standard доступны только axes, images, toolChange и collisionPairs в пределах объявленных полей. " +
+            "В submachines задайте id и operation update (по умолчанию), add, replace или remove. Для четырёх базовых классов передайте properties по каталогу inspect_standard_template(id). Для правок дерева используйте template из inspect_standard_template(id,expand:true). " +
             "Доверенный XML AbstractMachine, AbstractMillMachine, AbstractWireEDMMachine, AbstractArticulatedRobot или SwissLathe2ChannelTemplate. ID родителя ImageFile, оси по ID параметра, holders и submachines по id. " +
             "Сохраняет исходные исключения при отсутствии collisionPairs. Для исходных CH нужен generateCh либо " +
             "hulls:{ID:{path,sha256}} для исходных пар OSD и CH без изменения геометрии.")] JsonElement definition,

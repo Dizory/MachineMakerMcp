@@ -4,13 +4,13 @@ namespace MachineMakerMcp;
 
 internal sealed record KinematicHarmonic(double Frequency, double Sine, double Cosine);
 
-internal sealed record KinematicHarmonicApproximation(
+internal sealed partial record KinematicHarmonicApproximation(
     double Minimum, double Maximum, double MaximumError, KinematicHarmonic[] Harmonics);
 
 internal static class KinematicHarmonics
 {
     internal static KinematicHarmonicApproximation Fit(
-        KinematicNode node, KinematicNode root, double tolerance, int capacity)
+        KinematicNode node, KinematicNode root, double tolerance, int capacity, double linearScale = 0)
     {
         var drive = node.Drive!;
         McpException Error(string reason) => new($"KINEMATIC_DRIVE_XML_APPROXIMATION: {node.Id}: {reason}");
@@ -24,12 +24,16 @@ internal static class KinematicHarmonics
             throw Error("expected a finite command interval");
         if (width == 0)
             return new(minimum, maximum, 0, []);
-        double Target(double u) =>
-            drive.Position(Math.Clamp(Math.FusedMultiplyAdd(width, u, minimum), minimum, maximum)) - node.Design;
+        double Target(double u)
+        {
+            double command = Math.Clamp(Math.FusedMultiplyAdd(width, u, minimum), minimum, maximum);
+            return drive.Position(command) - node.Design - linearScale * (command - root.Design);
+        }
         var bounds = drive.ApproximationBounds(minimum, maximum);
         double? curvature = bounds.Curvature;
-        double rounding = bounds.Rounding + Math.ScaleB(Math.Abs(node.Design), -45);
-        if (capacity > 0 && drive.Law is { IsSine: true } sineLaw &&
+        double linearSlope = linearScale * width;
+        double rounding = bounds.Rounding + Math.ScaleB(Math.Abs(node.Design) + Math.Abs(linearSlope), -45);
+        if (capacity > 0 && linearScale == 0 && drive.Law is { IsSine: true } sineLaw &&
             drive.Previous?.Nonlinear != true)
         {
             double exactFrequency = sineLaw.Frequency * (drive.Previous?.RootRatio ?? 1);
@@ -59,8 +63,8 @@ internal static class KinematicHarmonics
             double sourceStart = drive.Previous?.Position(minimum) ?? minimum;
             double sourceEnd = drive.Previous?.Position(maximum) ?? maximum;
             double sourceWidth = width * sourceRatio;
-            startSlope = law.EndpointSlope(sourceStart, sourceRatio > 0) * sourceWidth;
-            endSlope = law.EndpointSlope(sourceEnd, sourceRatio < 0) * sourceWidth;
+            startSlope = law.EndpointSlope(sourceStart, sourceRatio > 0) * sourceWidth - linearSlope;
+            endSlope = law.EndpointSlope(sourceEnd, sourceRatio < 0) * sourceWidth - linearSlope;
             if (law.IsTable && sourceWidth != 0)
             {
                 breaks = law.Breakpoints.Select(x => (x - sourceStart) / sourceWidth)
@@ -131,7 +135,7 @@ internal static class KinematicHarmonics
             }
             if (terms.Count == 0 && bounds.Min != bounds.Max) continue;
             double bound = Verify(breaks, tolerance, curvature + harmonicCurvature,
-                bounds.Slope + harmonicSlope, rounding, ErrorAt);
+                bounds.Slope + Math.Abs(linearSlope) + harmonicSlope, rounding, ErrorAt);
             if (bound <= tolerance)
                 return new(minimum, maximum, bound, terms.ToArray());
         }

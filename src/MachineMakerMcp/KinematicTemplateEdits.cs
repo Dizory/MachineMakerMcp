@@ -10,7 +10,21 @@ public static partial class OsdTools
     internal static bool IsBranchElement(XElement e) => TemplateXmlType(e) is
         "TToolAxisX" or "TToolAxisY" or "TToolAxisZ" or
         "TMachineAxis" or "TMachineNode" or "TToolHolderNode" or "TWorkpieceHolderNode" or
-        "TMillToolHolder" or "TLatheCutterHolder" or "TCutter6DToolHolder" or "TMachineEquipmentBaseNode";
+        "TMillToolHolder" or "TLatheCutterHolder" or "TCutter6DToolHolder" or "TMachineEquipmentBaseNode" or "TCaseNode";
+
+    private static XElement? BranchAtPath(XElement schema, string path)
+    {
+        var ids = path.Split('/');
+        if (ids.Length < 2 || ids[0] != "Schema") return null;
+        XElement current = schema;
+        foreach (var id in ids.Skip(1))
+        {
+            if (current.Elements().Where(e => IsBranchElement(e) && KinematicCollisions.Id(e) == id)
+                .ToArray() is not [var child]) return null;
+            current = child;
+        }
+        return current;
+    }
 
     private sealed class TemplateChanges(XElement machine, XElement schema, XElement state)
     {
@@ -30,8 +44,9 @@ public static partial class OsdTools
         private XElement Node(string id)
         {
             if (id == "Schema") return schema;
-            if (schema.Descendants().Where(n => IsBranchElement(n) && Id(n) == id).ToArray() is not [var node] ||
-                node.Attribute("IsFloor") != null) throw Error("missing, ambiguous or protected node " + id);
+            var node = id.Contains('/') ? BranchAtPath(schema, id) :
+                schema.Descendants().Where(n => IsBranchElement(n) && Id(n) == id).ToArray() is [var match] ? match : null;
+            if (node == null || node.Attribute("IsFloor") != null) throw Error("missing, ambiguous or protected node " + id);
             return node;
         }
 
@@ -134,6 +149,8 @@ public static partial class OsdTools
                 {
                     var dest = Parent(Text("parent"));
                     if (dest.AncestorsAndSelf().Contains(branch)) throw Error("cycle at " + Id(branch));
+                    if (dest.Elements().Any(e => e != branch && Id(e).Equals(Id(branch), StringComparison.OrdinalIgnoreCase)))
+                        throw Error("ambiguous destination for " + Id(branch));
                     branch.Remove();
                     dest.Add(branch);
                 }
