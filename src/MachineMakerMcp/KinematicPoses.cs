@@ -65,9 +65,7 @@ internal static class KinematicPoses
                 ? requested.GetValueOrDefault(node.Address!, node.Home)
                 : null;
             double? displacement = (position - node.Design) * node.Scale;
-            var local = LocalMatrix(node, displacement ?? 0);
-            if (tree.NativeSwiss && node.Id == "AxisB")
-                local = Multiply(local, KinematicXml.Basis(node));
+            var local = JointMatrix(node, displacement ?? 0, tree.NativeSwiss);
             var path = node.Id;
             var world = local;
             if (node.Parent is not null)
@@ -147,6 +145,12 @@ internal static class KinematicPoses
             if (node.Image?.Frame == "local" && node.Kind == "rotary" && node.Direction is not [0, 0, 1])
                 transforms.Add(node.Id, KinematicXml.InverseBasis(node));
         return transforms;
+    }
+
+    internal static double[] JointMatrix(KinematicNode node, double displacement, bool nativeSwiss)
+    {
+        var local = LocalMatrix(node, displacement);
+        return nativeSwiss && node.Id == "AxisB" ? Multiply(local, KinematicXml.Basis(node)) : local;
     }
 
     private static double[] LocalMatrix(KinematicNode node, double displacement)

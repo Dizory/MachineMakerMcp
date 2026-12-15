@@ -6,6 +6,67 @@ namespace MachineMakerMcp.Tests;
 public sealed class KinematicPathTests
 {
     [Fact]
+    public async Task ContinuousPathChecksTranslationAndTheInteriorOfARotatingSweepOverStdio()
+    {
+        double[][] points = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]];
+        int[][] faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+        var triangles = faces.Select((face, i) =>
+            new StepFacets.Triangle(51 + i, face, face.Select(index => points[index]).ToArray())).ToArray();
+        byte[] osd = StepFacetImage.Encode(new([81, 82], 12, 100, triangles), default);
+        byte[] ch = CreateCh(points, faces);
+        var dir = Directory.CreateTempSubdirectory("mm-sweep-");
+        try
+        {
+            string path = Path.Combine(dir.FullName, "body.osd"), chPath = Path.Combine(dir.FullName, "body.ch");
+            await File.WriteAllBytesAsync(path, osd);
+            await File.WriteAllBytesAsync(chPath, ch);
+            var image = new { path, sha256 = OsdTools.Hash(osd) };
+            string chSha256 = OsdTools.Hash(ch);
+            await SwissNativeServer.Run(async call =>
+            {
+                var args = JsonSerializer.SerializeToNode(new
+                {
+                    definition = new
+                    {
+                        name = "Rotary fixture",
+                        nodes = new object[]
+                        {
+                            new { id = "Base", kind = "base" },
+                            new { id = "Slide", parent = "Base", kind = "linear", address = "X",
+                                direction = new[] { 1,0,0 }, min = -10, max = 10 },
+                            new { id = "Joint", parent = "Slide", kind = "rotary", address = "C",
+                                direction = new[] { 0,0,1 }, min = -90, max = 360 },
+                            new { id = "Tip", parent = "Joint", kind = "fixed", origin = new[] { 10,0,0 }, image },
+                            new { id = "Obstacle", parent = "Base", kind = "fixed", origin = new[] { 10,0,0 }, image }
+                        }
+                    },
+                    firstBody = new { nodeId = "Tip", chPath, chSha256 },
+                    secondBody = new { nodeId = "Obstacle", chPath, chSha256 },
+                    samples = new[] { new { X = -4, C = 0 }, new { X = 6, C = 0 }, new { X = 6, C = 90 },
+                        new { X = 0, C = 90 }, new { X = 0, C = -30 } },
+                    continuous = true
+                })!;
+                var report = await call("check_kinematic_path", args);
+                Assert.All(report["samples"]!.AsArray(), p => Assert.Equal("separated", (string?)p!["status"]));
+                var segments = report["sweep"]!["segments"]!.AsArray();
+                Assert.Equal(new[] { "overlap", "separated", "separated", "overlap" },
+                    segments.Select(p => (string?)p!["status"]));
+                Assert.Equal(0.4, (double)segments[0]!["witnessFraction"]!, 8);
+                Assert.Equal(0.75, (double)segments[3]!["witnessFraction"]!, 8);
+                Assert.False((bool)report["sweep"]!["separationProven"]!);
+                Assert.False((bool)report["sampledOnly"]!);
+                Assert.False((bool)report["camVerified"]!);
+            });
+        }
+        finally
+        {
+            File.Delete(Path.Combine(dir.FullName, "body.osd"));
+            File.Delete(Path.Combine(dir.FullName, "body.ch"));
+            dir.Delete();
+        }
+    }
+
+    [Fact]
     public async Task DiscoversFirstOverlapInMachineHomeFrameAndReportsDescendantExclusion()
     {
         double[][] points = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]];

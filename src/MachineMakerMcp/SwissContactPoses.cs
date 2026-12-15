@@ -12,7 +12,7 @@ public static partial class SwissTools
     internal sealed record ContactFrame(double[] First, double[] Second, double? Angle = null, double? Effective = null,
         HolderFrames? Holders = null);
 
-    private sealed record ContactPart(HullContact.PreparedHull Prepared, double[] Min, double[] Max)
+    internal sealed record ContactPart(HullContact.PreparedHull Prepared, double[] Min, double[] Max)
     {
         internal static ContactPart Create(HullContact.Hull hull, CancellationToken token)
         {
@@ -112,8 +112,8 @@ public static partial class SwissTools
         return (separation, overlap, separation.Status == "separated" && overlap.Status == "overlap");
     }
 
-    internal static ContactPose MeasureContactFrame(HullContact.Hull[] first, HullContact.Hull[] second,
-        ContactFrame frame, double toleranceMm, CancellationToken token, ref long remainingWork)
+    internal static (ContactPart[] First, ContactPart[] Second) PlaceContactPair(HullContact.Hull[] first,
+        HullContact.Hull[] second, ContactFrame frame, CancellationToken token)
     {
         ContactPart[] Place(HullContact.Hull[] hulls, double[] matrix) =>
             hulls.Select(hull => ContactPart.Create(new HullContact.Hull(
@@ -128,8 +128,17 @@ public static partial class SwissTools
                 bPose[k] -= aPose[k];
                 aPose[k] = 0;
             }
-            var stationary = Place(first, aPose);
-            var moving = Place(second, bPose);
+            return (Place(first, aPose), Place(second, bPose));
+        }
+        catch (InvalidDataException) { throw new McpException("CH_CONTACT_GEOMETRY"); }
+    }
+
+    internal static ContactPose MeasureContactFrame(HullContact.Hull[] first, HullContact.Hull[] second,
+        ContactFrame frame, double toleranceMm, CancellationToken token, ref long remainingWork)
+    {
+        var (stationary, moving) = PlaceContactPair(first, second, frame, token);
+        try
+        {
 
             // A separated pair of boxes proves separation of their contents. An overlapping
             // pair of boxes alone never establishes contact. Test the convex hulls in that case.
