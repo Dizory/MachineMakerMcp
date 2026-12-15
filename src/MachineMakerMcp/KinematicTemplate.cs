@@ -10,6 +10,8 @@ internal sealed record KinematicPlan(XDocument Doc, string Name, string Group, s
     int Nodes, int Axes, Dictionary<string, KinematicImage> Bindings, Dictionary<string, double[]> Transforms)
 {
     internal Dictionary<string, (string Path, string Hash)> OriginalHulls { get; init; } = new();
+    internal object[] NonlinearDrives { get; init; } = [];
+    internal bool RequiresExternalCoordination { get; init; }
 }
 
 public static partial class OsdTools
@@ -33,9 +35,19 @@ public static partial class OsdTools
         {
             var tree = KinematicTree.Parse(definition);
             return new(KinematicXml.Build(tree, definition, id, guid), tree.Name, tree.Group, "AbstractMachine",
-                KinematicXml.Group(tree), tree.Nodes.Length, tree.Nodes.Count(n => n.Address != null),
+                KinematicXml.Group(tree), tree.Nodes.Length, tree.Nodes.Count(n => n.Address != null || n.Drive?.OutputAddress != null),
                 tree.Nodes.Where(n => n.Image != null).ToDictionary(n => n.Id, n => n.Image!),
-                KinematicPoses.ImageTransforms(tree));
+                KinematicPoses.ImageTransforms(tree))
+            {
+                RequiresExternalCoordination = tree.Nodes.Any(n => n.Drive?.OutputAddress != null),
+                NonlinearDrives = tree.Nodes.Where(n => n.Drive?.Nonlinear == true).Select(n => new
+                {
+                    nodeId = n.Id, n.Drive!.Source, n.Drive.OutputAddress,
+                    mode = n.Drive.OutputAddress == null ? "rotaryChain" : "externalCoordinates",
+                    law = n.Drive.Law?.Definition, ratio = n.Drive.Law == null ? (double?)n.Drive.Ratio : null,
+                    offset = n.Drive.Law == null ? (double?)n.Drive.Offset : null
+                }).ToArray()
+            };
         }
         var fields = KinematicTree.Fields(definition, "definition", "name", "template", "images", "axes", "collisionPairs", "hulls", "machineDimensions", "holders", "submachines", "toolChange");
         var template = KinematicTree.Fields(fields["template"], "template", "path", "sha256");

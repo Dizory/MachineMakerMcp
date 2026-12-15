@@ -106,6 +106,7 @@ builder.Services.AddMcpServer(options =>
         "тот же definition в create_kinematic_draft. STEP даёт геометрию, связи осей задаются отдельно. " +
         "Для штатной двухканальной схемы задайте definition.swiss вместо nodes. Для револьвера задайте stations, " +
         "для съёмного узла equipment, для ведомой оси drive. По запросу editorReady=true сохраните новую схему через MachineCore. " +
+        "Для нелинейной связи задайте drive.law. При requiresExternalCoordination=true XML не управляет ведомой осью автоматически. " +
         "Для проверки всех активных пар передайте pathBodies как bodies в check_kinematic_collisions. " +
         "Смотрите coverageComplete и separationProven. Для одной пары используйте check_kinematic_path. " +
         "Чтобы проверить участки между позами при линейном изменении координат осей, передайте continuous=true. " +
