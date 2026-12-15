@@ -103,7 +103,7 @@ internal sealed class SwissAxisComparison
         int comparedFields = 0;
         foreach (var row in rows.Values)
         {
-            if (!actual.TryGetValue(row.Axis, out var item) || item.Status != "ok")
+            if (!actual.TryGetValue(row.Axis, out var item) || item.Status is not ("ok" or "limits_only"))
             {
                 unresolved.Add(new(row.Axis, item?.Status ?? "unsupported"));
                 continue;
@@ -116,7 +116,12 @@ internal sealed class SwissAxisComparison
             }
             Check("min", row.Min, item.Min!.Value);
             Check("max", row.Max, item.Max!.Value);
-            double initial = item.InitialValue!.Value;
+            if (item.InitialValue is not double initial)
+            {
+                if (row.Home != null || row.LimitsEnabled)
+                    unresolved.Add(new(row.Axis, item.Status));
+                continue;
+            }
             if (row.Home is double home) Check("home", home, initial);
 
             // Apply the caller's limits separately to keep comparedFields counting field equalities.

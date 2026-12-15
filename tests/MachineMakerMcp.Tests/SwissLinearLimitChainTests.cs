@@ -30,6 +30,8 @@ public sealed class SwissLinearLimitChainTests
     [InlineData("""{"x1":0,"z1":0,"z2":0,"b":90}""")]
     [InlineData("""{"x1":0,"z1":0,"z2":0,"z2":10}""")]
     [InlineData("""{"x1":0,"z1":1e-500,"z2":0}""")]
+    [InlineData("""{"x1":0,"z1":0,"z2":20.00000000000000000000000000001}""")]
+    [InlineData("""{"x1":-202.000000000000000000000000001,"z1":0,"z2":0}""")]
     [InlineData("""{"x1":0,"z1":-1e10,"z2":0}""")]
     public void RejectsIncompleteOrAmbiguousToolChange(string body)
     {

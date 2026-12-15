@@ -88,7 +88,7 @@ public static partial class OsdTools
             "Укажите SHA-256 итогового OSD в нижнем регистре. Можно добавить schemaPath от Schema до родителя " +
             "и schemaIndex с нуля. При расхождениях смотрите imageComparison.differences.")]
         MachineImagePin[]? expectedImages = null,
-        [Description("Только с swissHeadDeg или swissHeadAnglesDeg. Спецификация expectedAxes из assemble_swiss_osd_package. " +
+        [Description("С swissHeadDeg, swissHeadAnglesDeg или swissAxesOnly=true. Спецификация expectedAxes из assemble_swiss_osd_package. " +
             "В xmlAxisComparison сравниваются по axis числа min, max и заданный home с XML. " +
             "При limitsEnabled=true проверяется также попадание InitialValue в диапазон спецификации. " +
             "Без проверки единиц и кинематики. Результат не влияет на complete.")]
@@ -102,7 +102,11 @@ public static partial class OsdTools
         [Description("Для Swiss Type A передайте holderSelection.imageSnaps из create_swiss_osd_images. " +
             "Нужны угол или углы B и expectedImages для AxisX1 и AxisB. В holderComparison для каждого " +
             "угла возвращаются начало гнезда минус точка OSD в X1 и расстояние в мм, без допуска.")]
-        JsonElement? swissHolderSnaps = null) => Run(cancellationToken, async () =>
+        JsonElement? swissHolderSnaps = null,
+        [Description("Прочитать xmlAxisParameters из SwissLathe2ChannelTemplate без расчёта головки, даже при отключённой B. " +
+            "Не задавайте углы B или параметры Snap. Статус limits_only означает явные Min и Max без InitialValue. " +
+            "Обычная проверка файлов выполняется. Унаследованные значения не подставляются.")]
+        bool swissAxesOnly = false) => Run(cancellationToken, async () =>
     {
         if (requiredBodies is not { Length: > 0 and <= LinksCountLimit } ||
             requiredBodies.Any(id => !ValidParentId(id)) ||
@@ -115,7 +119,10 @@ public static partial class OsdTools
             throw new McpException("MACHINE_EXPECTED_IMAGES");
         ValidateSwissHeadAngles(swissHeadAnglesDeg, swissHeadDeg != null);
         if (swissSnapLimit is < 1 or > 32) throw new McpException("SWISS_SNAP_LIMIT");
-        if ((expectedAxes != null || swissSnapLimit != null || swissHolderSnaps != null) &&
+        if (swissAxesOnly && (swissHeadDeg != null || swissHeadAnglesDeg != null ||
+            swissSnapLimit != null || swissHolderSnaps != null))
+            throw new McpException("SWISS_AXES_MODE_CONFLICT");
+        if ((expectedAxes != null && !swissAxesOnly || swissSnapLimit != null || swissHolderSnaps != null) &&
             swissHeadDeg == null && swissHeadAnglesDeg == null)
             throw new McpException("SWISS_HEAD_ANGLE_REQUIRED");
         var picks = swissHolderSnaps is { } input ? ReadImageSnaps(input, expectedImages) : null;
@@ -124,6 +131,9 @@ public static partial class OsdTools
         byte[] xml = await Snapshot(path, sourceSha256, cancellationToken, ".xml", limit: LinksXmlLimit);
         string folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
         var occurrences = ParseLinks(xml, cancellationToken, includeSchemaPaths: true);
+        var standaloneAxes = swissAxesOnly
+            ? ReadSwissAxisParameters(ReadSwissMachine(xml, "SWISS_AXES_LAYOUT"), standalone: true)
+            : null;
         ContactSetup? setup = null;
         SwissSurfaceProjections[] heads = [];
         ILookup<string, OsdExchange.SurfaceBounds>? projections = null;
@@ -200,7 +210,7 @@ public static partial class OsdTools
             }).ToArray(),
             branchActivityChecked = false, shapeMatchChecked = false, motionChecked = false, collisionsChecked = false
         };
-        if (setup is null && expectedImages is null) return audit;
+        if (setup is null && expectedImages is null && standaloneAxes is null) return audit;
         var response = JsonSerializer.SerializeToNode(audit, JsonSerializerOptions.Web)!.AsObject();
         if (expectedImages != null && differences != null)
             response["imageComparison"] = JsonSerializer.SerializeToNode(new
@@ -208,10 +218,12 @@ public static partial class OsdTools
                 matches = differences.Length == 0, expectedCount = expectedImages.Length,
                 matchedCount = expectedImages.Length - differences.Length, differences
             }, JsonSerializerOptions.Web);
-        if (setup is null) return response;
+        if (standaloneAxes != null)
+            response["xmlAxisParameters"] = JsonSerializer.SerializeToNode(standaloneAxes, JsonSerializerOptions.Web);
         if (axisSpec != null)
             response["xmlAxisComparison"] = JsonSerializer.SerializeToNode(
-                axisSpec.CompareXmlParameters(setup.XmlAxisParameters!), JsonSerializerOptions.Web);
+                axisSpec.CompareXmlParameters(standaloneAxes ?? setup!.XmlAxisParameters!), JsonSerializerOptions.Web);
+        if (setup is null) return response;
 
         // Use the matrices from the exact OSD snapshots reported above. A missing surface has no pose.
         var fixedImage = byParent["AxisX1"].Single().Osd;

@@ -43,16 +43,17 @@ internal sealed class SwissLinearLimits
 
         static bool Exact(double value, JsonElement row, string field)
         {
-            if (value != 0) return SwissWorker.ExactJointValue(value);
-            // A nonzero JSON number can underflow to zero before the Single check.
-            var text = row.GetProperty(field).GetRawText().AsSpan();
-            int exponent = text.IndexOfAny('e', 'E');
-            var mantissa = exponent < 0 ? text : text[..exponent];
-            return !mantissa.ContainsAnyInRange('1', '9');
+            // Compare JSON numbers before accepting a value already rounded to Double.
+            // DeepEquals treats 20, 20.0 and 2e1 alike, but distinguishes 20.000000000000001.
+            return SwissWorker.ExactJointValue(value) &&
+                JsonElement.DeepEquals(row.GetProperty(field), JsonSerializer.SerializeToElement(value));
         }
     }
 
+    private const string ConnectionError = "SWISS_LINEAR_LIMITS_CONNECTION";
     private const string ReadbackError = "SWISS_LINEAR_LIMITS_READBACK";
+
+    internal static bool IsWorkerError(string code) => code is ConnectionError or ReadbackError;
 
     internal void VerifyChains(SwissChains chains)
     {
@@ -138,20 +139,19 @@ internal sealed class SwissLinearLimits
 
     private (Range Range, dynamic Joint)[] Resolve(Func<string, object?> resolveNode)
     {
-        const string error = "SWISS_LINEAR_LIMITS_CONNECTION";
         var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
         var targets = new (Range, dynamic)[ranges.Length];
         for (int i = 0; i < ranges.Length; i++)
         {
             var range = ranges[i];
-            dynamic node = resolveNode(range.Role) ?? throw new InvalidDataException(error);
+            dynamic node = resolveNode(range.Role) ?? throw new InvalidDataException(ConnectionError);
             if (node.GetIncomingConnectionType().ToString() != "Linear" ||
                 (string?)node.AxisParameters?.Address != range.Role)
-                throw new InvalidDataException(error);
-            dynamic joint = node.GetIncomingMovableConnection() ?? throw new InvalidDataException(error);
+                throw new InvalidDataException(ConnectionError);
+            dynamic joint = node.GetIncomingMovableConnection() ?? throw new InvalidDataException(ConnectionError);
             if (!seen.Add((object)joint) || !joint.IsLimitsEnabled ||
                 joint.Home != 0 || joint.DesignTimeValue != 0)
-                throw new InvalidDataException(error);
+                throw new InvalidDataException(ConnectionError);
             targets[i] = (range, joint);
         }
         return targets;
