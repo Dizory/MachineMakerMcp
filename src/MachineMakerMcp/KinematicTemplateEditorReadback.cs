@@ -13,7 +13,7 @@ internal static partial class KinematicTemplateEditor
         object? baseNode = mechanism.BaseNode;
         if (baseNode == null) throw new InvalidDataException(unsupported);
 
-        var names = new Dictionary<string, object>(StringComparer.Ordinal);
+        var candidates = new List<(object Node, object? Parent, string Name, string? Address)>();
         var addresses = new HashSet<string>(StringComparer.Ordinal);
         int count = 0;
         foreach (dynamic node in mechanism.Nodes)
@@ -22,8 +22,7 @@ internal static partial class KinematicTemplateEditor
             string? address = node.AxisParameters?.Address;
             if (address != null) addresses.Add(address);
             if (swiss || ReferenceEquals(node, baseNode)) continue;
-            string name = node.Name;
-            if (!names.TryAdd(name, (object)node)) throw new InvalidDataException(unsupported);
+            candidates.Add(((object)node, (object?)node.GetParent(), (string?)node.Name ?? "", address));
         }
         if (count < 1) throw new InvalidDataException(unsupported);
         if (swiss)
@@ -39,25 +38,28 @@ internal static partial class KinematicTemplateEditor
 
         // MachineCore folds a holder's positioning frame into the connection place.
         // A frame containing other mechanism nodes must still be restored as a node.
-        static bool IsNode(XElement e) => Type(e) == "TMachineAxis" ||
+        static bool IsNode(XElement e) => Type(e) is "TMachineAxis" or "TToolAxisX" or "TToolAxisY" or "TToolAxisZ" ||
             Type(e) == "TMachineNode" && (string?)e.Attribute("IsFloor") != "True" &&
             (!e.Elements().Any(c => Type(c) == "TWorkpieceHolderNode") ||
                 e.Elements().Any(c => Type(c) is "TMachineNode" or "TMachineAxis"));
-        object Resolve(XElement e) => e == schema ? baseNode : names.TryGetValue(Id(e), out var node)
+        // MachineCore uses the caption for Name. Match by actual parent and
+        // coordinate as well, so repeated captions cannot alias two branches.
+        var matches = new Dictionary<XElement, object> { [schema] = baseNode };
+        object Resolve(XElement e) => matches.TryGetValue(e, out var node)
             ? node : throw new InvalidDataException(unsupported);
         XElement Owner(XElement e) => e.Ancestors().First(a => a == schema || IsNode(a));
         foreach (var expected in schema.Descendants().Where(IsNode))
         {
-            dynamic loaded = Resolve(expected);
-            if (!ReferenceEquals((object?)loaded.GetParent(), Resolve(Owner(expected))))
-                throw new InvalidDataException(unsupported);
-            if (Value(expected, "ParameterName") is { Length: > 0 } parameter)
-            {
-                var field = state.Elements().SingleOrDefault(e => Id(e) == parameter);
-                if (field != null && Value(field, "Address") is { Length: > 0 } address &&
-                    address != (string?)loaded.AxisParameters?.Address)
-                    throw new InvalidDataException(unsupported);
-            }
+            object parent = Resolve(Owner(expected));
+            string caption = (string?)expected.Attribute("Caption") ?? "";
+            string? parameter = Value(expected, "ParameterName");
+            var field = parameter is { Length: > 0 } ? state.Elements().SingleOrDefault(e => Id(e) == parameter) : null;
+            string? address = field == null ? null : Value(field, "Address");
+            var found = candidates.Where(c => ReferenceEquals(c.Parent, parent) && c.Name == caption &&
+                (string.IsNullOrEmpty(address) || c.Address == address)).Take(2).ToArray();
+            if (found.Length != 1) throw new InvalidDataException(unsupported);
+            matches.Add(expected, found[0].Node);
+            candidates.RemoveAll(c => ReferenceEquals(c.Node, found[0].Node));
         }
 
         void CheckPlaces(IEnumerable places, Func<XElement, bool> matches)

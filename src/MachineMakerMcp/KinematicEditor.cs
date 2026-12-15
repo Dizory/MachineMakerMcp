@@ -24,6 +24,7 @@ internal static class KinematicEditor
 
     internal static Task<Result> Save(JsonElement definition, Guid guid, XDocument doc, CancellationToken token)
     {
+        NormalizeEmptySubmachineRefs(doc);
         if (definition.TryGetProperty("template", out _))
         {
             KinematicTemplateEditor.Validate(doc, "MM_" + guid.ToString("N"));
@@ -33,6 +34,17 @@ internal static class KinematicEditor
         var hulls = doc.Descendants("ImageFile").Where(e => e.Attribute("CHFileName") != null)
             .Select(e => (string)e.Attribute("DefaultValue")!).ToArray();
         return Save(new Job(definition, guid, hulls), doc, token);
+    }
+
+    // MachineCore writes an unassigned optional submachine reference as an empty
+    // element. Keep that element and normalize just the empty attribute before
+    // saving, so the subsequent full XML comparison remains strict.
+    private static void NormalizeEmptySubmachineRefs(XDocument doc)
+    {
+        foreach (var field in doc.Descendants("SubMachinesList").Elements().Elements())
+            if (field.Name.LocalName is "XAxisID" or "YAxisID" or "ZAxisID" or "ToolAxisID" or "OriginG54BaseNode" &&
+                !field.HasElements && field.Attribute("DefaultValue") is { Value.Length: 0 } value)
+                value.Remove();
     }
 
     private static Task<Result> Save(Job job, XDocument doc, CancellationToken token) =>
@@ -99,6 +111,7 @@ internal static class KinematicEditor
             doc = swiss ? KinematicSwiss.Build(definition, id, job.Guid, out tree).Doc :
                 KinematicXml.Build(tree = KinematicTree.Parse(definition), definition, id, job.Guid);
             SetMechanismType(doc);
+            NormalizeEmptySubmachineRefs(doc);
             foreach (var image in doc.Descendants("ImageFile"))
             {
                 string model = (string)image.Attribute("DefaultValue")!;

@@ -106,7 +106,9 @@ builder.Services.AddMcpServer(options =>
         "тот же definition в create_kinematic_draft. STEP даёт геометрию, связи осей задаются отдельно. " +
         "Для штатной двухканальной схемы задайте definition.swiss вместо nodes. Для револьвера задайте stations, " +
         "для съёмного узла equipment, для ведомой оси drive. При editorReady=true сохраните новую схему или копию автономного шаблона через MachineCore. " +
-        "Для автономной записи таблицы или полинома на линейную ведомую ось укажите согласованный допуск drive.xmlTolerance в мм. " +
+        "Для копии существующей схемы используйте inspect_kinematic_template. Для штатной компоновки используйте inspect_standard_template. " +
+        "Передайте полученный template и привязки images в create_kinematic_draft. Явное дерево меняйте через definition.edits, каналы через submachines. " +
+        "Для автономной записи таблицы, полинома или каскада законов на линейную ведомую ось укажите согласованный допуск drive.xmlTolerance в мм. " +
         "Для нелинейной связи задайте drive.law. При requiresExternalCoordination=true XML не управляет ведомой осью автоматически. " +
         "Для проверки всех активных пар передайте pathBodies как bodies в check_kinematic_collisions. " +
         "Смотрите coverageComplete и separationProven. Для одной пары используйте check_kinematic_path. " +

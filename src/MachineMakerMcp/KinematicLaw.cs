@@ -17,6 +17,7 @@ internal sealed class KinematicLaw
     internal bool IsSine => _points.Length == 0 && _coefficients.Length == 0;
     internal double Frequency => _frequency;
     internal double Amplitude => _amplitude;
+    internal bool IsTable => _points.Length != 0;
 
     internal IEnumerable<double> Breakpoints => _points.Select(point => point.X);
 
@@ -35,6 +36,8 @@ internal sealed class KinematicLaw
     internal double CurvatureBound(double min, double max)
     {
         ValidateInterval(min, max);
+        if (IsSine)
+            return CheckedValue(MaxSlope(min, max) * (Math.Abs(_frequency) * (Math.PI / 180)));
         // The caller partitions tables at every knot. A cubic has affine curvature.
         if (_coefficients.Length < 3) return 0;
         double c = 2 * _coefficients[2];
@@ -49,6 +52,22 @@ internal sealed class KinematicLaw
             throw Error("", "angle is available only for a sine law");
         ValidateInterval(x, x);
         return Angle(x);
+    }
+
+    internal double EvaluationRounding(double min, double max)
+    {
+        double magnitude = Math.Max(Math.Abs(min), Math.Abs(max));
+        if (IsSine)
+            return Math.ScaleB(Math.Abs(_amplitude), -45) + Math.ScaleB(Math.Abs(_offset), -45);
+        if (IsTable)
+        {
+            var range = Range(min, max);
+            return Math.ScaleB(Math.Max(Math.Abs(range.Min), Math.Abs(range.Max)), -45);
+        }
+        double bound = 0;
+        for (int i = _coefficients.Length - 1; i >= 0; i--)
+            bound = Math.FusedMultiplyAdd(bound, magnitude, Math.ScaleB(Math.Abs(_coefficients[i]), -45));
+        return bound;
     }
 
     private KinematicLaw(JsonElement input, string path)
@@ -250,6 +269,9 @@ internal sealed class KinematicLaw
 
     private double Derivative(double x)
     {
+        if (IsSine)
+            return CheckedValue(Math.CopySign(MaxSlope(x, x), _amplitude) *
+                Math.CopySign(1, _frequency) * double.CosPi(Angle(x) / 180));
         double value = 0;
         for (int i = _coefficients.Length - 1; i >= 1; i--)
             value = Math.FusedMultiplyAdd(value, x, i * _coefficients[i]);

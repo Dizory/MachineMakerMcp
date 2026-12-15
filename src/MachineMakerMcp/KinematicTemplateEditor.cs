@@ -18,6 +18,7 @@ internal static partial class KinematicTemplateEditor
         "String", "Boolean", "Integer", "Double", "Float", "Real",
         "SubMachine", "SubMachine5x", "TrevisanSubMachine",
         "TAxisCPosition", "TAxisXPosition", "TAxisYPosition", "TAxisZPosition",
+        "TToolAxisX", "TToolAxisY", "TToolAxisZ",
         "TMachineAxis", "TMachineNode", "TMachineStateParameter", "TWorkpieceHolderNode",
         "TToolHolderNode", "TLatheCutterHolder", "TMillToolHolder", "TCutter6DToolHolder",
         "TMachineEquipmentBaseNode", "TCaseNode", "TComplexTransformation3d",
@@ -58,7 +59,7 @@ internal static partial class KinematicTemplateEditor
         // These are packaged logical names. The isolated reader has no OSD or CH files.
         foreach (var e in root.Descendants())
         {
-            if (e.Ancestors().Take(65).Count() >= 65 || e.Name.Namespace != XNamespace.None ||
+            if (e.Ancestors().Take(161).Count() > 160 || e.Name.Namespace != XNamespace.None ||
                 !Identifier().IsMatch(e.Name.LocalName) || !Identifier().IsMatch(Id(e)) ||
                 e.Attribute("Type") is { } primary && e.Attribute("type") is { } alternate && primary.Value != alternate.Value ||
                 e != machine && (Type(e) is { } fieldType ? !FieldTypes.Contains(fieldType) : e.Name == "SCType") ||
@@ -96,6 +97,9 @@ internal static partial class KinematicTemplateEditor
 
             foreach (var a in e.Attributes())
             {
+                if ((a.Name == "ClickThrough" && e.Name == "VisualProperties" ||
+                     a.Name == "IsMachineEnclosure" && Type(e) == "TMachineNode") &&
+                    bool.TryParse(a.Value, out _)) continue;
                 if (e.Name == "ImageFile" && (a.Name == "DefaultValue" || a.Name == "CHFileName")) continue;
                 if (a.Name.Namespace != XNamespace.None || !Attributes.Contains(a.Name.LocalName) || !Literal().IsMatch(a.Value))
                     throw new McpException(Error);

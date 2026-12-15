@@ -145,59 +145,154 @@ public static partial class OsdTools
         }
     }
 
-    private static void ApplyTemplateSubmachines(XElement machine, XElement schema, JsonElement entries)
+    internal static void ApplyTemplateSubmachines(XElement machine, XElement schema, JsonElement entries)
     {
         if (entries.ValueKind == JsonValueKind.Undefined) return;
-        var list = TemplateChild(machine, "SubMachinesList");
-        foreach (var (node, fields) in TemplateItems(list.Elements("SCType"), entries, "submachines",
-                     "caption", "channel", "toolNode", "workpieceNode", "xAxis", "yAxis", "zAxis", "uAxis",
-                     "r1Axis", "r2Axis", "toolAxis", "originG54BaseNode"))
+        if (entries.ValueKind != JsonValueKind.Array)
+            throw new McpException("KINEMATIC_TEMPLATE_ARRAY: submachines");
+        if (entries.GetArrayLength() == 0) return;
+
+        var lists = machine.Elements().Where(e => KinematicCollisions.Id(e) == "SubMachinesList").ToArray();
+        if (lists.Length > 1)
+            throw new McpException("KINEMATIC_TEMPLATE_PROPERTY: SubMachinesList");
+        var source = lists.SingleOrDefault();
+        var list = source == null ? new XElement("SubMachinesList") : new XElement(source);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var nodes = schema.DescendantsAndSelf().Where(IsMachineNode).ToLookup(KinematicCollisions.Id, StringComparer.Ordinal);
+        var addresses = machine.Elements("MachineStateParameters").SelectMany(e => e.Elements())
+            .Where(IsTemplateAxis).Select(e => (string?)e.Element("Address")?.Attribute("DefaultValue"))
+            .OfType<string>().Where(IsAxisAddress).ToHashSet(StringComparer.Ordinal);
+
+        foreach (var input in entries.EnumerateArray())
+        {
+            var fields = KinematicTree.Fields(input, "submachines", "id", "operation", "type",
+                "caption", "channel", "toolNode", "workpieceNode", "xAxis", "yAxis", "zAxis", "uAxis",
+                "r1Axis", "r2Axis", "toolAxis", "originG54BaseNode", "approach", "retract", "inverseAutoLcs", "originG54");
+            string id = KinematicTree.ReadText(fields["id"], "submachines.id");
+            string operation = fields["operation"].ValueKind == JsonValueKind.Undefined ? "update" :
+                KinematicTree.ReadText(fields["operation"], "submachines.operation");
+            if (operation is not ("add" or "replace" or "remove" or "update"))
+                throw new McpException("KINEMATIC_TEMPLATE_SUBMACHINE_OPERATION: " + operation);
+            var targets = list.Elements().Where(e => string.Equals(KinematicCollisions.Id(e), id,
+                StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (!seen.Add(id) || targets.Length != (operation == "add" ? 0 : 1) ||
+                (targets.Length == 1 && (targets[0].Name != "SCType" || KinematicCollisions.Id(targets[0]) != id)))
+                throw new McpException("KINEMATIC_TEMPLATE_TARGET: submachines." + id);
+
+            switch (operation)
+            {
+                case "add":
+                case "replace":
+                    var pair = KinematicSubmachines.Build(input, "submachines." + id,
+                        null, addresses, Resolve, template: true);
+                    if (operation == "add") list.Add(pair);
+                    else targets[0].ReplaceWith(pair);
+                    break;
+                case "remove":
+                    if (input.EnumerateObject().Any(e => e.Name is not ("id" or "operation")))
+                        throw new McpException("KINEMATIC_TEMPLATE_SUBMACHINE_REMOVE: " + id);
+                    targets[0].Remove();
+                    break;
+                case "update":
+                    if (fields["type"].ValueKind != JsonValueKind.Undefined)
+                        throw new McpException("KINEMATIC_TEMPLATE_SUBMACHINE_TYPE: " + id);
+                    Update(targets[0], fields);
+                    break;
+            }
+        }
+
+        if (source == null) machine.Add(list);
+        else source.ReplaceWith(list);
+
+        (string Id, string Kind)? Resolve(string id)
+        {
+            if (nodes[id].ToArray() is not [var target]) return null;
+            return (id, AxisKind(target, "Linear") ? "linear" : AxisKind(target, "Rotary") ? "rotary" : "node");
+        }
+
+        void Update(XElement node, Dictionary<string, JsonElement> fields)
         {
             string? type = TemplateXmlType(node);
             if (type is not ("SubMachine" or "TrevisanSubMachine" or "SubMachine5x"))
                 throw new McpException("KINEMATIC_TEMPLATE_SUBMACHINE: " + KinematicCollisions.Id(node));
             if (fields["caption"].ValueKind != JsonValueKind.Undefined)
-            {
-                string caption = KinematicTree.ReadText(fields["caption"], "submachines.caption");
-                node.SetAttributeValue("Caption", caption);
-            }
-            UpdateTemplateInt(node, fields["channel"], "Channel", 0);
-            Reference("toolNode", "ToolNode", IsMachineNode);
-            Reference("workpieceNode", "WrkNode", IsMachineNode);
-            Reference("xAxis", "XAxisID", e => AxisKind(e, "Linear"));
-            Reference("yAxis", "YAxisID", e => AxisKind(e, "Linear"));
-            Reference("zAxis", "ZAxisID", e => AxisKind(e, "Linear"));
-            Reference("uAxis", "UAxisID", e => type == "TrevisanSubMachine" && AxisKind(e, "Linear"));
-            Reference("r1Axis", "R1AxisID", e => type == "SubMachine5x" && AxisKind(e, "Rotary"));
-            Reference("r2Axis", "R2AxisID", e => type == "SubMachine5x" && AxisKind(e, "Rotary"));
+                node.SetAttributeValue("Caption", KinematicTree.ReadText(fields["caption"], "submachines.caption"));
+
+            UpdateTemplateInt(node, fields["channel"], "Channel", 0, allowNew: true);
+            Reference("toolNode", "ToolNode", required: true);
+            Reference("workpieceNode", "WrkNode", required: true);
+            Reference("xAxis", "XAxisID", "linear");
+            Reference("yAxis", "YAxisID", "linear");
+            Reference("zAxis", "ZAxisID", "linear");
+            Reference("uAxis", "UAxisID", "linear", type == "TrevisanSubMachine", required: true);
+            Reference("r1Axis", "R1AxisID", "rotary", type == "SubMachine5x", required: true);
+            Reference("r2Axis", "R2AxisID", "rotary", type == "SubMachine5x", required: true);
             if (type == "SubMachine5x" && (fields["r1Axis"].ValueKind != JsonValueKind.Undefined ||
                     fields["r2Axis"].ValueKind != JsonValueKind.Undefined) &&
                 (string?)node.Element("R1AxisID")?.Attribute("DefaultValue") is { Length: > 0 } first &&
                 first == (string?)node.Element("R2AxisID")?.Attribute("DefaultValue"))
                 throw new McpException("KINEMATIC_TEMPLATE_NODE_REFERENCE: " + first);
-            Reference("toolAxis", "ToolAxisID", IsMachineNode);
-            Reference("originG54BaseNode", "OriginG54BaseNode", IsMachineNode);
+            Reference("toolAxis", "ToolAxisID");
+            Reference("originG54BaseNode", "OriginG54BaseNode");
 
-            void Reference(string key, string property, Func<XElement, bool> valid)
+            if (fields["inverseAutoLcs"].ValueKind != JsonValueKind.Undefined)
+                Set("InverseAutoLCS", TemplateBool(fields["inverseAutoLcs"], "submachines.inverseAutoLcs"));
+            if (fields["originG54"].ValueKind != JsonValueKind.Undefined)
+            {
+                var translation = KinematicSettings.Point("Translation", fields["originG54"]);
+                if (!node.Elements().Any(e => KinematicCollisions.Id(e) == "OriginG54")) node.Add(new XElement("OriginG54", translation));
+                else
+                {
+                    var origin = TemplateChild(node, "OriginG54");
+                    var existing = TemplateChild(origin, "Translation");
+                    foreach (var component in translation.Elements())
+                    {
+                        string name = component.Name.LocalName;
+                        var value = component.Attribute("DefaultValue")!.Value;
+                        if (!existing.Elements().Any(e => KinematicCollisions.Id(e) == name)) existing.Add(component);
+                        else SetTemplateLiteral(TemplateChild(existing, name), value);
+                    }
+                }
+            }
+            Rule("approach", "ApproachRule");
+            Rule("retract", "ReturnRule");
+
+            void Reference(string key, string property, string? kind = null, bool supported = true, bool required = false)
             {
                 if (fields[key].ValueKind == JsonValueKind.Undefined) return;
-                string id = KinematicTree.ReadText(fields[key], "submachines." + key);
-                if (id != "Schema") KinematicTree.CheckId(id, "submachines." + key);
-                if (schema.DescendantsAndSelf().Where(e => KinematicCollisions.Id(e) == id)
-                        .ToArray() is not [var target] || !valid(target))
-                    throw new McpException("KINEMATIC_TEMPLATE_NODE_REFERENCE: " + id);
-                SetTemplateLiteral(TemplateChild(node, property), id);
+                var reference = fields[key].ValueKind == JsonValueKind.String ? fields[key].GetString() : null;
+                if (!supported || reference == null ||
+                    (reference.Length == 0 ? required :
+                        Resolve(reference) is not { } target || kind != null && target.Kind != kind))
+                    throw new McpException("KINEMATIC_TEMPLATE_NODE_REFERENCE: " + (reference ?? key));
+                Set(property, reference);
             }
 
-            bool IsMachineNode(XElement element) => element == schema ||
-                TemplateXmlType(element) is "TMachineAxis" or "TMachineNode" or
-                "TToolHolderNode" or "TMillToolHolder" or "TLatheCutterHolder" or "TWorkpieceHolderNode" or "TMachineEquipmentBaseNode"
-                    or "TCutter6DToolHolder";
+            void Rule(string key, string property)
+            {
+                if (fields[key].ValueKind != JsonValueKind.Undefined)
+                    Set(property, KinematicSubmachines.BuildRule(fields[key], "submachines." + key, addresses));
+            }
 
-            static bool AxisKind(XElement element, string kind) =>
-                TemplateXmlType(element) == "TMachineAxis" &&
-                (string?)element.Element("AxisType")?.Attribute("DefaultValue") == kind;
+            void Set(string property, object value)
+            {
+                if (!node.Elements().Any(e => KinematicCollisions.Id(e) == property))
+                    node.Add(KinematicSettings.Value(property, value));
+                else
+                {
+                    var target = TemplateChild(node, property);
+                    if (!target.HasElements && !target.HasAttributes && string.IsNullOrWhiteSpace(target.Value))
+                        target.SetAttributeValue("DefaultValue", value);
+                    else SetTemplateLiteral(target, value);
+                }
+            }
         }
+
+        bool IsMachineNode(XElement element) => element == schema || IsBranchElement(element);
+
+        static bool AxisKind(XElement element, string kind) =>
+            TemplateXmlType(element) is "TMachineAxis" or "TToolAxisX" or "TToolAxisY" or "TToolAxisZ" &&
+            (string?)element.Element("AxisType")?.Attribute("DefaultValue") == kind;
     }
 
     private static IEnumerable<(XElement Node, Dictionary<string, JsonElement> Fields)> TemplateItems(
