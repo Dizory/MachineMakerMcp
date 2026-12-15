@@ -134,8 +134,9 @@ internal static class KinematicEditor
         await (Task)task;
         if (task.Result.Count != 1) throw new InvalidDataException(Unsupported);
         dynamic mechanism = task.Result[0];
-        CheckRestored(tree, (object)mechanism);
-        Console.WriteLine(JsonSerializer.Serialize(new Result(bytes, version, tree.Nodes.Length)));
+        var exported = KinematicDriveExport.Expand(tree);
+        CheckRestored(exported, (object)mechanism);
+        Console.WriteLine(JsonSerializer.Serialize(new Result(bytes, version, exported.Nodes.Length)));
     }
 
     private static void CheckRestored(KinematicTree tree, dynamic mechanism)
@@ -154,6 +155,8 @@ internal static class KinematicEditor
             dynamic node = match;
             string? address = item.Drive == null ? item.Address : expected[item.Drive.RootId].Address;
             if (address != null && address != node.AxisParameters?.Address)
+                throw new InvalidDataException(Unsupported);
+            if (item.Drive != null && Math.Abs((double)node.AxisParameters.Scale) != Math.Abs(item.XmlScale))
                 throw new InvalidDataException(Unsupported);
             if (item.Parent != null && !ReferenceEquals(node.GetParent(), nodes[item.Parent]))
                 throw new InvalidDataException(Unsupported);

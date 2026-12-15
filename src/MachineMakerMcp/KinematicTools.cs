@@ -13,7 +13,11 @@ public static partial class OsdTools
         "Корень {id:'Base',kind:'base'}. Далее {id,parent,kind,origin?:[x,y,z]}. " +
         "kind fixed, linear, rotary, tool или workpiece. У оси обязательны address, direction:[x,y,z], min, max. " +
         "Для ведомой оси вместо address задайте drive:{source:'ID узла',ratio:-2,offset:10}. Координата равна ratio * координата источника + offset. " +
-        "Тип осей одинаковый, min и max покрывают весь ход, home и design вычисляются. Командуйте только ведущей осью. " +
+        "При постоянном коэффициенте тип осей одинаковый. min и max покрывают весь ход, home и design вычисляются. Командуйте только ведущей осью. " +
+        "Нелинейный привод drive:{source:'AxisC',law:{type:'sine',amplitude:10,frequency:1,phaseDeg:0,offset:0}}. " +
+        "Допустимы law:{type:'table',points:[[0,0],[1,2],[2,1]]} и law:{type:'polynomial',coefficients:[0,1,2]}. " +
+        "Для XML синус поворотной оси в линейную передаётся тремя поворотами. В иных случаях drive.outputAddress создаёт " +
+        "отдельную ось, для которой нужно извне задавать вычисленные axisPositions. XML сам эту связь не воспроизводит. " +
         "home и design по умолчанию 0, control CNC, Indexed или Manual, channel по умолчанию 1. " +
         "У оси допустимы increment, hasBrake, priority, order, rapidFeed, у rotary supportShortestPathRotation. У tool допустим toolType MillTool, LatheCutter или Both. " +
         "Револьвер: rotary со stations вместо min и max, адрес T. Позиции 0..stations-1. У tool укажите toolAxis (ID револьвера) и toolAxisValue (индекс). " +
@@ -134,7 +138,7 @@ public static partial class OsdTools
                 format = "mm.kinematic-draft/1", id, plan.Name, plan.Group, folder = folder.Path,
                 plan.XmlType, plan.XmlGroup, collisionPairs, collisionsChecked = false,
                 path = Path.Combine(folder.Path, filename), sourceSha256 = sha256,
-                plan.Nodes, plan.Axes,
+                plan.Nodes, plan.Axes, plan.NonlinearDrives, plan.RequiresExternalCoordination,
                 submachines = doc.Descendants("SubMachinesList").Elements().Count(),
                 inheritsSwissSubmachines = plan.XmlType == "SwissLathe2ChannelTemplate",
                 pathBodies = definition.TryGetProperty("template", out _) ? Array.Empty<KinematicPathBody>() :

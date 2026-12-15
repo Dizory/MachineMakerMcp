@@ -59,8 +59,9 @@ internal static class KinematicXml
         if (matrix.HasElements) element.Add(matrix);
     }
 
-    internal static XDocument Build(KinematicTree tree, JsonElement definition, string id, Guid guid)
+    internal static XDocument Build(KinematicTree tree, JsonElement definition, string id, Guid guid, bool previewOnly = false)
     {
+        if (!previewOnly) tree = KinematicDriveExport.Expand(tree);
         var schema = new XElement("Schema");
         var machine = Item(id, "AbstractMachine");
         machine.SetAttributeValue("Caption", tree.Name);
@@ -72,6 +73,10 @@ internal static class KinematicXml
             new XAttribute("ID", key), new XAttribute("Type", "String"),
             new XAttribute("DefaultValue", value), new XAttribute("Enabled", "False")));
         Metadata("MechanismFamily", "CNCMachine");
+        // The editor also uses this field as the prefix for the saved OSD filenames.
+        var label = new string(tree.Name.Where(ch => char.IsLetterOrDigit(ch) || ch is ' ' or '-' or '_')
+            .Take(48).ToArray()).Trim();
+        Metadata("MechanismBrand", label.Length == 0 ? id : label);
         // Plain AbstractMachine, as in multichannel CAM schemas. Forcing the editor's
         // LatheMillingMachine here makes the v19 loader reuse holder #1 for holder #2.
         if (tree.Group == "Milling") Metadata("MechanismType", "MillingMachine");

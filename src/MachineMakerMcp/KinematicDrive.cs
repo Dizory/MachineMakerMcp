@@ -11,24 +11,46 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
     internal double RootHome { get; init; }
     internal double RootDesign { get; init; }
 
-    internal double Position(double command) => Math.FusedMultiplyAdd(RootRatio, command, RootOffset);
+    internal KinematicLaw? Law { get; init; }
+    internal string? OutputAddress { get; init; }
+    internal KinematicDrive? Previous { get; init; }
+    internal bool Nonlinear => Law != null || Previous != null;
+    internal double Minimum { get; init; }
+    internal double Maximum { get; init; }
+    internal double SpeedFactor { get; init; }
+    private int Depth { get; init; }
+
+    internal double Position(double command)
+    {
+        if (!Nonlinear) return Math.FusedMultiplyAdd(RootRatio, command, RootOffset);
+        double input = Previous?.Position(command) ?? command;
+        return Law?.Evaluate(input) ?? Math.FusedMultiplyAdd(Ratio, input, Offset);
+    }
 
     internal static KinematicDrive? Parse(JsonElement input, Dictionary<string, JsonElement> node, string context)
     {
         if (input.ValueKind == JsonValueKind.Undefined) return null;
         string path = context + ".drive";
-        var fields = KinematicTree.Fields(input, path, "source", "ratio", "offset");
+        var fields = KinematicTree.Fields(input, path, "source", "ratio", "offset", "law", "outputAddress");
         foreach (var key in new[] { "address", "parameterId", "home", "design", "channel", "scale", "control",
                      "increment", "hasBrake", "stations", "priority", "order", "rapidFeed", "supportShortestPathRotation" })
             if (node[key].ValueKind != JsonValueKind.Undefined)
                 throw Error(path, "omit " + key + " on a driven axis");
 
         var source = KinematicTree.ReadText(fields["source"], path + ".source");
+        string? address = fields["outputAddress"].ValueKind == JsonValueKind.Undefined ? null :
+            KinematicTree.ReadText(fields["outputAddress"], path + ".outputAddress");
+        if (fields["law"].ValueKind != JsonValueKind.Undefined)
+        {
+            if (fields["ratio"].ValueKind != JsonValueKind.Undefined || fields["offset"].ValueKind != JsonValueKind.Undefined)
+                throw Error(path, "use either law or ratio and offset");
+            return new(source, 1, 0) { Law = KinematicLaw.Parse(fields["law"], path + ".law"), OutputAddress = address };
+        }
         var ratio = KinematicSettings.Number(fields["ratio"], path + ".ratio");
         if ((float)ratio == 0) throw Error(path, "expected a nonzero ratio within the MachineCore range");
         var offset = fields["offset"].ValueKind == JsonValueKind.Undefined ? 0
             : KinematicSettings.Number(fields["offset"], path + ".offset");
-        return new(source, ratio, offset);
+        return new(source, ratio, offset) { OutputAddress = address };
     }
 
     internal static KinematicNode[] Resolve(KinematicNode[] ordered, Dictionary<string, KinematicNode> authored)
@@ -45,8 +67,9 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
                     throw Error(current.Id, "cycle in axis drives");
                 pending.Push(current);
                 var sourceId = current.Drive!.Source;
-                if (!authored.TryGetValue(sourceId, out var source) || source.Id != sourceId || source.Kind != current.Kind)
-                    throw Error(current.Id, "source must be an axis node ID of the same kind");
+                if (!authored.TryGetValue(sourceId, out var source) || source.Id != sourceId || !source.IsMotion ||
+                    current.Drive.Law == null && source.Kind != current.Kind)
+                    throw Error(current.Id, "source must be an axis, mixed axis kinds require a law");
                 current = source;
             }
             while (pending.TryPop(out var follower))
@@ -58,11 +81,18 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
                 if (root.Control == "Indexed" || root.ShortestPath == true)
                     throw Error(follower.Id, "source axis must support continuous coordinates without shortest-path wrapping");
 
+                bool nonlinear = drive.Law != null || upstream?.Nonlinear == true;
+                if (!nonlinear && drive.OutputAddress != null)
+                    throw Error(follower.Id, "outputAddress is only for nonlinear coordinates");
+                if (nonlinear && root.Unlimited)
+                    throw Error(follower.Id, "a nonlinear law requires finite source limits");
                 drive = drive with
                 {
+                    Previous = nonlinear ? upstream : null,
+                    Depth = nonlinear ? 1 + (upstream?.Depth ?? 0) : 0,
                     RootId = root.Id,
-                    RootRatio = drive.Ratio * (upstream?.RootRatio ?? 1),
-                    RootOffset = Math.FusedMultiplyAdd(drive.Ratio, upstream?.RootOffset ?? 0, drive.Offset),
+                    RootRatio = nonlinear ? 1 : drive.Ratio * (upstream?.RootRatio ?? 1),
+                    RootOffset = nonlinear ? 0 : Math.FusedMultiplyAdd(drive.Ratio, upstream?.RootOffset ?? 0, drive.Offset),
                     RootHome = root.Home,
                     RootDesign = root.Design
                 };
@@ -70,11 +100,20 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
                     !double.IsFinite(drive.RootOffset))
                     throw Error(follower.Id, "composed drive exceeds the MachineCore range");
 
-                double start = drive.Position(root.Min), end = drive.Position(root.Max);
+                if (drive.Depth > 64) throw Error(follower.Id, "nonlinear drive chain too deep");
+                double lo = upstream?.Minimum ?? root.Min, hi = upstream?.Maximum ?? root.Max;
+                (double min, double max) = drive.Law != null ? drive.Law.Range(lo, hi) :
+                    nonlinear ? (Math.FusedMultiplyAdd(drive.Ratio, lo, drive.Offset),
+                                 Math.FusedMultiplyAdd(drive.Ratio, hi, drive.Offset)) :
+                        (drive.Position(root.Min), drive.Position(root.Max));
+                double speed = nonlinear ? (upstream?.SpeedFactor ?? 1) *
+                    (drive.Law?.MaxSlope(lo, hi) ?? Math.Abs(drive.Ratio)) : Math.Abs(drive.RootRatio);
+                drive = drive with { Minimum = Math.Min(min, max), Maximum = Math.Max(min, max), SpeedFactor = speed };
                 double home = drive.Position(root.Home), design = drive.Position(root.Design);
-                if (!float.IsFinite((float)design) || !float.IsFinite((float)home) ||
-                    (!follower.Unlimited && (root.Unlimited || Math.Min(start, end) < follower.Min ||
-                                              Math.Max(start, end) > follower.Max)))
+                if (!float.IsFinite((float)design) || !float.IsFinite((float)home) || !double.IsFinite(speed) ||
+                    nonlinear && (!float.IsFinite((float)min) || !float.IsFinite((float)max)) ||
+                    (!follower.Unlimited && (root.Unlimited || drive.Minimum < follower.Min ||
+                                              drive.Maximum > follower.Max)))
                     throw Error(follower.Id, "the source travel or reference positions exceed the driven axis range");
 
                 resolved.Add(follower.Id, follower with

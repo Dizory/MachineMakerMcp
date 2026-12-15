@@ -7,9 +7,12 @@ internal static class KinematicPoses
 {
     internal static object Preview(KinematicTree tree, JsonElement? positions)
     {
+        var commands = new Dictionary<string, double>();
         var nodes = Solve(tree, positions).Select(pose =>
         {
             var (node, path, position, displacement, local, world) = pose;
+            if ((node.Address ?? node.Drive?.OutputAddress) is { } address && position.HasValue)
+                commands.Add(address, position.Value);
             return new
             {
                 id = node.Id,
@@ -18,7 +21,9 @@ internal static class KinematicPoses
                 kind = node.Kind,
                 address = node.Address,
                 drive = node.Drive is { } drive ? new
-                    { source = drive.Source, ratio = drive.Ratio, offset = drive.Offset, rootId = drive.RootId } : null,
+                    { source = drive.Source, ratio = drive.Law == null ? (double?)drive.Ratio : null,
+                      offset = drive.Law == null ? (double?)drive.Offset : null, rootId = drive.RootId,
+                      law = drive.Law?.Definition, drive.OutputAddress } : null,
                 channel = node.Kind is "fixed" or "base" ? (int?)null : node.Channel,
                 number = node.Number == 0 ? (int?)null : node.Number,
                 spindleAxis = node.SpindleAxis,
@@ -48,6 +53,7 @@ internal static class KinematicPoses
             angleUnits = "deg",
             matrixLayout = "rowMajor",
             vectorConvention = "column",
+            axisPositions = commands,
             nodes
         };
     }

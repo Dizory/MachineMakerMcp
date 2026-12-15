@@ -42,6 +42,13 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
                 throw Error(node.Id, "duplicate node ID");
             if (node.Address is not null && !addresses.Add(node.Address))
                 throw Error(node.Id + ".address", "duplicate axis address");
+            if (node.Drive?.OutputAddress is { } output)
+            {
+                if (!Regex.IsMatch(output, @"\A[A-Za-z][A-Za-z0-9_]*\z") || !addresses.Add(output))
+                    throw Error(node.Id + ".drive.outputAddress", "invalid or duplicate output address");
+                CheckId(node.Id + "Pos", node.Id);
+                if (!parameters.Add(node.Id + "Pos")) throw Error(node.Id, "duplicate output parameter");
+            }
             if (node.ParameterId != null && !parameters.Add(node.ParameterId))
                 throw Error(node.Id + ".parameterId", "duplicate axis parameter");
             inputOrder.Add(node);
@@ -106,7 +113,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             return axes;
         }
         var tree = Parse(definition);
-        xml = KinematicXml.Build(tree, definition, "Preview", Guid.Empty);
+        xml = KinematicXml.Build(tree, definition, "Preview", Guid.Empty, previewOnly: true);
         return tree;
     }
 
@@ -458,6 +465,7 @@ internal sealed record KinematicNode(string Id, string? Parent, string Kind, dou
     internal double XmlScale => Drive?.RootRatio ?? Scale;
 
     internal double Displacement(double rootPosition) =>
+        Drive is { Nonlinear: true } drive ? drive.Position(rootPosition) - Design :
         (rootPosition - (Drive?.RootDesign ?? Design)) * XmlScale;
     internal bool Unlimited { get; init; }
     internal bool ExternalSpindle { get; init; }

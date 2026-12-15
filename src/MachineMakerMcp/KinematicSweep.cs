@@ -46,13 +46,16 @@ internal static class KinematicSweep
                 {
                     string driveId = node.Drive?.RootId ?? node.Id;
                     double from = start[driveId], to = end[driveId];
-                    double distance = Math.Abs((to - from) * node.XmlScale);
+                    var law = node.Drive is { Nonlinear: true } d ? d : null;
+                    double distance = Math.Abs(to - from) * (law?.SpeedFactor ?? Math.Abs(node.XmlScale));
                     double design = node.Drive?.RootDesign ?? node.Design;
                     double range = (Math.Max(Math.Abs(from), Math.Abs(to)) + Math.Abs(design)) * Math.Abs(node.XmlScale);
+                    if (law != null)
+                        range = Math.Max(Math.Abs(law.Minimum), Math.Abs(law.Maximum)) + Math.Abs(node.Design);
                     if (node.Kind == "rotary")
                     {
                         // Each descendant point is at most radius away from this axis.
-                        // A moving linear descendant contributes its largest offset at either end.
+                        // For nonlinear descendants the largest offset can occur inside the interval.
                         rotates |= from != to;
                         speed += radius * (distance * (Math.PI / 180));
                         magnitude += radius * (range * (Math.PI / 180));
@@ -60,7 +63,8 @@ internal static class KinematicSweep
                     else
                     {
                         speed += distance;
-                        radius += Math.Max(Math.Abs(node.Displacement(from)), Math.Abs(node.Displacement(to)));
+                        radius += law != null ? range :
+                            Math.Max(Math.Abs(node.Displacement(from)), Math.Abs(node.Displacement(to)));
                         magnitude += range;
                     }
                 }
@@ -111,6 +115,7 @@ internal static class KinematicSweep
         }
         var bodyA = Body(left, firstAttachment, a);
         var bodyB = Body(right, secondAttachment, b);
+        bool nonlinear = left.Concat(right).Any(n => n.Drive?.Nonlinear == true);
         var segments = new Segment[waypoints.Count - 1];
         int evaluationsLeft = 4096;
         for (int i = 0; i < segments.Length; i++)
@@ -123,7 +128,7 @@ internal static class KinematicSweep
             double speed = boundA.Speed + boundB.Speed;
             double error = boundA.Error + boundB.Error;
             bool rotates = boundA.Rotates || boundB.Rotates;
-            string method = rotates ? "boundedRotation" : "sweptSAT";
+            string method = nonlinear ? "boundedNonlinear" : rotates ? "boundedRotation" : "sweptSAT";
             int evaluations = 0;
             Segment Result(string status, double? t = null, int? h1 = null, int? h2 = null, string? reason = null) =>
                 new(i, i + 1, method, status, t, h1, h2, evaluations, reason);
@@ -150,7 +155,7 @@ internal static class KinematicSweep
             string? unresolved = null;
             try
             {
-                if (!rotates)
+                if (!rotates && !nonlinear)
                 {
                     if (evaluationsLeft <= 0 || remainingPreparation < preparationCost || remainingWork <= 0)
                         unresolved = "work_limit";
@@ -236,7 +241,7 @@ internal static class KinematicSweep
             segments[i] ??= near != null ? near with { Evaluations = evaluations, Reason = unresolved } :
                 unresolved != null ? Result("unresolved", reason: unresolved) : Result("separated");
         }
-        return new("linearJointCoordinates", segments.All(s => s.Status == "separated"),
+        return new(nonlinear ? "linearSourceCoordinates" : "linearJointCoordinates", segments.All(s => s.Status == "separated"),
             segments.FirstOrDefault(s => s.Status == "overlap")?.FromSample,
             segments.FirstOrDefault(s => s.Status == "unresolved")?.FromSample, segments);
     }
