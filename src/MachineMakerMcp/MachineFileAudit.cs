@@ -74,7 +74,7 @@ public static partial class OsdTools
         "Проверьте links[].ch.matchesOsdSibling. При false путь в XML отличается от соседнего CH с именем OSD. " +
         "complete относится к файлам по ссылкам XML. Для контрольного Swiss с CH нужны complete=true, " +
         "imageComparison.matches=true для 10 моделей и xmlAxisComparison.matches=true для 9 осей. " +
-        "Без проверки соответствия формы, кинематики и столкновений.")]
+        "collisionPairs показывает исключения и ссылки в явном XML. Без проверки соответствия формы, кинематики и столкновений.")]
     public static Task<string> AuditMachineFiles(
         [Description("Полный локальный путь к XML станка.")] string path,
         [Description("SHA-256 XML, 64 строчные шестнадцатеричные цифры.")] string sourceSha256,
@@ -224,6 +224,7 @@ public static partial class OsdTools
                     link.Ch.HullData, link.MatchesOsdSibling
                 }
             }).ToArray(),
+            collisionPairs = KinematicCollisions.Inspect(LoadDraftXml(xml)),
             branchActivityChecked = false, shapeMatchChecked = false, motionChecked = false, collisionsChecked = false
         };
         if (setup is null && expectedImages is null && standaloneAxes is null) return audit;

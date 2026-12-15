@@ -18,6 +18,7 @@ internal static class KinematicSubmachines
 
         var nodes = tree.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
         var addresses = tree.Nodes.Where(n => n.Address != null).Select(n => n.Address!).ToHashSet(StringComparer.Ordinal);
+        var hasXY = addresses.Contains("X") && addresses.Contains("Y");
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var list = new XElement("SubMachinesList");
         var index = 0;
@@ -29,8 +30,8 @@ internal static class KinematicSubmachines
             var fields = new HashSet<string>(StringComparer.Ordinal);
             foreach (var field in entry.EnumerateObject())
             {
-                if (field.Name is not ("id" or "caption" or "toolNode" or "workpieceNode" or "channel"
-                    or "xAxis" or "yAxis" or "zAxis" or "toolAxis" or "originG54BaseNode" or "approach" or "retract"))
+                if (field.Name is not ("id" or "type" or "caption" or "toolNode" or "workpieceNode" or "channel"
+                    or "xAxis" or "yAxis" or "zAxis" or "uAxis" or "toolAxis" or "originG54BaseNode" or "approach" or "retract"))
                     throw new McpException($"{path}.{field.Name} is not a supported property.");
                 if (!fields.Add(field.Name))
                     throw new McpException($"{path}.{field.Name} must be specified once.");
@@ -51,8 +52,14 @@ internal static class KinematicSubmachines
                 || !channelValue.TryGetInt32(out var channel) || channel < 0)
                 throw new McpException($"{path}.channel must be a nonnegative integer.");
 
+            var type = fields.Contains("type") ? ReadString(entry, path, "type") : "SubMachine";
+            if (type is not ("SubMachine" or "TrevisanSubMachine"))
+                throw new McpException($"{path}.type must be 'SubMachine' or 'TrevisanSubMachine'.");
+            if (type == "SubMachine" && fields.Contains("uAxis"))
+                throw new McpException($"{path}.uAxis is supported only for TrevisanSubMachine.");
+
             var caption = ReadString(entry, path, "caption");
-            var submachine = new XElement("SCType", new XAttribute("ID", id), new XAttribute("Type", "SubMachine"));
+            var submachine = new XElement("SCType", new XAttribute("ID", id), new XAttribute("Type", type));
             if (caption.Length > 0)
                 submachine.Add(new XAttribute("Caption", caption));
             submachine.Add(
@@ -62,8 +69,10 @@ internal static class KinematicSubmachines
                 Property("XAxisID", Reference("xAxis", linear: true)),
                 Property("YAxisID", Reference("yAxis", linear: true)),
                 Property("ZAxisID", Reference("zAxis", linear: true)),
-                Property("ToolAxisID", Reference("toolAxis")),
-                Property("OriginG54BaseNode", Reference("originG54BaseNode")));
+                Property("ToolAxisID", Reference("toolAxis")));
+            if (type == "TrevisanSubMachine")
+                submachine.Add(Property("UAxisID", Reference("uAxis", required: true, linear: true)));
+            submachine.Add(Property("OriginG54BaseNode", Reference("originG54BaseNode")));
             AddRule("approach", "ApproachRule");
             AddRule("retract", "ReturnRule");
             list.Add(submachine);
@@ -77,8 +86,8 @@ internal static class KinematicSubmachines
                 foreach (var item in rule.EnumerateArray())
                 {
                     if (item.ValueKind != JsonValueKind.String || item.GetString() is not { } address ||
-                        !addresses.Contains(address))
-                        throw new McpException($"{path}.{key}[{sequence.Count}] must refer to an axis address.");
+                        !(address == "XY" ? hasXY : addresses.Contains(address)))
+                        throw new McpException($"{path}.{key}[{sequence.Count}] must refer to an axis address or 'XY' when both X and Y exist.");
                     sequence.Add(address);
                 }
                 submachine.Add(Property(property, string.Join(';', sequence)));

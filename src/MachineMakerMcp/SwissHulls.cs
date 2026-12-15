@@ -6,6 +6,10 @@ namespace MachineMakerMcp;
 
 internal static class SwissHulls
 {
+    // OSD stores doubles, but some exporters compute rotations in single precision.
+    // Bound the errors in RᵀR and det(R) while retaining the original matrix for CH verification.
+    private const double OsdRotationTolerance = 3e-6;
+
     internal sealed record Result(string Model, string SourceOsdSha256, string Sha256, ChStream.Summary Geometry);
 
     internal static string NodePath(string stem) => stem switch
@@ -38,19 +42,20 @@ internal static class SwissHulls
     {
         if (osd.Length > ChWorker.OsdLimit) throw new McpException(ChWorker.InputError);
         var info = OsdExchange.Read(osd, token, out _);
-        if (info.metadataOnly || info.surfaceVertices < 3 || !AssemblyTools.IsRigid(info.matrixRowMajor))
+        if (info.metadataOnly || info.surfaceVertices < 3 ||
+            !AssemblyTools.IsRigid(info.matrixRowMajor, OsdRotationTolerance))
             throw new McpException(ChWorker.InputError);
         return info.matrixRowMajor;
     }
 
-    internal static ChStream.Summary Verify(byte[] ch, double[] matrix, CancellationToken token)
+    internal static ChStream.Summary Verify(byte[] ch, double[] matrix, CancellationToken token, int? preset = 1)
     {
         try
         {
             if (ch.Length > ChWorker.ChLimit) throw new InvalidDataException();
             var geometry = new ChGeometry(matrix);
             var summary = ChStream.Read(ch, token, geometry);
-            if (summary.Mode != 1 || geometry.MatrixPending || summary.Hulls != geometry.Hulls.Count)
+            if ((preset.HasValue && summary.Mode != preset) || geometry.MatrixPending || summary.Hulls != geometry.Hulls.Count)
                 throw new InvalidDataException();
             return summary;
         }
@@ -58,17 +63,17 @@ internal static class SwissHulls
     }
 
     internal static async Task<Result[]> Generate(StepImageDirectory output, string[] stems,
-        IReadOnlyDictionary<string, byte[]> placed, CancellationToken token)
+        IReadOnlyDictionary<string, byte[]> placed, CancellationToken token, int preset = 1)
     {
         var results = new List<Result>();
         foreach (string stem in stems)
         {
             byte[] osd = placed[stem];
             var matrix = ValidateOsd(osd, token);
-            byte[] ch = await DraftProcess.Run(true, new ChWorker.Job(osd), TimeSpan.FromSeconds(60), token,
+            byte[] ch = await DraftProcess.Run(true, new ChWorker.Job(osd, preset), TimeSpan.FromSeconds(60), token,
                 (text, _, _) => Task.FromResult(JsonSerializer.Deserialize<byte[]>(text)
                     ?? throw new McpException(ChWorker.GenerationError)), keepWorkspace: false);
-            var geometry = Verify(ch, matrix, token);
+            var geometry = Verify(ch, matrix, token, preset);
             string hash = OsdTools.Hash(ch);
             output.Write(stem + ".ch", ch, hash);
             results.Add(new($"Images/{stem}.ch", OsdTools.Hash(osd), hash, geometry));

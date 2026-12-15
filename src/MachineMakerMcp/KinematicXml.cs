@@ -45,17 +45,17 @@ internal static class KinematicXml
         double rz = cosY > 1e-12 ? Math.Atan2(m[4], m[0]) : 0;
         var matrix = new XElement("Matrix");
         int index = 0;
-        void Add(string type, double value)
+        void Add(string type, double value, string? expression = null)
         {
-            if (value != 0) matrix.Add(new XElement("SCType", new XAttribute("ID", "T" + ++index),
-                new XAttribute("Type", type), new XAttribute("DefaultValue", value)));
+            if (value != 0 || expression != null) matrix.Add(new XElement("SCType", new XAttribute("ID", "T" + ++index),
+                new XAttribute("Type", type), new XAttribute("DefaultValue", (object?)expression ?? value)));
         }
         Add("TRotateX", rx * (180 / Math.PI));
         Add("TRotateY", ry * (180 / Math.PI));
         Add("TRotateZ", rz * (180 / Math.PI));
-        Add("TTranslateX", m[3]);
-        Add("TTranslateY", m[7]);
-        Add("TTranslateZ", m[11]);
+        Add("TTranslateX", m[3], node.OriginExpressions?[0]);
+        Add("TTranslateY", m[7], node.OriginExpressions?[1]);
+        Add("TTranslateZ", m[11], node.OriginExpressions?[2]);
         if (matrix.HasElements) element.Add(matrix);
     }
 
@@ -88,7 +88,7 @@ internal static class KinematicXml
                 var parentInverse = InverseBasis(byId[parentId]);
                 current = Item(node.Id, node.Kind switch
                 {
-                    "tool" => "TToolHolderNode",
+                    "tool" => node.HolderClass,
                     "workpiece" => "TWorkpieceHolderNode",
                     _ => "TMachineAxis"
                 });
@@ -109,15 +109,16 @@ internal static class KinematicXml
             if (node.Kind is "linear" or "rotary")
             {
                 string type = node.Kind == "linear" ? "Linear" : "Rotary";
-                string parameter = node.Id + "Pos";
+                string parameter = node.ParameterId ?? node.Id + "Pos";
                 current.Add(Value("Channel", node.Channel), Value("AxisType", type),
-                    Value("ParameterName", parameter), Value("Scale", 1));
+                    Value("ParameterName", parameter), Value("Scale", node.Scale));
                 if (node.Kind == "linear")
                     current.Add(new XElement("Direction", Value("X", node.Direction[0]),
                         Value("Y", node.Direction[1]), Value("Z", node.Direction[2])));
                 var axis = Item(parameter, "TMachineStateParameter");
-                axis.Add(Value("Address", node.Address!), Value("Min", node.Min), Value("Max", node.Max),
-                    Value("InitialValue", node.Home), Value("DesignTimeValue", node.Design),
+                axis.Add(Value("Address", node.Address!));
+                if (!node.Unlimited) axis.Add(Value("Min", node.Min), Value("Max", node.Max));
+                axis.Add(Value("InitialValue", node.Home), Value("DesignTimeValue", node.Design),
                     Value("Group", type + "Axis"), Value("Priority", 0), Value("Order", ++order));
                 if (node.Control != "CNC") axis.Add(Value("AxisControl", node.Control));
                 if (node.Increment.HasValue) axis.Add(Value("Incr", node.Increment.Value));
@@ -126,9 +127,11 @@ internal static class KinematicXml
             }
             if (node.Kind is "tool" or "workpiece")
             {
-                if (node.SpindleAxis != null) current.Add(Value("SpindleParamID", node.SpindleAxis + "Pos"));
+                if (node.SpindleAxis != null) current.Add(Value("SpindleParamID",
+                    byId[node.SpindleAxis].ParameterId ?? node.SpindleAxis + "Pos"));
+                if (node.ToolAxis != null) current.Add(Value("ToolAxisID", node.ToolAxis == "Base" ? "Schema" : node.ToolAxis));
                 if (node.HolderType != null) current.Add(Value("HolderType", node.HolderType));
-                if (node.Kind == "tool")
+                if (node.Kind == "tool" && node.HolderClass != "TLatheCutterHolder")
                 {
                     // N belongs to the Swiss template. Generic workpiece holders have
                     // neither field; their channel is specified by the submachine.
@@ -137,7 +140,7 @@ internal static class KinematicXml
                     {
                         "Milling" => "MillTool", "Turning" => "LatheCutter", _ => "Both"
                     };
-                    current.Add(new XElement("SupportedToolTypes",
+                    if (node.HolderClass == "TToolHolderNode") current.Add(new XElement("SupportedToolTypes",
                         Value("MillTool", (tools != "LatheCutter").ToString()),
                         Value("LatheCutter", (tools != "MillTool").ToString())));
                 }
@@ -146,7 +149,9 @@ internal static class KinematicXml
                 current.Add(Value("ImageFile", $@"Images\{node.Id}.osd"),
                     new XElement("VisualProperties", new XAttribute("Use3DModelColors", "True"), Value("Visible", "True")));
         }
+        KinematicDimensions.Append(machine, tree.Dimensions);
         KinematicSubmachines.Append(machine, tree, definition);
+        KinematicCollisions.Apply(machine, definition, tree);
         return new XDocument(new XElement("SCCollection", new XAttribute("ID", ""), machine));
     }
 }

@@ -17,7 +17,7 @@ internal static class KinematicPoses
             double? position = node.Kind is "linear" or "rotary"
                 ? requested.GetValueOrDefault(node.Address!, node.Home)
                 : null;
-            double? displacement = position - node.Design;
+            double? displacement = (position - node.Design) * node.Scale;
             var local = LocalMatrix(node, displacement ?? 0);
             var path = node.Id;
             var world = local;
@@ -102,7 +102,7 @@ internal static class KinematicPoses
             var world = new Dictionary<string, double[]>(StringComparer.Ordinal);
             foreach (var node in tree.Nodes)
             {
-                var local = LocalMatrix(node, frame == "machineHome" ? node.Home - node.Design : 0);
+                var local = LocalMatrix(node, frame == "machineHome" ? (node.Home - node.Design) * node.Scale : 0);
                 var pose = node.Parent is null ? local : Multiply(world[node.Parent], local);
                 world.Add(node.Id, pose);
                 if (node.Image?.Frame != frame) continue;

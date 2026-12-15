@@ -9,12 +9,16 @@ namespace MachineMakerMcp;
 public static partial class OsdTools
 {
     private const string TreeContract =
-        "Объект {name,group?,nodes,submachines?}. group: Milling (по умолчанию), Turning, MillTurn, Swiss. " +
+        "Объект {name,group?,nodes,submachines?,machineDimensions?,collisionPairs?}. group: Milling (по умолчанию), Turning, MillTurn, Swiss. " +
         "Корень {id:'Base',kind:'base'}. Далее {id,parent,kind,origin?:[x,y,z]}. " +
         "kind fixed, linear, rotary, tool или workpiece. У оси обязательны address, direction:[x,y,z], min, max. " +
         "home и design по умолчанию 0, control CNC, Indexed или Manual, channel по умолчанию 1. " +
         "У оси допустимы increment и hasBrake, у tool допустим toolType MillTool, LatheCutter или Both. " +
-        "У держателя обязателен number, допустимы spindleAxis (id оси) и holderType (LeftLatheSpindle или RightLatheSpindle). " +
+        "У оси допустимы scale (1 или -1), parameterId, у rotary unlimited:true вместо min/max. " +
+        "В origin допустимы ссылки [MachineDimensions.Name] на числа из machineDimensions. " +
+        "У tool задаются holderClass (TToolHolderNode, TMillToolHolder, TLatheCutterHolder) и toolAxis. " +
+        "У держателя обязателен number (кроме TLatheCutterHolder без number и channel), допустимы spindleAxis (id оси) и holderType (LeftLatheSpindle или RightLatheSpindle). " +
+        "Для шпинделя другой ветви у workpiece укажите externalSpindle:true. " +
         "У workpiece номер и канал служат для предпросмотра, рабочий канал указывайте в submachines. " +
         "Для fixed и держателей допустим rotation:[rx,ry,rz] вокруг неподвижных X,Y,Z. " +
         "Узлы кроме держателей допускают image:{path,sha256,allowEmptyAxis?,frame?}. " +
@@ -22,7 +26,9 @@ public static partial class OsdTools
         "machineDesign при позе design или machineHome при позе home. Координаты в мм, углы в градусах. " +
         "submachines: массив {id,toolNode,workpieceNode,channel,caption?,xAxis?,yAxis?,zAxis?,toolAxis?,originG54BaseNode?}. " +
         "Ссылки на узлы по id. В каждой субмашине допустимы approach и retract как массивы адресов осей. " +
-        "Кинематику задавайте явно по устройству станка.";
+        "Для type TrevisanSubMachine нужен uAxis. Для совместного хода X и Y используйте XY. " +
+        "collisionPairs:[{node1,node2,withChildren1?,withChildren2?}] заменяет список исключений из контроля столкновений. " +
+        "Флаги захвата дочерних узлов по умолчанию false. Только явно согласованные исключения.";
 
     [McpServerTool(Name = "preview_machine_kinematics", ReadOnly = true, Idempotent = true),
      Description("Проверить своё дерево без шаблона и рассчитать локальные и мировые матрицы одной позы. " +
@@ -31,56 +37,75 @@ public static partial class OsdTools
         [Description(TreeContract)] JsonElement definition,
         [Description("Значения по адресам, например {\"X1\":15,\"B\":30}. Остальные оси в home.")] JsonElement? positions = null)
     {
+        if (definition.ValueKind == JsonValueKind.Object && definition.TryGetProperty("template", out _))
+            throw new McpException("KINEMATIC_TEMPLATE_PREVIEW_UNAVAILABLE");
         var tree = KinematicTree.Parse(definition);
-        KinematicSubmachines.Append(new XElement("SCType"), tree, definition);
+        KinematicXml.Build(tree, definition, "Preview", Guid.Empty);
         return JsonSerializer.Serialize(KinematicPoses.Preview(tree, positions), JsonSerializerOptions.Web);
     }
 
     [McpServerTool(Name = "create_kinematic_draft", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Собрать собственное дерево в отдельном временном каталоге. Создаёт XML AbstractMachine, " +
+     Description("Собрать своё дерево или адаптировать локальный шаблон в отдельном временном каталоге. Создаёт XML, " +
         "копии привязанных OSD и по запросу CH. Можно начать без геометрии. Группа Swiss не наследует " +
         "технологические правила Swiss Type A. Не устанавливает станок и не проверяет его в CAM.")]
     public static Task<string> CreateKinematicDraft(
-        [Description(TreeContract)] JsonElement definition,
+        [Description(TreeContract + " Или {name,template:{path,sha256},images:{ID:{path,sha256,allowEmptyAxis?}},axes?:[{id,min?,max?,home?,design?}],collisionPairs?}. " +
+            "Только доверенный локальный XML AbstractMachine или SwissLathe2ChannelTemplate. ID родителя ImageFile, оси по ID параметра. " +
+            "Сохраняет исходные исключения при отсутствии collisionPairs. Для исходных CH нужен generateCh либо " +
+            "hulls:{ID:{path,sha256}} для исходных пар OSD и CH без изменения геометрии.")] JsonElement definition,
         [Description("Создать CH для поверхностей через локальный CHMaker. По умолчанию выключено.")] bool generateCh = false,
         [Description("Создать переносимый ZIP с XML и всеми его OSD и CH. По умолчанию выключено.")] bool createArchive = false,
+        [Description("Режим CHMaker при generateCh=true. 1 — низкая детализация, 2 — средняя.")] int chPreset = 1,
         CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
     {
-        var tree = KinematicTree.Parse(definition);
+        if (chPreset is not (1 or 2) || !generateCh && chPreset != 1)
+            throw new McpException("KINEMATIC_CH_PRESET");
         var guid = Guid.NewGuid();
         string id = "MM_" + guid.ToString("N");
-        var doc = KinematicXml.Build(tree, definition, id, guid);
+        var plan = await PrepareKinematics(definition, id, guid, generateCh, cancellationToken);
+        var doc = plan.Doc;
+        var collisionPairs = KinematicCollisions.Inspect(doc);
         var folder = StepImageDirectory.CreateKinematicDraft();
         StepImageDirectory? images = null;
         try
         {
             var files = new List<object>();
             var hulls = new List<SwissHulls.Result>();
-            var transforms = KinematicPoses.ImageTransforms(tree);
+            var transforms = plan.Transforms;
             var assets = new Dictionary<string, string>(StringComparer.Ordinal);
             var links = doc.Descendants("ImageFile").ToDictionary(e => (string)e.Attribute("DefaultValue")!);
-            foreach (var node in tree.Nodes)
+            foreach (var (nodeId, image) in plan.Bindings)
             {
-                if (node.Image is not { } image) continue;
                 cancellationToken.ThrowIfCancellationRequested();
                 images ??= folder.CreateImagesFolder();
                 var bytes = await Snapshot(image.Path, image.Sha256, cancellationToken);
-                if (bytes.Length < 105) throw new McpException($"OSD_INVALID: {node.Id}");
+                if (bytes.Length < 105) throw new McpException($"OSD_INVALID: {nodeId}");
                 bool empty = MachineTools.IsMetadataOnly(bytes, new OsdLines(), cancellationToken);
-                if (empty && !image.AllowEmptyAxis) throw new McpException($"OSD_NO_PRIMITIVES: {node.Id}");
-                if (!empty && transforms.TryGetValue(node.Id, out var delta))
+                if (empty && !image.AllowEmptyAxis) throw new McpException($"OSD_NO_PRIMITIVES: {nodeId}");
+                if (!empty && transforms.TryGetValue(nodeId, out var delta))
                     bytes = OsdRigid.Apply(bytes, delta, cancellationToken);
                 string hash = Hash(bytes);
-                string name = node.Id + ".osd";
+                string name = nodeId + ".osd";
                 images.Write(name, bytes, hash);
                 assets.Add("Images/" + name, hash);
-                files.Add(new { nodeId = node.Id, model = "Images/" + name, sourceSha256 = image.Sha256,
+                files.Add(new { nodeId, model = "Images/" + name, sourceSha256 = image.Sha256,
                     sha256 = hash, sourceFrame = image.Frame, metadataOnly = empty });
-                if (generateCh && !empty && OsdExchange.Read(bytes, cancellationToken, out _).surfaceVertices >= 3)
+                if (plan.OriginalHulls.TryGetValue(nodeId, out var original))
                 {
-                    var placed = new Dictionary<string, byte[]> { [node.Id] = bytes };
-                    hulls.AddRange(await SwissHulls.Generate(images, [node.Id], placed, cancellationToken));
-                    links[@"Images\" + name].SetAttributeValue("CHFileName", $@"Images\{node.Id}.ch");
+                    var matrix = SwissHulls.ValidateOsd(bytes, cancellationToken);
+                    byte[] ch = await Snapshot(original.Path, original.Hash, cancellationToken, ".ch", limit: ChWorker.ChLimit);
+                    ChStream.Summary summary;
+                    try { summary = SwissHulls.Verify(ch, matrix, cancellationToken, preset: null); }
+                    catch (McpException error) { throw new McpException($"{error.Message}: {nodeId}"); }
+                    images.Write(nodeId + ".ch", ch, original.Hash);
+                    hulls.Add(new($"Images/{nodeId}.ch", hash, original.Hash, summary));
+                    links[@"Images\" + name].SetAttributeValue("CHFileName", $@"Images\{nodeId}.ch");
+                }
+                else if (generateCh && !empty && OsdExchange.Read(bytes, cancellationToken, out _).surfaceVertices >= 3)
+                {
+                    var placed = new Dictionary<string, byte[]> { [nodeId] = bytes };
+                    hulls.AddRange(await SwissHulls.Generate(images, [nodeId], placed, cancellationToken, chPreset));
+                    links[@"Images\" + name].SetAttributeValue("CHFileName", $@"Images\{nodeId}.ch");
                 }
             }
 
@@ -98,10 +123,10 @@ public static partial class OsdTools
             }
             return new
             {
-                format = "mm.kinematic-draft/1", id, tree.Name, tree.Group, folder = folder.Path,
-                xmlType = "AbstractMachine", xmlGroup = KinematicXml.Group(tree),
+                format = "mm.kinematic-draft/1", id, plan.Name, plan.Group, folder = folder.Path,
+                plan.XmlType, plan.XmlGroup, collisionPairs, collisionsChecked = false,
                 path = Path.Combine(folder.Path, filename), sourceSha256 = sha256,
-                nodes = tree.Nodes.Length, axes = tree.Nodes.Count(n => n.Address != null),
+                plan.Nodes, plan.Axes,
                 submachines = doc.Descendants("SubMachinesList").Elements().Count(),
                 images = files, hulls, archive, machineCoreVerified = false, editorVerified = false,
                 camVerified = false, motionChecked = false
