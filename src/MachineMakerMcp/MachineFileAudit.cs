@@ -81,6 +81,7 @@ public static partial class OsdTools
             "Вернёт в swissHead позы, габариты и привязки каждой поверхности в X1. " +
             "holders содержит матрицы гнёзд №7 и №11 в X1 или null для неподдержанной пары. " +
             "xmlAxisParameters показывает явные Min, Max и InitialValue из XML для девяти осей шаблона. " +
+            "explicitlyDisabled=true отмечает явное отключение линейной оси в XML даже при совпадении чисел. " +
             "surfaceSeparation показывает зазор проекций AxisX1 и AxisB, если он найден. Без расчёта столкновений.")]
         double? swissHeadDeg = null, CancellationToken cancellationToken = default,
         [Description("Необязательно, от 1 до 512 пар parentId и sha256 из сохранённой сборки. " +

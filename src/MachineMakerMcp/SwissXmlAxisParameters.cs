@@ -11,6 +11,9 @@ public static partial class OsdTools
     {
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool ReversedLimits => Status == "ok" && Min > Max;
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool ExplicitlyDisabled { get; init; }
     }
 
     // Direct declarations in the saved Type A XML, independent of ImageFile and inherited joint settings.
@@ -20,12 +23,28 @@ public static partial class OsdTools
         var state = Direct(machine, "MachineStateParameters", out var conflict);
         if (conflict || state is null)
             return axes.Select(axis => new XmlAxisParameter(axis, conflict ? "ambiguous" : "missing")).ToArray();
-        return axes.Select(axis => Read(state, axis)).ToArray();
+        var dimensions = Direct(machine, "MachineDimensions", out _);
+        return axes.Select(axis => Read(state, dimensions, axis)).ToArray();
 
-        static XmlAxisParameter Read(XElement state, string axis)
+        static XmlAxisParameter Read(XElement state, XElement? dimensions, string axis)
         {
             var block = Direct(state, $"Axis{axis}Pos", out var ambiguous);
             if (ambiguous) return new(axis, "ambiguous");
+            // Swiss Type A stores the Y2 switch outside the numeric parameters.
+            // These declarations say nothing about enforcement of travel limits.
+            var flag = axis switch
+            {
+                "Y2" when dimensions != null => Direct(dimensions, "Y2Axis", out _),
+                "X1" or "Y1" or "X2" or "Z1" or "Z2" when block != null => Direct(block, "Enabled", out _),
+                _ => null
+            };
+            var values = ReadNumbers(block, axis);
+            return (string?)flag?.Attribute("DefaultValue") == "False"
+                ? values with { ExplicitlyDisabled = true } : values;
+        }
+
+        static XmlAxisParameter ReadNumbers(XElement? block, string axis)
+        {
             if (block is null) return new(axis, "missing");
             var min = Direct(block, "Min", out var minConflict);
             var max = Direct(block, "Max", out var maxConflict);

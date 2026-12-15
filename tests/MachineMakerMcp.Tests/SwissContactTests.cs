@@ -181,6 +181,89 @@ public sealed class SwissContactTests : IDisposable
         AssertXmlAxisValues(axes[8], 0, 90, 0);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("<AxisY2Pos><Min DefaultValue='-10'/><Max DefaultValue='50'/><InitialValue DefaultValue='5'/></AxisY2Pos>")]
+    public async Task AuditXmlAxisReportsExplicitlyDisabledAxesWithoutChangingNumericComparison(string y2Parameters)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const string flag = "<Enabled DefaultValue='False'/>";
+        string[] disabled = ["X1", "Y1", "Z1", "X2", "Z2"];
+        string parameters = string.Concat(disabled.Concat(["C1", "C2"]).Select(axis =>
+            $"<Axis{axis}Pos>{flag}<Min DefaultValue='-10'/><Max DefaultValue='50'/>" +
+            $"<InitialValue DefaultValue='5'/></Axis{axis}Pos>"));
+        string xml = Xml.Replace("</AxisBPos>", flag + "</AxisBPos>")
+            .Replace("</MachineDimensions>", "<Y2Axis DefaultValue='False'/></MachineDimensions>")
+            .Replace("</MachineStateParameters>", parameters + y2Parameters + "</MachineStateParameters>");
+        const string expectedX1 = """
+            {"role":"X1","parentRole":"Y1","axis":"X1","connection":"Linear","directionInBaseAtHome":[1,0,0],
+             "units":"mm","min":-10,"max":50,"home":5,"limitsEnabled":true,"control":"Continues"}
+            """;
+
+        var audit = await AuditSwiss(xml, 90, XmlAxisSpec(expectedX1));
+        var axes = audit.GetProperty("swissHead").GetProperty("xmlAxisParameters").EnumerateArray()
+            .ToDictionary(row => row.GetProperty("axis").GetString()!);
+        foreach (string axis in disabled.Concat(["Y2"]))
+            Assert.True(axes[axis].GetProperty("explicitlyDisabled").GetBoolean());
+        foreach (string axis in new[] { "C1", "C2", "B" })
+            Assert.False(axes[axis].TryGetProperty("explicitlyDisabled", out _));
+        foreach (string axis in disabled.Concat(["C1", "C2"]))
+            AssertXmlAxisValues(axes[axis], -10, 50, 5);
+        AssertXmlAxisValues(axes["B"], 0, 90, 0);
+        if (y2Parameters.Length == 0)
+            AssertXmlAxisUnavailable(axes["Y2"], "missing");
+        else
+            AssertXmlAxisValues(axes["Y2"], -10, 50, 5);
+        Assert.True(audit.GetProperty("xmlAxisComparison").GetProperty("matches").GetBoolean());
+        Assert.False(audit.GetProperty("branchActivityChecked").GetBoolean());
+        Assert.False(audit.GetProperty("complete").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("<SCType ID='MachineDimensions'/>", false)]
+    public async Task AuditXmlAxisReadsOnlyUnambiguousY2SwitchWithoutExpectations(string sibling, bool disabled)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string xml = Xml.Replace("</MachineDimensions>",
+            "<Y2Axis ID='Y2Axis' DefaultValue='False'/></MachineDimensions>" + sibling);
+        var (path, digest) = WriteOsdOnlyAudit(xml);
+        var audit = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AuditMachineFiles(
+            path, digest, ["AxisX1", "AxisB"], swissHeadAnglesDeg: [0, 90]));
+        Assert.False(audit.TryGetProperty("xmlAxisComparison", out _));
+        foreach (var head in audit.GetProperty("swissHeads").EnumerateArray())
+        {
+            var y2 = head.GetProperty("xmlAxisParameters").EnumerateArray()
+                .Single(row => row.GetProperty("axis").GetString() == "Y2");
+            AssertXmlAxisUnavailable(y2, "missing");
+            Assert.Equal(disabled, y2.TryGetProperty("explicitlyDisabled", out var flag));
+            if (disabled) Assert.True(flag.GetBoolean());
+        }
+    }
+
+    [Theory]
+    [InlineData("<AxisX1Pos/>", "")]
+    [InlineData("<AxisX1Pos><Enabled DefaultValue='True'/></AxisX1Pos>", "<Y2Axis DefaultValue='True'/>")]
+    [InlineData("<AxisX1Pos><Enabled DefaultValue='false'/></AxisX1Pos>", "<Y2Axis DefaultValue='false'/>")]
+    [InlineData("<AxisX1Pos><enabled DefaultValue='False'/></AxisX1Pos>", "<y2Axis DefaultValue='False'/>")]
+    [InlineData("<AxisX1Pos><Wrapper><Enabled DefaultValue='False'/></Wrapper></AxisX1Pos>", "<Wrapper><Y2Axis DefaultValue='False'/></Wrapper>")]
+    [InlineData("<Wrapper><AxisX1Pos><Enabled DefaultValue='False'/></AxisX1Pos></Wrapper>", "")]
+    [InlineData("<AxisX1Pos><Enabled DefaultValue='False'/><Enabled DefaultValue='False'/></AxisX1Pos>", "<Y2Axis DefaultValue='False'/><Y2Axis DefaultValue='False'/>")]
+    [InlineData("<AxisX1Pos><Enabled ID='Other' DefaultValue='False'/></AxisX1Pos>", "<Y2Axis ID='Other' DefaultValue='False'/>")]
+    [InlineData("<AxisX1Pos><Enabled DefaultValue='False'/><SCType ID='Enabled'/></AxisX1Pos>", "<Y2Axis DefaultValue='False'/><SCType ID='Y2Axis'/>")]
+    [InlineData("<AxisX1Pos ID='Other'><Enabled DefaultValue='False'/></AxisX1Pos>", "")]
+    [InlineData("<AxisX1Pos><Enabled DefaultValue='False'/></AxisX1Pos><SCType ID='AxisX1Pos'/>", "")]
+    [InlineData("<AxisX1Pos><Enabled DefaultValue='False'/></AxisX1Pos><AxisX1Pos/>", "")]
+    public async Task AuditXmlAxisOmitsExplicitlyDisabledWithoutExactUniqueFlag(string parameters, string dimensions)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const string y2Position = "<AxisY2Pos><Enabled DefaultValue='False'/></AxisY2Pos>";
+        string xml = Xml.Replace("</MachineStateParameters>", parameters + y2Position + "</MachineStateParameters>")
+            .Replace("</MachineDimensions>", dimensions + "</MachineDimensions>");
+        var axes = (await AuditSwiss(xml, 90)).GetProperty("swissHead").GetProperty("xmlAxisParameters");
+        Assert.All(axes.EnumerateArray(), row => Assert.False(row.TryGetProperty("explicitlyDisabled", out _)));
+    }
+
     private const string ExpectedXmlAxis = """
         {"role":"Head","parentRole":"Base","axis":"B","connection":"Rotary","directionInBaseAtHome":[0,0,-1],"units":"deg","min":0,"max":90,"limitsEnabled":false,"control":"Continues","design":45}
         """;
