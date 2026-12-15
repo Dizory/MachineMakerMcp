@@ -21,6 +21,9 @@ internal static class StepWorker
     private const string TwinMCD = "eaf65756e92a8ba264f21d8788e24e7488acdd56833e1ced542ca8c157268b39";
     private const string TwinMDC = "cdb20163ceb01925551fb6540a75172deaa09e61ff55f5a36f17a0dfab0a04b0";
     internal const int SourceLimit = 4998;
+    internal const int GeneralSourceLimit = 64 * 1024 * 1024;
+    internal const int ImageLimit = 32 * 1024 * 1024;
+    private const long TotalImageLimit = 256L * 1024 * 1024;
     private const int FileLimit = 4 * 1024 * 1024;
     private const int LogLimit = 65_536;
     private const uint SearchUserDirectories = 0x400;
@@ -71,7 +74,7 @@ internal static class StepWorker
         };
     }
 
-    internal static int Run(string version, string sourceSha256)
+    internal static int Run(string version, string sourceSha256, bool general = false)
     {
         string? pin = version switch
         {
@@ -85,16 +88,16 @@ internal static class StepWorker
         try
         {
             string job = Environment.CurrentDirectory;
-            string input = VerifySource(job, sourceSha256);
+            string input = VerifySource(job, sourceSha256, general);
             if (Directory.EnumerateFileSystemEntries(job).Take(2).SingleOrDefault() != input)
                 return 1;
 
             string output = Path.Combine(job, "export");
-            if (!ConvertPair(version, pin, input, output))
+            if (!ConvertStep(version, pin, input, output))
                 return 2;
 
-            VerifySource(job, sourceSha256);
-            byte[] manifest = BuildManifest(job, version, sourceSha256);
+            VerifySource(job, sourceSha256, general);
+            byte[] manifest = BuildManifest(job, version, sourceSha256, general);
             using var file = new FileStream(Path.Combine(output, "pair.mm.json"), FileMode.CreateNew, FileAccess.Write);
             file.Write(manifest);
             return 0;
@@ -105,14 +108,15 @@ internal static class StepWorker
         }
     }
 
-    private static string VerifySource(string job, string expectedDigest)
+    private static string VerifySource(string job, string expectedDigest, bool general)
     {
-        int length = Fixture(expectedDigest).Length;
+        int length = general ? GeneralSourceLimit : Fixture(expectedDigest).Length;
         if (length == 0)
             throw new InvalidDataException();
         string path = LocalSnapshot.LocalPath(Path.Combine(job, "pair.step"), "STEP_PATH");
         byte[] source = Read(path, length);
-        if (source.Length != length || Digest(source) != expectedDigest)
+        if ((!general && source.Length != length) || Digest(source) != expectedDigest ||
+            (general && StepPart21.Inspect(source, CancellationToken.None).EntityRecords == 0))
             throw new InvalidDataException();
         return path;
     }
@@ -176,7 +180,7 @@ internal static class StepWorker
         }
     }
 
-    private static bool ConvertPair(string version, string pin, string input, string output)
+    private static bool ConvertStep(string version, string pin, string input, string output)
     {
         FileStream locked;
         string dll;
@@ -253,9 +257,9 @@ internal static class StepWorker
         }
     }
 
-    internal static byte[] BuildManifest(string job, string version, string sourceSha256)
+    internal static byte[] BuildManifest(string job, string version, string sourceSha256, bool general = false)
     {
-        var (modelCount, nodeCount) = Shape(version, sourceSha256);
+        var (modelCount, nodeCount) = general ? (256, 4096) : Shape(version, sourceSha256);
         // Both callers verify the private source before rebuilding the manifest.
         string source = LocalSnapshot.LocalPath(Path.Combine(job, "pair.step"), "STEP_PATH");
         var root = new DirectoryInfo(Path.GetDirectoryName(source)!);
@@ -290,12 +294,14 @@ internal static class StepWorker
             }
         }
 
-        if (tree == null || models.Count != modelCount)
+        if (tree == null || models.Count == 0 || (!general && models.Count != modelCount))
+            throw new InvalidDataException();
+        if (general && models.Values.Sum(f => f.Length) > TotalImageLimit)
             throw new InvalidDataException();
 
         string jsonText = StrictUtf8.GetString(Read(tree.FullName));
         using var json = JsonDocument.Parse(StripBom(jsonText),
-            new JsonDocumentOptions { MaxDepth = 16, AllowDuplicateProperties = false });
+            new JsonDocumentOptions { MaxDepth = general ? 96 : 16, AllowDuplicateProperties = false });
         var nodes = new List<object>(nodeCount);
         var orderedModels = new List<FileInfo>(modelCount);
         void Visit(JsonElement entry, string id, string? parent)
@@ -324,7 +330,7 @@ internal static class StepWorker
         }
 
         Visit(json.RootElement, "", null);
-        if (models.Count != 0 || nodes.Count != nodeCount)
+        if (models.Count != 0 || (!general && nodes.Count != nodeCount))
             throw new InvalidDataException();
         var diagnostics = new List<object>();
         foreach (var (_, file) in logs.OrderBy(log => log.Order)
@@ -333,7 +339,7 @@ internal static class StepWorker
         var assets = orderedModels.Select(file => new
         {
             path = file.Name,
-            sha256 = Digest(Read(file.FullName)),
+            sha256 = Digest(Read(file.FullName, general ? ImageLimit : FileLimit)),
             ch = "not_requested"
         }).ToArray();
         byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(
