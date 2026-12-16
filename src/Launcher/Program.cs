@@ -33,7 +33,7 @@ if (!previous && (check || (!offline && (active == null || !File.Exists(Entry(ac
 }
 if (active is null)
 {
-    Console.Error.WriteLine("No installed server. Check access to the private GitHub repository and run --update-only.");
+    Console.Error.WriteLine("No installed server. Check access to GitHub and run --update-only.");
     return 1;
 }
 var selected = previous ? active.Previous : active.Current;
@@ -58,9 +58,13 @@ State? ReadState() => File.Exists(statePath) ? JsonSerializer.Deserialize<State>
 
 void Update()
 {
-    var repo = Path.Combine(home, "feed.git");
+    // A killed shallow fetch may leave Git's lock behind. Never delete or
+    // overwrite a lock, even while we hold our own exclusive updater lease.
+    string repo = SelectFeed();
     if (!File.Exists(Path.Combine(repo,"HEAD"))) Run("git", home, "init", "--bare", "--quiet", repo);
-    Run("git", repo, "fetch", "--quiet", "--depth=1", "--no-tags", remote, "refs/heads/stable");
+    bool canStartOffline = active != null && File.Exists(Entry(active.Current));
+    int timeoutMs = check || !canStartOffline ? 90_000 : 8_000;
+    RunWithTimeout(timeoutMs, "git", repo, "fetch", "--quiet", "--depth=1", "--no-tags", remote, "refs/heads/stable");
     byte[] Blob(string file) => Run("git", repo, "cat-file", "blob", "FETCH_HEAD:" + file);
     byte[] json = Blob("manifest.json");
     using var rsa = RSA.Create();
@@ -108,8 +112,22 @@ void Update()
     }
 }
 
+string SelectFeed()
+{
+    for (int i = 0; ; i++)
+    {
+        string path = Path.Combine(home, i == 0 ? "feed.git" : $"feed-{i}.git");
+        if (!File.Exists(Path.Combine(path, "shallow.lock")) &&
+            !File.Exists(Path.Combine(path, "FETCH_HEAD.lock")) &&
+            !File.Exists(Path.Combine(path, "config.lock"))) return path;
+    }
+}
+
 // Git must never read MCP requests from stdin or write progress to the protocol stream.
-static byte[] Run(string program, string cwd, params string[] arguments)
+static byte[] Run(string program, string cwd, params string[] arguments) =>
+    RunWithTimeout(8_000, program, cwd, arguments);
+
+static byte[] RunWithTimeout(int timeoutMs, string program, string cwd, params string[] arguments)
 {
     var start = new ProcessStartInfo(program)
     {
@@ -124,10 +142,11 @@ static byte[] Run(string program, string cwd, params string[] arguments)
     using var buffer = new MemoryStream();
     var copy = process.StandardOutput.BaseStream.CopyToAsync(buffer);
     var discard = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
-    if (!process.WaitForExit(8000))
+    if (!process.WaitForExit(timeoutMs))
     {
-        process.Kill(entireProcessTree: true);
-        throw new TimeoutException(program + " timed out.");
+        if (!process.HasExited) process.Kill(entireProcessTree: true);
+        process.WaitForExit(2_000);
+        throw new TimeoutException($"{program} timed out after {timeoutMs / 1000}s. Retry with --update-only.");
     }
     copy.GetAwaiter().GetResult();
     discard.GetAwaiter().GetResult();
