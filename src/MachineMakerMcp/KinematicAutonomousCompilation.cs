@@ -20,7 +20,9 @@ public static partial class OsdTools
     {
         if (autonomousBase is { } source)
             declarations = KinematicStandard.AddAutonomousDeclaration(declarations, source);
-        var doc = await KinematicStandard.ExpandDeclarations(declarations, cancellationToken);
+        var sources = new List<string>();
+        var doc = await KinematicStandard.ExpandDeclarations(declarations, cancellationToken, sources);
+        var sourceManifest = KinematicStandard.InlineDeclarationManifest(declarations, sources);
         var machine = doc.Root!.Element("SCType")!;
         if (properties.HasValue)
             KinematicStandardProperties.Apply(machine, properties.Value, KinematicStandard.DeclarationProperties(machine));
@@ -43,6 +45,8 @@ public static partial class OsdTools
         {
             schema = "mm.portable-template-declarations/1",
             template = new { declarations = frozen },
+            sourceTemplate = new { declarations = sourceManifest },
+            sourceProperties = properties,
             xml, sha256 = Hash(bytes),
             properties = KinematicStandard.DeclarationProperties(machine),
             propertyMetadata = KinematicStandard.DeclarationProperties(machine, metadata: true)
@@ -62,6 +66,13 @@ public static partial class OsdTools
 
 internal static partial class KinematicStandard
 {
+    internal static JsonElement InlineDeclarationManifest(JsonElement original, List<string> sources) =>
+        JsonSerializer.SerializeToElement(new
+        {
+            schema = DeclarationSchema, entry = original.GetProperty("entry").GetString(),
+            sources = sources.Select(xml => new { xml })
+        });
+
     internal static JsonElement AddAutonomousDeclaration(JsonElement declarations, JsonElement source)
     {
         var fields = KinematicTree.Fields(source, "autonomousBase", "selection", "id", "setup", "properties", "parentProfile");

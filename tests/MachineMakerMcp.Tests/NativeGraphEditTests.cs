@@ -12,6 +12,41 @@ public sealed class NativeGraphEditTests
     private static string Sha(JsonElement p) => p.GetProperty("sha256").GetString()!;
 
     [Fact]
+    public async Task RewritesTheEmbeddedTreeAndSchemeWhilePreservingSettings()
+    {
+        var fixture = Json("""
+            {"name":"Fixture","nodes":[{"id":"Base","kind":"base"},
+             {"id":"Table","kind":"fixed","parent":"Base"}],
+             "machineSettings":{"assembly":{"priority":7}}}
+            """);
+        var donor = Json(await OsdTools.CreateMmmMechanism(Json("""
+            {"name":"Carrier","nodes":[{"id":"Base","kind":"base"},
+             {"id":"Slide","kind":"linear","parent":"Base","direction":[1,0,0],"address":"X","min":-2,"max":5},
+             {"id":"Seat","kind":"fixed","parent":"Slide"}]}
+            """),default));
+        var project = Json(await OsdTools.CreateMmaProject(default,fixture,includeScheme:true));
+        var edits = JsonSerializer.SerializeToElement(new object[] {
+            new { op="insert", node="Slide", parent="Table", prefix="Left", donor=new { path=PathOf(donor),sourceSha256=Sha(donor) } },
+            new { op="clone", node="LeftSlide", parent="Base", prefix="B", addresses=new { X="X2" } },
+            new { op="move", node="BLeftSeat", parent="Table",frame=new[] { 1,0,0,3, 0,1,0,4, 0,0,1,5, 0,0,0,1 } },
+            new { op="remove", node="LeftSlide" }
+        });
+        var edited = Json(await OsdTools.EditNativeGraph(PathOf(project),Sha(project),edits,default,requireSynchronized:true));
+        Assert.False(edited.GetProperty("snapshotMayBeStale").GetBoolean());
+        var reopened = Json(await OsdTools.ReopenArchiveDefinition(PathOf(edited),Sha(edited),default)).GetProperty("definition");
+        var nodes = reopened.GetProperty("nodes").EnumerateArray().ToDictionary(n => n.GetProperty("id").GetString()!);
+        Assert.Equal("Table",nodes["BLeftSeat"].GetProperty("parent").GetString());
+        Assert.Equal(new double[]{3,4,5},nodes["BLeftSeat"].GetProperty("origin").Deserialize<double[]>());
+        Assert.Equal("X2",nodes["BLeftSlide"].GetProperty("address").GetString());
+        Assert.DoesNotContain("LeftSlide",nodes.Keys);
+        Assert.Equal(7,reopened.GetProperty("machineSettings").GetProperty("assembly").GetProperty("priority").GetInt32());
+        using var pack = ZipFile.OpenRead(PathOf(edited));
+        var scheme = XElement.Load(pack.GetEntry("MCP/scheme-0000.xml")!.Open());
+        Assert.Contains(scheme.Descendants("Address"), n => (string?)n.Attribute("DefaultValue") == "X2");
+        Assert.DoesNotContain(scheme.Descendants("Address"), n => (string?)n.Attribute("DefaultValue") == "X");
+    }
+
+    [Fact]
     public async Task ReparentsAndRenumbersNativeFollowersWithTheirCommand()
     {
         var fixture = Json("""
@@ -24,7 +59,8 @@ public sealed class NativeGraphEditTests
         var edited = Json(await OsdTools.EditNativeGraph(PathOf(p),Sha(p),Json("""
           [{"op":"clone","node":"Slide","parent":"Base","prefix":"New","addresses":{"X":"X2"}},
            {"op":"move","node":"NewSlide","parent":"Table"},{"op":"remove","node":"Slide"}]
-          """),default));
+          """),default,requireSynchronized:true));
+        Assert.Equal("definitionAndXml",edited.GetProperty("synchronization").GetProperty("status").GetString());
         var nodes = Json(await OsdTools.ReopenMmmMechanism(PathOf(edited),Sha(edited),default))
             .GetProperty("draftArguments").GetProperty("definition").GetProperty("nodes")
             .EnumerateArray().ToDictionary(n => n.GetProperty("id").GetString()!);

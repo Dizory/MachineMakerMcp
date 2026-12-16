@@ -37,6 +37,30 @@ public sealed class StepStreamingTests
     }
 
     [Fact]
+    public void ScopedMappedItemColorWritesRgbToOsdAndKeepsTransparency()
+    {
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer, Encoding.UTF8, true);
+        byte[] palette = Encoding.UTF8.GetBytes("""
+            {"colors":{"12":[0,1,0]},"materials":[],
+             "occurrences":{"31":{"31":{"color":[1,0,0],"transparency":0.25}}}}
+            """);
+        writer.Write(palette.Length);
+        writer.Write(palette);
+        writer.Write(11UL); writer.Write(12UL); writer.Write(13UL);
+        writer.Write(0d); writer.Write(0d); writer.Write(0d);
+        writer.Write(1d); writer.Write(0d); writer.Write(0d);
+        writer.Write(0d); writer.Write(1d); writer.Write(0d);
+        buffer.Position = 0;
+        using var reader = new BinaryReader(buffer);
+        var styles = new StepStyles.Model(StepStyles.Read(reader), 1, [31]);
+        var osd = StepFacetImage.EncodeKernel(reader, 1, styles);
+        Assert.Equal(240 + 52 + 39, osd.Count);
+        Assert.Equal(new System.Numerics.Vector3(1, 0, 0), Assert.Single(styles.Colors!));
+        Assert.Equal(new StepTransparency(0.25, 0, 1), Assert.Single(styles.Finish()!.Transparency!));
+    }
+
+    [Fact]
     public void ManifestRetainsMoreThan256Occurrences()
     {
         if (!OperatingSystem.IsWindows()) return;

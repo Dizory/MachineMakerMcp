@@ -21,15 +21,36 @@ public static partial class OsdTools
             "{convention?,additional?,captions?,axes?}. Допустим повторный ввод specification из ответа. " +
             "Сверьте adjustedJoints и specification перед импортом. Для explicitTree: " +
             "{name,class:Robot4Axes|Robot5Axes,base?,joints,flange:{point,rotation?,image?},tcp?}. " +
-            "В этом режиме base, flange и tcp имеют формат generate_robot_layout, joint может задавать address и image.")]
+            "В этом режиме base, flange и tcp имеют формат generate_robot_layout, joint допускает kind (rotary или linear), " +
+            "address и другие параметры оси из generate_robot_layout. " +
+            "Специализированный явный профиль задаётся как {name,class,setup,robotProfile?,robotInput?}, " +
+            "где setup соответствует generate_specialized_robot_layout. В обоих явных режимах допускаются robotInput и " +
+            "controllerProfile:{controller,mapping} из map_robot_controller_coordinates.")]
         JsonElement specification,
         CancellationToken cancellationToken = default,
         [Description("genericRobot (по умолчанию) сохраняет штатный JSON. explicitTree возвращает draftArguments для Robot4Axes или Robot5Axes.")]
-        string outputFormat = "genericRobot")
+        string outputFormat = "genericRobot",
+        [Description("Сохранить переносимое описание explicitTree в JSON-файл MCP.")] bool writeExchangeFile = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (outputFormat == "explicitTree")
-            return KinematicRobotAxisSpec.Create(specification);
+        {
+            var result = KinematicRobotAxisSpec.Create(specification);
+            if (!writeExchangeFile) return result.ToJsonString();
+            var bytes = Encoding.UTF8.GetBytes(result["specification"]!.ToJsonString());
+            string sha256 = Hash(bytes);
+            var exchangeDirectory = StepImageDirectory.CreateKinematicDraft();
+            try
+            {
+                const string fileName = "robot.mcp.json";
+                exchangeDirectory.Write(fileName, bytes, sha256);
+                result["path"] = Path.Combine(exchangeDirectory.Path, fileName);
+                result["sha256"] = sha256;
+                return result.ToJsonString();
+            }
+            catch { exchangeDirectory.Cleanup(); throw; }
+        }
+        if (writeExchangeFile) throw new McpException("ROBOT_SPEC_INVALID: writeExchangeFile requires explicitTree");
         if (outputFormat != "genericRobot") throw new McpException("ROBOT_SPEC_INVALID: outputFormat");
         var input = RobotSpecification.Validate(specification);
         var saved = RobotSpecification.Canonical(input);

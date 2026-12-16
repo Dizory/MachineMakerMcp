@@ -289,7 +289,7 @@ internal sealed partial class AssemblyArchive
     }
 
     private byte[] UpdateNativeZip(byte[] original, bool xmlChanged, HashSet<string> replaced, bool preview,
-        CancellationToken token, bool structural = false)
+        CancellationToken token, bool structural = false, string[]? omitted = null)
     {
         if (!xmlChanged && replaced.Count == 0 && !preview) return original;
         using var buffer = new MemoryStream();
@@ -297,10 +297,12 @@ internal sealed partial class AssemblyArchive
         buffer.Position = 0;
         using (var zip = new ZipArchive(buffer, ZipArchiveMode.Update, true))
         {
+            foreach (var name in omitted ?? []) zip.GetEntry(name)?.Delete();
             foreach (var (name, data) in files)
             {
                 token.ThrowIfCancellationRequested();
-                if (!(structural && (name.Equals(Params, StringComparison.OrdinalIgnoreCase) || zip.GetEntry(name) == null) ||
+                if (!(structural && (name.Equals(Params, StringComparison.OrdinalIgnoreCase) || zip.GetEntry(name) == null ||
+                    name.StartsWith("MCP/definition-", StringComparison.Ordinal) || name.StartsWith("MCP/scheme-", StringComparison.Ordinal)) ||
                     xmlChanged && name.Equals(description, StringComparison.OrdinalIgnoreCase) ||
                     preview && name.Equals(PreviewEntry, StringComparison.OrdinalIgnoreCase) || replaced.Contains(Key(name)))) continue;
                 var entry = zip.GetEntry(name) ?? zip.CreateEntry(name, CompressionLevel.Fastest);

@@ -12,11 +12,12 @@ public static partial class OsdTools
     [McpServerTool(Name = "edit_native_graph", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Изменить структуру .mma/.mmm без пересоздания фирменных классов. edits=[{op:'move',node:'Slide',parent:'Base'},{op:'clone',node:'Arm',parent:'Base',prefix:'R_',addresses:{X:'X2'}},{op:'remove',node:'Old'}]. Для вставки ветви из другого архива op:'insert', donor:{path,sourceSha256,index?}, node обозначает корень ветви донора. Узлы задаются именем, NodeSCTypeId или #идентификатором graph.json. frame — 16 чисел матрицы установки на родителе по строкам. Исходный файл сохраняется.")]
     public static async Task<string> EditNativeGraph(string path, string sourceSha256, JsonElement edits,
-        CancellationToken cancellationToken, int index = 0, bool regeneratePreview = false)
+        CancellationToken cancellationToken, int index = 0, bool regeneratePreview = false,
+        [Description("Требовать синхронные definition и XML для изменённого механизма. Отклонить правку, если однозначная проекция недоступна.")] bool requireSynchronized = false)
     {
         if (string.IsNullOrWhiteSpace(sourceSha256)) throw new ModelContextProtocol.McpException("MMA_DIGEST_MISMATCH");
         var (data, original) = await AssemblyArchive.NativeLoad(path, sourceSha256, cancellationToken);
-        return await data.EditGraph(original, index, edits, regeneratePreview, cancellationToken);
+        return await data.EditGraph(original, index, edits, regeneratePreview, cancellationToken, requireSynchronized);
     }
 }
 
@@ -25,7 +26,7 @@ internal sealed partial class AssemblyArchive
     // DataContract stores the first encounter of an object in full. Depending on the
     // topology that can be a socket's Owner, a map key or a member of Nodes. Work
     // with an identity table, then emit the definition at its new first encounter.
-    private sealed class GraphTable
+    private sealed partial class GraphTable
     {
         private static readonly XName Id = References + "Id", Ref = References + "Ref";
         private static readonly XName Nil = Instance + "nil";
@@ -79,6 +80,7 @@ internal sealed partial class AssemblyArchive
             var owners = source.mechanism ? [root] : Need(root, "Mechanisms").Elements().Select(Follow).ToArray();
             if ((uint)index >= (uint)owners.Length) throw Error("MECHANISM_INDEX");
             unit = owners[index];
+            originalSource = source.CopySource(index);
             list = Need(unit, "Nodes");
             if (Parts.Length is 0 or > 4096 || Parts.Distinct().Count() != Parts.Length) throw Error("GRAPH_NODES");
         }
@@ -331,6 +333,7 @@ internal sealed partial class AssemblyArchive
             }
             if (op is "move" or "remove") Detach(roots, branch, target, frame);
             else CopyBranch(donor, roots, branch, target!, prefix, addresses, frame);
+            ProjectEdit(op, donor, branch, roots, target, prefix, addresses);
             _ = Incoming();
         }
 
@@ -365,10 +368,11 @@ internal sealed partial class AssemblyArchive
     }
 
     internal async Task<string> EditGraph(byte[] original, int index, JsonElement edits, bool preview,
-        CancellationToken token)
+        CancellationToken token, bool requireSynchronized = false)
     {
         if (edits.ValueKind != JsonValueKind.Array || edits.GetArrayLength() is < 1 or > 128) throw Error("GRAPH_EDITS");
         var graph = new GraphTable(this, index);
+        var sources = VerifiedSources(index, graph);
         foreach (var edit in edits.EnumerateArray())
         {
             token.ThrowIfCancellationRequested();
@@ -395,7 +399,12 @@ internal sealed partial class AssemblyArchive
             graph.Edit(op, KinematicTree.ReadText(e["node"], "node"),
                 Has("parent") ? KinematicTree.ReadText(e["parent"], "parent") : null, prefix, e["addresses"], e["frame"], from);
         }
+        var updated = await graph.FinishProjection(token);
+        if (requireSynchronized && (updated == null || updated.CompiledScheme == null))
+            throw Error("GRAPH_SYNC_REQUIRED: " + (graph.ProjectionIssue ?? "XML unavailable"));
+        if (updated != null) sources.Add(index, updated);
         xml.Root!.ReplaceWith(graph.Materialize());
+        var sync = PrepareGraphSync(index, sources, graph.ProjectionIssue);
         if (files.TryGetValue(Params, out var bytes))
         {
             var data = ReadJson(bytes);
@@ -406,6 +415,6 @@ internal sealed partial class AssemblyArchive
                     .Count(n => Child(ArchiveAxis(Resolve(n, refs), refs), "Address") != null);
             files[Params] = JsonSerializer.SerializeToUtf8Bytes(data);
         }
-        return await SaveCopy(digest, null, null, token, preview, original, graphEdits: edits.GetArrayLength());
+        return await SaveCopy(digest, null, null, token, preview, original, graphEdits: edits.GetArrayLength(), sync: sync);
     }
 }

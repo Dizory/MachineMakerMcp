@@ -19,8 +19,18 @@ public static partial class OsdTools
         [Description("bounds — габариты, mesh — заливка проекции OSD, hiddenLines — видимые и скрытые рёбра OSD.")]
         string projectionMode = "bounds",
         CancellationToken cancellationToken = default,
-        [Description("Листы SVG: {paper?:A4|A3, scale:{paper,model}, views?:[{name:Front|Side|Top, reverseHorizontal?, hiddenLines?, sectionMm?, cutaway?}], documentNumber?, revision?, author?}. Масштаб задаётся целыми частями на бумаге и в модели.")] JsonElement? drawing = null) =>
+        [Description("Листы SVG: {paper?:A4|A3, scale:{paper,model}, views?:[{name:Front|Side|Top, reverseHorizontal?, hiddenLines?, sectionMm?, cutaway?}], documentNumber?, revision?, author?, dimensionStyle?, dimensionStyleFromXml?}. Масштаб задаётся целыми частями на бумаге и в модели.")] JsonElement? drawing = null) =>
         Run(cancellationToken, () => KinematicReport.Create(definition, positions, projectionMode, cancellationToken, drawing));
+
+    internal static async Task<XElement> ReadDrawingStyleSchema(string path, string sha256, CancellationToken token)
+    {
+        byte[] bytes = await Snapshot(path, sha256, token, ".xml", limit: LinksXmlLimit);
+        var schema = LoadDraftXml(bytes);
+        if (schema.Root?.Name != "SCCollection" ||
+            schema.Root.Elements("SCType").Select(e => e.Element("Schema")).OfType<XElement>().ToArray() is not [var machine])
+            throw new McpException("KINEMATIC_TEMPLATE_LAYOUT");
+        return machine;
+    }
 
     public static Task<string> CreateKinematicReport(JsonElement definition, JsonElement? positions,
         CancellationToken cancellationToken) => CreateKinematicReport(definition, positions, "bounds", cancellationToken);
@@ -46,7 +56,7 @@ internal static partial class KinematicReport
         if (projectionMode is not ("bounds" or "mesh" or "hiddenLines"))
             throw new McpException("KINEMATIC_REPORT_PROJECTION: use bounds, mesh or hiddenLines.");
         bool hiddenLines = projectionMode == "hiddenLines";
-        var drawingOptions = drawing.HasValue ? ReadDrawing(drawing.Value, hiddenLines) : null;
+        var drawingOptions = drawing.HasValue ? await ReadDrawing(drawing.Value, hiddenLines, token) : null;
         bool showMesh = projectionMode != "bounds";
         bool loadMesh = showMesh ||
             drawingOptions?.Views.Any(v => v.Lines.HiddenLines || v.Lines.SectionMm.HasValue) == true;
@@ -103,7 +113,7 @@ internal static partial class KinematicReport
             }
         }
 
-        var dimensions = ReadDimensions(definition, poses);
+        var dimensions = ReadDimensions(definition, poses, drawingOptions?.DimensionDefaults);
         var fallbackNodes = bounds.Where(bound => bound.ProjectionFallback != null)
             .Select(bound => bound.Node + " (" + FallbackLabel(bound.ProjectionFallback) + ")").ToArray();
         var doc = H("html", new XAttribute("lang", "ru"),

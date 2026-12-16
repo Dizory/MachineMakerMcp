@@ -1,9 +1,52 @@
 using System.Text.Json;
+using System.Xml.Linq;
+using ModelContextProtocol;
 
 namespace MachineMakerMcp.Tests;
 
 public sealed class KinematicClosedMotionTests
 {
+    [Fact]
+    public void ExportsNonlinearClosedTimelineWithTwoInputCommands()
+    {
+        var definition = JsonSerializer.Deserialize<JsonElement>("""
+            {"name":"Closed fixture","nodes":[
+              {"id":"Base","kind":"base"},
+              {"id":"First","parent":"Base","kind":"linear","address":"X1","direction":[1,0,0],"min":0,"max":2},
+              {"id":"Second","parent":"First","kind":"linear","address":"X2","direction":[1,0,0],"min":0,"max":2},
+              {"id":"Cam","parent":"Second","kind":"linear","direction":[1,0,0],"min":0,"max":2,
+               "drive":{"source":"Second","law":{"type":"polynomial","coefficients":[0,0,0.25]}}},
+              {"id":"Slider","parent":"Cam","kind":"linear","address":"Y","direction":[0,1,0],"min":0,"max":5,"home":5}
+            ]}
+            """);
+        var keyframes = JsonSerializer.Deserialize<JsonElement>("""
+            [{"time":2,"positions":{"X1":0,"X2":0}},
+             {"time":6,"positions":{"X1":0.5,"X2":0.25}}]
+            """);
+        var closedMotion = new ArchiveClosureSetup([new("Slider", "Base", [0, 0, 0], DistanceMm: 5)],
+            ["Y"], PositionToleranceMm: 0.06);
+        var response = OsdTools.ExportKinematicMotionXml(definition, keyframes, 0.02, 0.02, closedMotion);
+        var result = JsonSerializer.Deserialize<JsonElement>(response);
+        Assert.True(result.GetProperty("status").GetString() == "sampled_within_tolerances", response);
+        Assert.Equal(2, result.GetProperty("startTime").GetDouble());
+        Assert.Equal(6, result.GetProperty("endTime").GetDouble());
+        Assert.Equal(33, result.GetProperty("verificationSamples").GetInt32());
+        Assert.InRange(result.GetProperty("maxLocalShiftErrorMm").GetDouble(), 0, 0.02);
+        Assert.InRange(result.GetProperty("closures")[0].GetProperty("maxPositionErrorMm").GetDouble(), 0, 0.06);
+
+        var xml = XDocument.Parse(result.GetProperty("xml").GetString()!);
+        var state = Assert.Single(xml.Descendants("MachineStateParameters").Single().Elements());
+        Assert.Equal("Path", (string?)state.Element("Address")?.Attribute("DefaultValue"));
+        Assert.Equal(1d, (double?)state.Element("Max")?.Attribute("DefaultValue"));
+        var parameters = xml.Descendants("ParameterName").ToArray();
+        Assert.True(parameters.Length > 3);
+        Assert.All(parameters, parameter => Assert.Equal("ClosedPathAxisPos", (string?)parameter.Attribute("DefaultValue")));
+
+        var invalid = closedMotion with { Closures = [new("Slider", "Base", [0, 0, 0], DistanceMm: 9)] };
+        Assert.Contains("KINEMATIC_MOTION_XML_SOLVE", Assert.Throws<McpException>(() =>
+            OsdTools.ExportKinematicMotionXml(definition, keyframes, 0.02, 0.02, invalid)).Message);
+    }
+
     [Fact]
     public void ContinuesMultipleLeadingCommandsAndReportsOnlyConvergedPoses()
     {

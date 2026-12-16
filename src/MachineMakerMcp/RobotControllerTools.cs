@@ -17,27 +17,9 @@ public static class RobotControllerTools
         JsonElement definition, string controller, AxisMapping[] mapping, JsonElement positions,
         string direction = "controllerToInternal", Dictionary<string, int>? turns = null)
     {
-        if (string.IsNullOrWhiteSpace(controller) || mapping is not { Length: >= 1 and <= 32 } ||
-            direction is not ("controllerToInternal" or "internalToController"))
-            throw new McpException("Expected a named controller mapping and a valid direction.");
-        var tree = KinematicTree.ForPreview(definition);
-        if (tree.Group != "Robot") throw new McpException("Controller mapping requires a Robot tree.");
-        var available = tree.Nodes.Where(n => n.Address != null && KinematicRobotLayout.CanSolve(n) &&
-                !tree.Equipment.IsInactive(n.Id))
-            .ToDictionary(n => n.Address!, StringComparer.OrdinalIgnoreCase);
-        var axes = new Dictionary<string, KinematicNode>(available.Comparer);
-        var commands = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var axis in mapping)
-        {
-            if (axis == null || string.IsNullOrWhiteSpace(axis.Address) || string.IsNullOrWhiteSpace(axis.Command) ||
-                !available.TryGetValue(axis.Address, out var node) || !axes.TryAdd(axis.Address, node) ||
-                commands.Contains(axis.Command) || !double.IsFinite(axis.Scale) || axis.Scale == 0 ||
-                !double.IsFinite(axis.Offset) || !ValidPeriod(axis, node) || axis.Couplings != null &&
-                (axis.Couplings.Keys.Distinct(commands.Comparer).Count() != axis.Couplings.Count ||
-                axis.Couplings.Any(term => !commands.Contains(term.Key) || !double.IsFinite(term.Value))))
-                throw new McpException("Each mapping needs distinct axes and commands, a finite nonzero scale, and dependencies on earlier commands.");
-            commands.Add(axis.Command);
-        }
+        if (direction is not ("controllerToInternal" or "internalToController"))
+            throw new McpException("Expected a valid controller mapping direction.");
+        var (axes, commands) = ValidateMapping(definition, controller, mapping);
         var periodic = mapping.Where(axis => axis.Period.HasValue).ToDictionary(axis => axis.Command, commands.Comparer);
         var turnCounts = new Dictionary<string, int>(commands.Comparer);
         if (turns != null)
@@ -109,6 +91,32 @@ public static class RobotControllerTools
             positions = direction == "controllerToInternal" ? internalPositions : principal,
             turns = turnCounts
         }, JsonSerializerOptions.Web);
+    }
+
+    internal static (Dictionary<string, KinematicNode> Axes, HashSet<string> Commands) ValidateMapping(
+        JsonElement definition, string controller, AxisMapping[] mapping)
+    {
+        if (string.IsNullOrWhiteSpace(controller) || mapping is not { Length: >= 1 and <= 32 })
+            throw new McpException("Expected a named controller mapping.");
+        var tree = KinematicTree.ForPreview(definition);
+        if (tree.Group != "Robot") throw new McpException("Controller mapping requires a Robot tree.");
+        var available = tree.Nodes.Where(n => n.Address != null && KinematicRobotLayout.CanSolve(n) &&
+                !tree.Equipment.IsInactive(n.Id))
+            .ToDictionary(n => n.Address!, StringComparer.OrdinalIgnoreCase);
+        var axes = new Dictionary<string, KinematicNode>(available.Comparer);
+        var commands = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var axis in mapping)
+        {
+            if (axis == null || string.IsNullOrWhiteSpace(axis.Address) || string.IsNullOrWhiteSpace(axis.Command) ||
+                !available.TryGetValue(axis.Address, out var node) || !axes.TryAdd(axis.Address, node) ||
+                commands.Contains(axis.Command) || !double.IsFinite(axis.Scale) || axis.Scale == 0 ||
+                !double.IsFinite(axis.Offset) || !ValidPeriod(axis, node) || axis.Couplings != null &&
+                (axis.Couplings.Keys.Distinct(commands.Comparer).Count() != axis.Couplings.Count ||
+                axis.Couplings.Any(term => !commands.Contains(term.Key) || !double.IsFinite(term.Value))))
+                throw new McpException("Each mapping needs distinct axes and commands, a finite nonzero scale, and dependencies on earlier commands.");
+            commands.Add(axis.Command);
+        }
+        return (axes, commands);
     }
 
     private static bool ValidPeriod(AxisMapping axis, KinematicNode node)

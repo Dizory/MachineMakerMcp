@@ -111,12 +111,19 @@ internal sealed class StepStyles
             ApplyGlobal(face);
             foreach (ulong scope in orderedScopes)
             {
-                if (styles.occurrences.TryGetValue(scope, out var overrides) && overrides.TryGetValue(body, out var surface))
+                if (styles.occurrences.TryGetValue(scope, out var overrides))
                 {
+                    ApplyScoped(overrides, body);
+                    ApplyScoped(overrides, scope);
+                }
+                ApplyGlobal(scope);
+
+                void ApplyScoped(Dictionary<ulong, (Vector3? Color, double? Transparency)> entries, ulong item)
+                {
+                    if (!entries.TryGetValue(item, out var surface)) return;
                     color ??= surface.Color;
                     transparency ??= surface.Transparency;
                 }
-                ApplyGlobal(scope);
             }
             ApplyGlobal(body);
             ApplyGlobal(definition);

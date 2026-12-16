@@ -62,6 +62,100 @@ public sealed class ArchiveEditTransferTests
         finally { folder.Cleanup(); }
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task TransfersOnlySelectedArchiveDefinitionSettingsAndRejectsStaleCopies(bool mechanism, bool withScheme)
+    {
+        var definition = Json("""
+            {"name":"Fixture","nodes":[
+              {"id":"Base","kind":"base"},
+              {"id":"Slide","kind":"linear","parent":"Base","direction":[1,0,0],"address":"X","min":0,"max":40},
+              {"id":"Seat","kind":"tool","parent":"Slide","number":1}],
+             "machineSettings":{"simulation":{"method":"smVoxel5d"},"assembly":{"priority":7}}}
+            """);
+        var original = Json(mechanism
+            ? await OsdTools.CreateMmmMechanism(definition, default, includeScheme: withScheme)
+            : await OsdTools.CreateMmaProject(default, definition, includeScheme: withScheme));
+        string path = original.GetProperty("path").GetString()!;
+        string sha = original.GetProperty("sha256").GetString()!;
+        var folder = StepImageDirectory.CreateKinematicDraft();
+        try
+        {
+            var (editedPath, editedHash) = MakeCopy("edited", currentGraphDigest: true, updateScheme: true);
+            var merged = Json(await OsdTools.MergeArchiveAxisEdits(path, sha, editedPath, editedHash, [], default,
+                settings: ["simulation.method"]));
+            Assert.Equal("smSolid", merged.GetProperty("machineSettingChanges").GetProperty("simulation").GetProperty("method").GetString());
+            var reopened = Json(await OsdTools.ReopenArchiveDefinition(merged.GetProperty("path").GetString()!,
+                merged.GetProperty("sha256").GetString()!, default));
+            var settings = reopened.GetProperty("definition").GetProperty("machineSettings");
+            Assert.Equal("smSolid", settings.GetProperty("simulation").GetProperty("method").GetString());
+            Assert.Equal(7, settings.GetProperty("assembly").GetProperty("priority").GetInt32());
+
+            var (stalePath, staleHash) = MakeCopy("stale", currentGraphDigest: false, updateScheme: true);
+            var stale = await Assert.ThrowsAsync<McpException>(() => OsdTools.MergeArchiveAxisEdits(path, sha,
+                stalePath, staleHash, [], default, settings: ["simulation.method"]));
+            Assert.Contains("STALE", stale.Message);
+
+            if (withScheme)
+            {
+                var (mismatchPath, mismatchHash) = MakeCopy("mismatch", currentGraphDigest: true, updateScheme: false);
+                var mismatch = await Assert.ThrowsAsync<McpException>(() => OsdTools.MergeArchiveAxisEdits(path, sha,
+                    mismatchPath, mismatchHash, [], default, settings: ["simulation.method"]));
+                Assert.Contains("SOURCE_SCHEME_MISMATCH", mismatch.Message);
+            }
+        }
+        finally { folder.Cleanup(); }
+
+        (string Path, string Hash) MakeCopy(string name, bool currentGraphDigest, bool updateScheme)
+        {
+            string file = name + (mechanism ? ".mmm" : ".mma");
+            using var memory = new MemoryStream();
+            memory.Write(File.ReadAllBytes(path));
+            using (var zip = new ZipArchive(memory, ZipArchiveMode.Update, true))
+            {
+                var recipe = System.Text.Json.Nodes.JsonNode.Parse(Read(zip, ArchiveSource.Entry(0)))!.AsObject();
+                var settings = recipe["definition"]!["machineSettings"]!;
+                settings["simulation"]!["method"] = "smSolid";
+                settings["assembly"]!["priority"] = 15;
+                if (!currentGraphDigest) recipe["descriptionSha256"] = new string('0', 64);
+                if (withScheme && updateScheme)
+                {
+                    using var data = new MemoryStream(Read(zip, ArchiveSource.SchemeEntry(0)));
+                    var scheme = XDocument.Load(data);
+                    scheme.Root!.Elements("SCType").Single(e => (string?)e.Attribute("ID") == SchemeDigest.Id).Remove();
+                    var machine = scheme.Root.Elements("SCType").Single(e => e.Element("Schema") != null);
+                    KinematicMachineSettings.Apply(machine, Json("""{"simulation":{"method":"smSolid"},"assembly":{"priority":15}}"""));
+                    byte[] schemeBytes = SchemeDigest.SerializeNew(scheme);
+                    recipe["schemeSha256"] = OsdTools.Hash(schemeBytes);
+                    Replace(zip, ArchiveSource.SchemeEntry(0), schemeBytes);
+                }
+                Replace(zip, ArchiveSource.Entry(0), JsonSerializer.SerializeToUtf8Bytes(recipe));
+            }
+            byte[] bytes = memory.ToArray();
+            string sha256 = OsdTools.Hash(bytes);
+            folder.Write(file, bytes, sha256);
+            return (Path.Combine(folder.Path, file), sha256);
+        }
+
+        static byte[] Read(ZipArchive zip, string key)
+        {
+            using var source = zip.GetEntry(key)!.Open();
+            using var bytes = new MemoryStream();
+            source.CopyTo(bytes);
+            return bytes.ToArray();
+        }
+
+        static void Replace(ZipArchive zip, string key, byte[] bytes)
+        {
+            zip.GetEntry(key)!.Delete();
+            using var output = zip.CreateEntry(key).Open();
+            output.Write(bytes);
+        }
+    }
+
     [Fact]
     public async Task LinearCommandDrivesSlideAndSignedRotaryFollowerInArchiveOnly()
     {

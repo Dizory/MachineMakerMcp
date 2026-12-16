@@ -86,4 +86,48 @@ public sealed class KinematicReportDrawingTests
             Directory.Delete(Path.GetDirectoryName(htmlPath)!, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task DrawingDimensionDefaultsAllowIndividualOverrides()
+    {
+        using var definition = JsonDocument.Parse("""
+            {"name":"Assembly","nodes":[{"id":"Base","kind":"base"}],
+             "drawingDimensions":[{"view":"Front","first":[0,0,0],"second":[20,0,0],
+                 "lineColor":"#123456"}]}
+            """);
+        using var editorDefinition = JsonDocument.Parse("""
+            {"name":"Assembly","nodes":[{"id":"Base","kind":"base"}],
+             "drawingDimensions":[{"view":"Front","first":[0,0,0],"second":[20,0,0],
+                 "lineColor":"#dddddd","textColor":"#abcdef","lineWidth":2.5,"textSize":14}]}
+            """);
+        using var draft = JsonDocument.Parse(await OsdTools.CreateKinematicDraft(editorDefinition.RootElement));
+        string path = draft.RootElement.GetProperty("path").GetString()!;
+        string sha256 = OsdTools.Hash(await File.ReadAllBytesAsync(path));
+        var drawing = JsonSerializer.SerializeToElement(new
+        {
+            scale = new { paper = 1, model = 1 }, views = new[] { new { name = "Front" } },
+            dimensionStyleFromXml = new { path, sha256, dimensionIndex = 0 }
+        });
+        using var response = JsonDocument.Parse(await OsdTools.CreateKinematicReport(
+            definition.RootElement, drawing: drawing));
+        string htmlPath = response.RootElement.GetProperty("path").GetString()!;
+        string svgPath = response.RootElement.GetProperty("drawingSheets")[0].GetProperty("path").GetString()!;
+        try
+        {
+            foreach (string output in new[] { htmlPath, svgPath })
+            {
+                string content = await File.ReadAllTextAsync(output);
+                Assert.Contains("stroke=\"#123456\"", content);
+                Assert.Contains("stroke-width=\"2.5\"", content);
+                Assert.Contains("fill=\"#abcdef\"", content);
+                Assert.Contains("font-size=\"14\"", content);
+                Assert.DoesNotContain("#dddddd", content);
+            }
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(path)!, recursive: true);
+            Directory.Delete(Path.GetDirectoryName(htmlPath)!, recursive: true);
+        }
+    }
 }

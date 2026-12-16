@@ -10,10 +10,10 @@ namespace MachineMakerMcp;
 public static partial class OsdTools
 {
     [McpServerTool(Name = "merge_archive_axis_edits", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Перенести выбранные оси и настройки из копии XML, .mma или .mmm в исходник с includeScheme. Пример addresses=[\"B1\",\"B2\"], settings=[\"simulation.method\",\"assembly.priority\"]. Для одних настроек передайте addresses=[]. Остальное восстанавливается из исходника. Результат — новый архив одного механизма и XML без размещения в сборке. index с нуля.")]
+     Description("Перенести выбранные оси и настройки из копии XML, .mma или .mmm в исходный архив MCP. Для сравнения с отдельным XML исходному архиву нужен includeScheme. Пример addresses=[\"B1\",\"B2\"], settings=[\"simulation.method\",\"assembly.priority\"]. Для одних настроек передайте addresses=[]. Остальное восстанавливается из исходника. Результат — новый архив одного механизма и XML без размещения в сборке. index с нуля.")]
     public static async Task<string> MergeArchiveAxisEdits(string path, string sourceSha256, string editedPath,
         string editedSha256, string[] addresses, CancellationToken cancellationToken, int index = 0, bool? generateCh = null,
-        [Description("Пути к отдельным полям group.key из list_machine_settings. В .mma доступны поля с nativeMember, остальные берутся из XML.")] string[]? settings = null)
+        [Description("Пути group.key из list_machine_settings. Штатные поля .mma читаются из графа, остальные из проверенного definition или отдельного XML.")] string[]? settings = null)
     {
         settings ??= [];
         if (addresses is not { Length: <= 64 } || addresses.Length + settings.Length == 0 ||
@@ -25,7 +25,6 @@ public static partial class OsdTools
         var selected = settings.Select(AssemblyArchive.SelectedSetting).ToArray();
         bool mechanism = string.Equals(Path.GetExtension(path), ".mmm", StringComparison.OrdinalIgnoreCase);
         var original = await AssemblyArchive.Load(path, cancellationToken, mechanism);
-        byte[] xml = original.RequireCompiledScheme(sourceSha256, index);
         var changes = new JsonObject();
         var settingChanges = new JsonObject();
         var diagnostics = new List<object>();
@@ -35,32 +34,43 @@ public static partial class OsdTools
             var bytes = await Snapshot(editedPath, editedSha256.ToLowerInvariant(), cancellationToken, ".xml", limit: LinksXmlLimit);
             if (SchemeDigest.Inspect(bytes).Status is "invalid" or "mismatch")
                 throw EditorTransferError("EDITED_CONTENT_HASH");
-            var before = LoadDraftXml(xml);
             var after = LoadDraftXml(bytes);
-            var transfer = BuildEditorAxisTransfer(before, after, addresses, selected.Length > 0);
-            diagnostics.AddRange(transfer.Diagnostics);
-            var machine = EditorTransferMachine(before);
-            var incoming = EditorTransferMachine(after);
-            foreach (var (group, field) in selected)
-                AddSetting(group, field, ReadSetting(machine, field), ReadSetting(incoming, field));
-            var byId = addresses.ToDictionary(a => KinematicCollisions.Id(EditorTransferAxis(machine, a)),
-                a => EditorTransferValue(EditorTransferAxis(machine, a), "Address")!, StringComparer.Ordinal);
-            foreach (var values in transfer.Axes)
+            if (after.Root?.Name == "SCCollection" && after.Root.Elements("SCType").Where(e => e.Element("Schema") != null)
+                .Take(2).ToArray() is [var page] && TemplateXmlType(page) == "SwissLathe2ChannelTemplate")
             {
-                string address = byId[(string)values["id"]];
-                var patch = JsonSerializer.SerializeToNode(values)!.AsObject();
-                patch.Remove("id");
-                if (patch["control"]?.GetValue<string>() == "Continues") patch["control"] = "CNC";
-                changes.Add(address, patch);
+                if (selected.Length != 0) throw EditorTransferError("SWISS_LIMITS_ONLY");
+                changes = SwissLimitChanges(original, sourceSha256, index, page, addresses);
+                diagnostics.Add(new { code = "SWISS_EDITOR_LIMITS_ONLY", first = "B1", second = "B2" });
+            }
+            else
+            {
+                var before = LoadDraftXml(original.RequireCompiledScheme(sourceSha256, index));
+                var transfer = BuildEditorAxisTransfer(before, after, addresses, selected.Length > 0);
+                diagnostics.AddRange(transfer.Diagnostics);
+                var machine = EditorTransferMachine(before);
+                var incoming = EditorTransferMachine(after);
+                foreach (var (group, field) in selected)
+                    AddSetting(group, field, ReadEditorTransferSetting(machine, field), ReadEditorTransferSetting(incoming, field));
+                var byId = addresses.ToDictionary(a => KinematicCollisions.Id(EditorTransferAxis(machine, a)),
+                    a => EditorTransferValue(EditorTransferAxis(machine, a), "Address")!, StringComparer.Ordinal);
+                foreach (var values in transfer.Axes)
+                {
+                    string address = byId[(string)values["id"]];
+                    var patch = JsonSerializer.SerializeToNode(values)!.AsObject();
+                    patch.Remove("id");
+                    if (patch["control"]?.GetValue<string>() == "Continues") patch["control"] = "CNC";
+                    changes.Add(address, patch);
+            }
             }
         }
         else
         {
             var edited = await AssemblyArchive.Load(editedPath, cancellationToken, mechanism);
-            changes = original.CompareArchiveAxes(edited, editedSha256, index, addresses);
-            foreach (var (group, field) in selected)
-                AddSetting(group, field, original.NativeSetting(index, group, field),
-                    edited.NativeSetting(index, group, field));
+            changes = original.CompareArchiveAxes(edited, sourceSha256, editedSha256, index, addresses, out int editedIndex);
+            var (originalSettings, editedSettings) = original.ReadTransferSettings(sourceSha256, index, edited,
+                editedSha256, editedIndex, selected);
+            for (int i = 0; i < selected.Length; i++)
+                AddSetting(selected[i].Group, selected[i].Field, originalSettings[i], editedSettings[i]);
             diagnostics.Add(new { code = selected.Length > 0 ? "ARCHIVE_ONLY_SELECTED_FIELDS_TRANSFERRED" :
                 "ARCHIVE_ONLY_SELECTED_AXIS_SETTINGS_TRANSFERRED" });
         }
@@ -74,20 +84,6 @@ public static partial class OsdTools
         output["diagnostics"] = JsonSerializer.SerializeToNode(diagnostics, JsonSerializerOptions.Web);
         return output.ToJsonString();
 
-        static object? ReadSetting(XElement root, KinematicMachineSettings.Field field)
-        {
-            foreach (var name in field.XmlPath.Split('/'))
-            {
-                if (EditorTransferChild(root, name) is not { } child) return null;
-                if (child.Name != name && child.Name != "SCType") throw EditorTransferError("SETTING: " + field.XmlPath);
-                root = child;
-            }
-            if (root.HasElements || !string.IsNullOrWhiteSpace(root.Value) ||
-                root.Attribute("DefaultValueExpression") != null || root.Attribute("DefaultValue") is not { } raw)
-                throw EditorTransferError("SETTING: " + field.XmlPath);
-            return KinematicMachineSettings.ParseScalar(field, raw.Value) ?? throw EditorTransferError("SETTING: " + field.XmlPath);
-        }
-
         void AddSetting(string group, KinematicMachineSettings.Field field, object? previous, object? next)
         {
             if (next == null) throw EditorTransferError("SETTING_NOT_EXPLICIT: " + group + "." + field.Key);
@@ -95,6 +91,29 @@ public static partial class OsdTools
             settingChanges[group] ??= new JsonObject();
             settingChanges[group]![field.Key] = JsonSerializer.SerializeToNode(next);
         }
+    }
+
+    internal static XElement ReadArchiveTransferMachine(byte[] scheme)
+    {
+        var root = LoadDraftXml(scheme).Root;
+        if (root?.Name != "SCCollection" ||
+            root.Elements("SCType").Where(machine => machine.Element("Schema") != null).Take(2).ToArray() is not [var match])
+            throw EditorTransferError("LAYOUT");
+        return match;
+    }
+
+    internal static object? ReadEditorTransferSetting(XElement root, KinematicMachineSettings.Field field)
+    {
+        foreach (var name in field.XmlPath.Split('/'))
+        {
+            if (EditorTransferChild(root, name) is not { } child) return null;
+            if (child.Name != name && child.Name != "SCType") throw EditorTransferError("SETTING: " + field.XmlPath);
+            root = child;
+        }
+        if (root.HasElements || !string.IsNullOrWhiteSpace(root.Value) ||
+            root.Attribute("DefaultValueExpression") != null || root.Attribute("DefaultValue") is not { } raw)
+            throw EditorTransferError("SETTING: " + field.XmlPath);
+        return KinematicMachineSettings.ParseScalar(field, raw.Value) ?? throw EditorTransferError("SETTING: " + field.XmlPath);
     }
 }
 
@@ -160,14 +179,76 @@ internal sealed partial class AssemblyArchive
             };
     }
 
+    // Native assembly settings are authoritative for the primary mechanism. For the other
+    // values, verify both recipes before applying any requested replacement.
+    internal (object?[] Original, object?[] Edited) ReadTransferSettings(string sha, int index, AssemblyArchive edited,
+        string editedSha, int editedIndex, (string Group, KinematicMachineSettings.Field Field)[] selected)
+    {
+        var before = new object?[selected.Length];
+        var after = new object?[selected.Length];
+        (JsonElement? Settings, XElement? Scheme)? originalSource = null;
+        (JsonElement? Settings, XElement? Scheme)? editedSource = null;
+        for (int i = 0; i < selected.Length; i++)
+        {
+            var (group, field) = selected[i];
+            if (!mechanism && index == 0 && editedIndex == 0 && NativeMember(group + "." + field.Key) != null)
+            {
+                before[i] = NativeSetting(index, group, field);
+                after[i] = edited.NativeSetting(editedIndex, group, field);
+                continue;
+            }
+
+            originalSource ??= TransferSettingSource(sha, index);
+            editedSource ??= edited.TransferSettingSource(editedSha, editedIndex);
+            before[i] = ReadAuthoredSetting(originalSource.Value, group, field);
+            after[i] = ReadAuthoredSetting(editedSource.Value, group, field);
+        }
+        return (before, after);
+    }
+
+    private (JsonElement? Settings, XElement? Scheme) TransferSettingSource(string sha, int index)
+    {
+        var source = SourceFor(sha, index, out _);
+        if (source.CompiledScheme is { } bytes)
+            return (source.AuthoredMachineSettings, OsdTools.ReadArchiveTransferMachine(bytes));
+        if (files.ContainsKey(ArchiveSource.SchemeEntry(index))) throw Error("SOURCE_SCHEME_UNBOUND");
+        return (source.AuthoredMachineSettings, null);
+    }
+
+    private static object? ReadAuthoredSetting((JsonElement? Settings, XElement? Scheme) source, string group,
+        KinematicMachineSettings.Field field)
+    {
+        string path = group + "." + field.Key;
+        if (source.Settings is not { } settings) return null;
+        if (settings.ValueKind != JsonValueKind.Object) throw Error("EDIT_SETTING: " + path);
+        if (!settings.TryGetProperty(group, out var fields)) return null;
+        if (fields.ValueKind != JsonValueKind.Object) throw Error("EDIT_SETTING: " + path);
+        if (!fields.TryGetProperty(field.Key, out var raw)) return null;
+        string? text = raw.ValueKind switch
+        {
+            JsonValueKind.String when field.Kind is "reference" or "linearAxis" or "text" or "enum" => raw.GetString(),
+            JsonValueKind.Number when field.Kind is "integer" or "angle" or "positive" or "nonnegative" => raw.GetRawText(),
+            JsonValueKind.True or JsonValueKind.False when field.Kind == "boolean" => raw.GetRawText(),
+            _ => null
+        };
+        if (field.Kind == "reference") text = text?.Replace('/', '\\');
+        object? value = text == null ? null : KinematicMachineSettings.ParseScalar(field, text);
+        if (value == null) throw Error("EDIT_SETTING: " + path);
+        if (source.Scheme != null && !Equals(value, OsdTools.ReadEditorTransferSetting(source.Scheme, field)))
+            throw Error("EDIT_SETTING_SOURCE_SCHEME_MISMATCH: " + path);
+        return value;
+    }
+
     internal byte[] RequireCompiledScheme(string sha, int index) =>
         SourceFor(sha, index, out _).CompiledScheme ?? throw Error("SOURCE_SCHEME_MISSING");
 
     // A copy from the editor can be missing every MCP entry. Match the retained graph
     // by identities, then compare the serialized fields before touching the author's values.
-    internal JsonObject CompareArchiveAxes(AssemblyArchive edited, string sha, int index, string[] addresses)
+    internal JsonObject CompareArchiveAxes(AssemblyArchive edited, string sourceSha, string editedSha, int index,
+        string[] addresses, out int editedIndex)
     {
-        if (!edited.digest.Equals(sha, StringComparison.OrdinalIgnoreCase)) throw Error("DIGEST_MISMATCH");
+        _ = SourceFor(sourceSha, index, out _);
+        if (!edited.digest.Equals(editedSha, StringComparison.OrdinalIgnoreCase)) throw Error("DIGEST_MISMATCH");
         if (version != 2 || edited.version != 2) throw Error("TREE_REQUIRES_V2");
         var oldIds = Objects(xml.Root!);
         var newIds = Objects(edited.xml.Root!);
@@ -175,9 +256,12 @@ internal sealed partial class AssemblyArchive
         var ownerId = RequiredGuid(Child(owner, "GUID"));
         var owners = mechanism ? new[] { edited.xml.Root! } :
             Child(edited.xml.Root, "Mechanisms")!.Elements().Select(n => Resolve(n, newIds));
-        var matches = owners.Where(m => RequiredGuid(Child(m, "GUID")) == ownerId).Take(2).ToArray();
-        if (matches is not [var counterpart] || TypeName(counterpart) != TypeName(owner))
+        var matches = owners.Select((unit, position) => (Unit: unit, Position: position))
+            .Where(item => RequiredGuid(Child(item.Unit, "GUID")) == ownerId).Take(2).ToArray();
+        if (matches is not [var match] || TypeName(match.Unit) != TypeName(owner))
             throw Error("EDIT_MECHANISM_IDENTITY");
+        var counterpart = match.Unit;
+        editedIndex = match.Position;
 
         var changes = new JsonObject();
         foreach (var address in addresses)

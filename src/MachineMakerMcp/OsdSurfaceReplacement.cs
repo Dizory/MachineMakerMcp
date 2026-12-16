@@ -153,7 +153,10 @@ public static partial class OsdTools
             }
             else if (mixed)
             {
-                (mesh, triangleColors) = OsdSurfaceColors.Transfer(source, start, mesh, colorTolerance, token, overrides);
+                var originalMesh = OsdMesh.Decode(source, placed: false, token);
+                if (overrides.Count == 0 && SameSurface(originalMesh, mesh, token))
+                    return source;
+                (mesh, triangleColors) = OsdSurfaceColors.Transfer(source, start, mesh, colorTolerance, token, overrides, originalMesh);
             }
             else
             {
