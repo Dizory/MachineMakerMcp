@@ -138,6 +138,9 @@ builder.Services.AddMcpServer(options =>
         "Для произвольной схемы задайте явное дерево в preview_machine_kinematics, затем передайте " +
         "тот же definition в create_kinematic_draft. STEP даёт геометрию, связи осей задаются отдельно. " +
         "Токарный станок по размерам создавайте через generate_lathe_geometry, ряды гнёзд через generate_turret_rows. " +
+        "Для подвижных кулачков задайте dimensions.jawTravel. Для отдельного патрона используйте generate_lathe_chuck. " +
+        "Заменить штатные гнёзда одного револьвера можно через replaceExisting=true. " +
+        "Для подвижных копий с общими адресами используйте clone с axes=shared или linkedCopies для одной оси без потомков. " +
         "Маршрут конвейера читайте через inspect_sectional_conveyor, новый комплект создавайте через create_sectional_conveyor. " +
         "Для расчёта положения TCP по замерам используйте calibrate_robot_tcp. Каталог профилей ядра доступен через calculate_native_robot_tcp без аргументов. " +
         "Для штатной двухканальной схемы задайте definition.swiss вместо nodes. Для револьвера задайте stations, " +

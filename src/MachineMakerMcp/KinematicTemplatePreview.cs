@@ -13,7 +13,7 @@ public static partial class OsdTools
      Description("Вычислить одну позу явного XML после правок в памяти. Показывает системы координат узлов XML, включая переходные звенья. Не открывает OSD и CH, не запускает CAM и не сохраняет файлы.")]
     public static Task<string> PreviewKinematicTemplate(
         [Description("Объект definition с template из inspect_kinematic_template или inspect_standard_template и правками create_kinematic_draft. Для наследуемых схем нужен expand. Имя необязательно, images и hulls игнорируются.")] JsonElement definition,
-        [Description("Координаты по адресам, например {\"X\":12,\"B\":30}. Остальные параметры берутся из InitialValue или нуля.")] JsonElement? positions = null,
+        [Description("Координаты по адресам, например {\"X\":12,\"B\":30}. Остальные параметры берутся из InitialValue или нуля. У направляющих робота без ParameterName метка previewOnlyAddress=true означает локальную координату предпросмотра. Для записи внешней оси используйте bindRail.")] JsonElement? positions = null,
         CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
     {
         if (definition.ValueKind != JsonValueKind.Object || !definition.TryGetProperty("template", out _) ||
@@ -31,8 +31,9 @@ public static partial class OsdTools
 
     // Keep the XML coordinate frames (including rotary basis changes) rather than
     // trying to recover the original authoring tree from the final machine.
-    private sealed class TemplateFrames(XElement machine, CancellationToken token)
+    private sealed partial class TemplateFrames(XElement machine, CancellationToken token)
     {
+        private readonly bool isRobot = KinematicAssembly.IsRobot(machine);
         private readonly Dictionary<string, double> dimensions = new(StringComparer.Ordinal);
         private readonly Dictionary<string, KinematicNode> axes = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<(XElement Source, KinematicNode Node, string Path, bool Active)> nodes = [];
@@ -72,6 +73,7 @@ public static partial class OsdTools
                 {
                     node.Id, node.Parent, path, node.Kind, type = TemplateXmlType(source), active,
                     node.ParameterId, node.Address, channel = node.IsMotion ? node.Channel : (int?)null,
+                    previewOnlyAddress = node.IsMotion && node.ParameterId == null,
                     position, displacement, motionUnits = node.Kind switch { "linear" => "mm", "rotary" => "deg", _ => null },
                     positionUnits = node.Stations.HasValue ? "index" :
                         node.Kind switch { "linear" => "mm", "rotary" => "deg", _ => null },
@@ -103,7 +105,16 @@ public static partial class OsdTools
             var node = new KinematicNode(id, parent, kind, [0,0,0], [0,0,1], null, 0,0,0,0,"CNC",0,0,null);
             string? parameter = Text(source, "ParameterName");
             string? mode = Text(source, "AxisType");
-            if (mode is "Linear" or "Rotary")
+            if (type == "TMachineAxis" && mode == "Linear" && DisabledRobotCoordinate(source, path, parameter))
+            {
+                active = false;
+            }
+            else if (parameter == null && mode == "Linear" && type == "TMachineAxis" &&
+                RobotRail(source, path, node) is { } rail)
+            {
+                node = rail;
+            }
+            else if (mode is "Linear" or "Rotary")
             {
                 if (type is not ("TMachineAxis" or "TToolAxisX" or "TToolAxisY" or "TToolAxisZ") ||
                     string.IsNullOrEmpty(parameter) || parameters[parameter].Take(2).ToArray() is not [var axis] ||
@@ -143,12 +154,13 @@ public static partial class OsdTools
                     if (!double.IsInteger(node.Home)) throw PreviewError("invalid station index at " + path);
                     node = node with { Stations = (int)node.Max + 1 };
                 }
-                if (!axes.TryAdd(address, node) && axes[address].ParameterId != parameter)
-                    throw PreviewError("ambiguous address " + address);
             }
             else if (!string.IsNullOrEmpty(parameter) || mode is not (null or "" or "Fixed") ||
                      type is "TToolAxisX" or "TToolAxisY" or "TToolAxisZ")
                 throw PreviewError("unsupported axis at " + path);
+            if (node.Address is { } motionAddress && !axes.TryAdd(motionAddress, node) &&
+                (node.ParameterId == null || axes[motionAddress].ParameterId != node.ParameterId))
+                throw PreviewError("ambiguous address " + motionAddress);
             nodes.Add((source, node, path, active));
 
             string? selected = type == "TCaseNode" ? Text(source, "ActiveNode") : null;

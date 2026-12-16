@@ -9,15 +9,17 @@ namespace MachineMakerMcp;
 public static partial class OsdTools
 {
     [McpServerTool(Name = "generate_turret_rows", ReadOnly = true, Destructive = false, Idempotent = true),
-     Description("Добавляет 1–4 ряда гнёзд к индексной оси в definition.nodes. Возвращает definition для preview_machine_kinematics и create_kinematic_draft.")]
+     Description("Добавляет или заменяет 1–4 ряда гнёзд индексной оси в definition.nodes. Принимает definition из generate_lathe_layout или draftArguments.definition из generate_lathe_geometry. Возвращает definition для preview_machine_kinematics и create_kinematic_draft.")]
     public static string GenerateTurretRows(
         [Description("Исходный объект definition.")] JsonElement definition,
         [Description("ID существующего rotary-узла с stations.")] string turretAxis,
         [Description("Массив рядов {count,diameter,overhang?,horizontalDelta?,startOffsetAngle?,invertOrder?,evenConnectorsOffset?,firstAxisValue?,holderClass?,toolType?,applications?,rotation?,sockets?}. Размеры в мм, углы в градусах. sockets — массив переопределений первых гнёзд {id?,number?,axisValue?,holderClass?,toolType?,applications?,rotation?}. rotation — фиксированные XYZ в локальной системе гнезда.")] JsonElement rows,
-        [Description("Первый номер инструмента. По умолчанию следующий свободный после максимального номера в канале оси.")] int? firstNumber = null,
-        [Description("Привязки подач {xAxis?,yAxis?,zAxis?} по ID линейных узлов.")] JsonElement? feedAxes = null,
-        [Description("PerRow по умолчанию: каждый ряд использует индексы с 0. Continuous: индексы идут сквозь все ряды, как в MM19. firstAxisValue и axisValue переопределяют эти индексы.")] string indexing = "PerRow") =>
-        JsonSerializer.Serialize(KinematicTurretRows.Generate(definition, turretAxis, rows, firstNumber, feedAxes, indexing),
+        [Description("Первый номер инструмента. По умолчанию минимальный положительный номер заменяемых гнёзд либо следующий номер после максимального в канале.")] int? firstNumber = null,
+        [Description("Привязки подач {xAxis?,yAxis?,zAxis?} по ID линейных узлов. При замене пропущенные привязки наследуются от гнезда с тем же номером, для новых номеров — из общих привязок заменяемых гнёзд.")] JsonElement? feedAxes = null,
+        [Description("PerRow по умолчанию: каждый ряд использует индексы с 0. Continuous: индексы идут сквозь все ряды, как в MM19. firstAxisValue и axisValue переопределяют эти индексы.")] string indexing = "PerRow",
+        [Description("true заменяет прямые индексируемые гнёзда указанного револьвера в его канале. Совпадающие номера наследуют ID и настройки держателей. Если не заданы startOffsetAngle и invertOrder, угол при замене вычисляется по индексу и шкале оси. Ссылки должны оставаться действительными.")] bool replaceExisting = false) =>
+        JsonSerializer.Serialize(KinematicTurretRows.Generate(definition, turretAxis, rows, firstNumber, feedAxes, indexing,
+            replaceExisting),
             JsonSerializerOptions.Web);
 }
 
@@ -27,7 +29,7 @@ internal static class KinematicTurretRows
     private static readonly string[] FeedFields = ["xAxis", "yAxis", "zAxis"];
 
     internal static object Generate(JsonElement definition, string turretAxis, JsonElement rows,
-        int? firstNumber, JsonElement? feedAxes, string indexing)
+        int? firstNumber, JsonElement? feedAxes, string indexing, bool replaceExisting = false)
     {
         var tree = KinematicTree.Parse(definition);
         var axis = tree.Nodes.SingleOrDefault(node => node.Id == turretAxis);
@@ -40,9 +42,22 @@ internal static class KinematicTurretRows
             throw Error("indexing", "expected PerRow or Continuous");
 
         Dictionary<string, JsonElement> feeds = feedAxes.HasValue ? KinematicTree.Fields(feedAxes.Value, "feedAxes", FeedFields) : [];
-        var numbers = tree.Nodes.Where(node => node.Kind == "tool" && node.Channel == axis.Channel)
-            .Select(node => node.Number).ToHashSet();
-        long nextNumber = firstNumber ?? (long)numbers.Append(0).Max() + 1;
+        var channelTools = tree.Nodes.Where(node => node.Kind == "tool" && node.Channel == axis.Channel);
+        var oldSockets = channelTools.Where(node => replaceExisting && node.Parent == axis.Id &&
+            node.ToolAxis == axis.Id && node.ToolAxisValue.HasValue)
+            .ToDictionary(node => node.Id, StringComparer.OrdinalIgnoreCase);
+        var numbers = channelTools.Where(node => !oldSockets.ContainsKey(node.Id)).Select(node => node.Number).ToHashSet();
+        var result = JsonNode.Parse(definition.GetRawText())!.AsObject();
+        var nodes = result["nodes"]!.AsArray();
+        var previous = RemoveSockets(nodes, oldSockets);
+        var commonFeeds = new Dictionary<string, string>();
+        foreach (string field in FeedFields)
+        {
+            var links = oldSockets.Values.Select(node => node.FeedAxes.GetValueOrDefault(field)).Distinct().ToArray();
+            if (links is [string link]) commonFeeds.Add(field, link);
+        }
+
+        long nextNumber = firstNumber ?? (previous.Count > 0 ? previous.Keys.Min() : (long)numbers.Append(0).Max() + 1);
         if (nextNumber <= 0) throw Error("firstNumber", "expected a positive tool number");
         var reserved = new HashSet<int>();
         foreach (var row in rows.EnumerateArray())
@@ -53,8 +68,6 @@ internal static class KinematicTurretRows
                         n.ValueKind == JsonValueKind.Number && n.TryGetInt32(out int explicitNumber))
                         reserved.Add(explicitNumber);
 
-        var result = JsonNode.Parse(definition.GetRawText())!.AsObject();
-        var nodes = result["nodes"]!.AsArray();
         var basis = KinematicXml.Basis(axis);
         var added = new List<string>();
         int rowIndex = 0;
@@ -105,10 +118,17 @@ internal static class KinematicTurretRows
                 if (axisValue < 0 || axisValue >= stations)
                     throw Error(socketPath + ".axisValue", "expected a valid station index for the turret axis");
 
+                var prior = previous.GetValueOrDefault((int)number);
                 string id = KinematicTree.ReadText(socket.GetValueOrDefault("id"), socketPath + ".id",
-                    FormattableString.Invariant($"{axis.Id}Socket{number}"));
+                    prior?["id"]?.GetValue<string>() ?? FormattableString.Invariant($"{axis.Id}Socket{number}"));
+                if (oldSockets.TryGetValue(id, out var oldSocket) && oldSocket.Number != number)
+                    throw Error(socketPath + ".id", $"'{id}' belongs to existing tool number {oldSocket.Number}");
                 // MM19 rotates the mapped legacy translation (-radius, horizontalDelta, overhang).
-                double angle = Math.IEEERemainder(start, 360) + i * pitch;
+                // A replacement row can occupy only a subset of the existing stations.
+                // Turn each selected socket back by the actual indexed displacement.
+                double angle = replaceExisting && fields["startOffsetAngle"].ValueKind == JsonValueKind.Undefined &&
+                    fields["invertOrder"].ValueKind == JsonValueKind.Undefined
+                    ? -axis.Displacement(axisValue) : Math.IEEERemainder(start, 360) + i * pitch;
                 double x = -(radius + (i % 2 == 1 ? evenOffset : 0));
                 var ringFrame = KinematicPoses.Multiply(basis, Orientation([0, 0, angle]));
                 var local = Rotation(socket.GetValueOrDefault("rotation"), socketPath + ".rotation", rowRotation);
@@ -119,19 +139,30 @@ internal static class KinematicTurretRows
                     ringFrame[4] * x + ringFrame[5] * horizontal + ringFrame[6] * overhang,
                     ringFrame[8] * x + ringFrame[9] * horizontal + ringFrame[10] * overhang
                 };
-                var tool = new JsonObject
+                var tool = prior ?? new JsonObject();
+                tool["id"] = id;
+                tool["parent"] = axis.Id;
+                tool["kind"] = "tool";
+                tool["number"] = (int)number;
+                tool["channel"] = axis.Channel;
+                tool["toolAxis"] = axis.Id;
+                tool["toolAxisValue"] = (int)axisValue;
+                tool["origin"] = JsonSerializer.SerializeToNode(origin);
+                tool["rotation"] = JsonSerializer.SerializeToNode(Euler(toolFrame));
+                if (HolderFields.Any(field => socket.GetValueOrDefault(field).ValueKind != JsonValueKind.Undefined ||
+                    fields[field].ValueKind != JsonValueKind.Undefined))
                 {
-                    ["id"] = id, ["parent"] = axis.Id, ["kind"] = "tool", ["number"] = (int)number,
-                    ["channel"] = axis.Channel, ["toolAxis"] = axis.Id, ["toolAxisValue"] = (int)axisValue,
-                    ["origin"] = JsonSerializer.SerializeToNode(origin),
-                    ["rotation"] = JsonSerializer.SerializeToNode(Euler(toolFrame))
-                };
-                foreach (string field in HolderFields)
-                {
-                    var value = socket.GetValueOrDefault(field);
-                    if (value.ValueKind == JsonValueKind.Undefined) value = fields[field];
-                    Copy(tool, field, value);
+                    // The holder class, tool type and applications must describe a compatible set.
+                    foreach (string field in HolderFields)
+                    {
+                        tool.Remove(field);
+                        var value = socket.GetValueOrDefault(field);
+                        if (value.ValueKind == JsonValueKind.Undefined) value = fields[field];
+                        Copy(tool, field, value);
+                    }
                 }
+                if (prior == null)
+                    foreach (var (field, link) in commonFeeds) tool[field] = link;
                 foreach (var (field, value) in feeds) Copy(tool, field, value);
                 nodes.Add(tool);
                 added.Add(id);
@@ -141,6 +172,23 @@ internal static class KinematicTurretRows
         var generated = JsonSerializer.SerializeToElement(result);
         _ = KinematicTree.ForPreview(generated);
         return new { schema = "mm.turret-rows/1", definition = generated, added };
+    }
+
+    private static Dictionary<int, JsonObject> RemoveSockets(JsonArray nodes,
+        IReadOnlyDictionary<string, KinematicNode> oldSockets)
+    {
+        var previous = new Dictionary<int, JsonObject>();
+        if (oldSockets.Count == 0) return previous;
+
+        for (int i = nodes.Count - 1; i >= 0; i--)
+        {
+            var node = nodes[i]!.AsObject();
+            if (!oldSockets.TryGetValue(node["id"]!.GetValue<string>(), out var oldSocket)) continue;
+            if (oldSocket.Number > 0 && !previous.TryAdd(oldSocket.Number, node))
+                throw Error("replaceExisting", $"multiple existing sockets use tool number {oldSocket.Number}");
+            nodes.RemoveAt(i);
+        }
+        return previous;
     }
 
     private static void Copy(JsonObject target, string field, JsonElement value)

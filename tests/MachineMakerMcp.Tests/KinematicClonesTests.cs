@@ -7,6 +7,47 @@ namespace MachineMakerMcp.Tests;
 public sealed class KinematicClonesTests
 {
     [Fact]
+    public async Task MovingBranchSharesFeedButHasItsOwnSpindleAndLocalCopyOfTheModel()
+    {
+        var mesh = new KinematicSolidMesh();
+        mesh.Box([0,0,0], [1,2,3]);
+        var bytes = mesh.Encode([0.3,0.5,0.8], default);
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".osd");
+        await File.WriteAllBytesAsync(path, bytes);
+        var image = new { path, sha256 = OsdTools.Hash(bytes) };
+        var nodes = new object[]
+        {
+            new { kind = "base", id = "Base" },
+            new { kind = "linear", id = "Slide", parent = "Base", address = "X", min = 0, max = 60,
+                direction = new[]{1,0,0}, origin = new[]{20,0,0}, image },
+            new { kind = "rotary", id = "Spindle", parent = "Slide", address = "C", unlimited = true,
+                direction = new[]{0,0,1} }
+        };
+        using var source = JsonDocument.Parse(await OsdTools.CreateKinematicDraft(
+            JsonSerializer.SerializeToElement(new { name = "Pair", nodes })));
+        var template = new { path = source.RootElement.GetProperty("path").GetString(),
+            sha256 = source.RootElement.GetProperty("sourceSha256").GetString() };
+        var edits = new[] { new { op = "clone", id = "Slide", count = 1, reuseImages = true,
+            axes = new[] { new { Slide = "shared", Spindle = new { parameter = "OtherC", address = "C2" } } } } };
+        var definition = JsonSerializer.SerializeToElement(new { name = "Shared feed", template,
+            images = new { Slide = image }, edits });
+        using var draft = JsonDocument.Parse(await OsdTools.CreateKinematicDraft(definition));
+        var xml = XDocument.Load(draft.RootElement.GetProperty("path").GetString()!);
+        var schema = xml.Descendants("Schema").Single();
+        Assert.Equal("SlidePos", Value(Child(schema, "Slide_1").Element("ParameterName")!));
+        Assert.Equal("OtherC", Value(Child(Child(schema, "Slide_1"), "Spindle_1").Element("ParameterName")!));
+        Assert.Equal(3, xml.Descendants("MachineStateParameters").Single().Elements().Count());
+        var copyPath = Path.Combine(draft.RootElement.GetProperty("folder").GetString()!, "Images", "Slide_1.osd");
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(copyPath));
+        using var preview = JsonDocument.Parse(await OsdTools.PreviewKinematicTemplate(definition,
+            JsonSerializer.SerializeToElement(new { X = 5, C2 = 30 })));
+        var poses = preview.RootElement.GetProperty("nodes").EnumerateArray().ToDictionary(n => n.GetProperty("id").GetString()!);
+        Assert.Equal(-25, poses["Slide_1"].GetProperty("coordinatesMm")[0].GetDouble(), 7);
+        Assert.Equal(0, poses["Spindle"].GetProperty("position").GetDouble());
+        Assert.Equal(30, poses["Spindle_1"].GetProperty("position").GetDouble());
+    }
+
+    [Fact]
     public void ClonesStaticBranchAroundItsNativeCenterAndRemapsHolders()
     {
         var schema = XElement.Parse("""
