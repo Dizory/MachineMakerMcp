@@ -111,7 +111,24 @@ internal static partial class KinematicTemplateEditor
                     continue;
                 }
                 if (KinematicLatheConnectors.IsConnectorAttribute(e, a)) continue;
+                if (a.Name == "IsMechanismSelectorConnector" && a.Value == "True" && Type(e) == "TMachineNode" &&
+                    e.Ancestors().Contains(machine.Element("Schema")!) &&
+                    e.Elements("SCType").Count(child => Type(child) == "TCaseNode") == 1) continue;
                 if (KinematicFloor.IsActivation(e, a)) continue;
+                if (a.Name == "SelectorMehansismBaseIDs" && Type(e) == "TCaseNode" &&
+                    e.Ancestors().Contains(machine.Element("Schema")!) &&
+                    a.Value.Split(',').SequenceEqual(e.Elements("SCType").Where(child =>
+                        KinematicEquipment.NativeFamily(Metadata(child, "MechanismType")) != null).Select(Id)))
+                    continue;
+                if ((a.Name == "IsMultiToolBlockNode" || a.Name == "IsToolBlockNode") &&
+                    a.Value == "True" && Type(e) == "TMachineAxis" &&
+                    e.Element("AxisType") == null && e.Ancestors().Contains(machine.Element("Schema")!)) continue;
+                if (e.Name == "Group" && Type(e.Parent!) == "TMachineStateParameter" &&
+                    e.Parent?.Parent == machine.Element("MachineStateParameters") &&
+                    (string?)e.Attribute("IsClamp") == "True" &&
+                    (a.Name == "IsClamp" || a.Name == "DefaultClampID" &&
+                     int.TryParse(a.Value, NumberStyles.None, CultureInfo.InvariantCulture, out int clampId) && clampId >= 0))
+                    continue;
                 if (a.Name == "DefaultValue" && key is "LineColor" or "TextColor" &&
                     Type(e) == "String" && e.Parent?.Parent is { } drawing && Id(drawing) == "DrawingDimensions" &&
                     Regex.IsMatch(a.Value, @"\A#[0-9A-Fa-f]{6}\z")) continue;
@@ -125,9 +142,16 @@ internal static partial class KinematicTemplateEditor
                 if (a.Name.Namespace != XNamespace.None || !Attributes.Contains(a.Name.LocalName) || !Literal().IsMatch(a.Value))
                     throw new McpException(Error);
             }
+            string? nativeFamily = key is "MechanismType" or "MechanismFamily" && e.Parent != null
+                ? KinematicEquipment.NativeFamily(Metadata(e.Parent, "MechanismType")) : null;
+            bool nativeMount = nativeFamily != null && KinematicChuckSettings.IsEquipmentMount(e.Parent!) &&
+                nativeFamily == Metadata(e.Parent!, "MechanismFamily") && Guid.TryParseExact(Metadata(e.Parent!, "MechanismGuid"), "D", out _) &&
+                e.Parent!.Parent is { } selector && Type(selector) == "TCaseNode" &&
+                ((string?)selector.Attribute("SelectorMehansismBaseIDs"))?.Split(',').Contains(Id(e.Parent)) == true;
             if (key == "MechanismType" && (string?)e.Attribute("DefaultValue") is not
-                ("MillingMachine" or "LatheMillingMachine" or "SwissType2FBMachine") ||
-                key == "MechanismFamily" && (string?)e.Attribute("DefaultValue") != "CNCMachine")
+                ("MillingMachine" or "LatheMillingMachine" or "SwissType2FBMachine") &&
+                !((string?)e.Attribute("DefaultValue") == "MachineEquipment" && KinematicChuckSettings.IsEquipmentMount(e.Parent!)) && !nativeMount ||
+                key == "MechanismFamily" && (string?)e.Attribute("DefaultValue") != "CNCMachine" && !nativeMount)
                 throw new McpException(Error);
         }
         if (doc.DescendantNodes().OfType<XProcessingInstruction>().Any() || doc.DocumentType != null)
@@ -136,6 +160,10 @@ internal static partial class KinematicTemplateEditor
             machine.Element("Schema")!.Descendants("AxisX1").SelectMany(e => e.Elements("ImageFile")).Count() != 1)
             throw new McpException(Error);
         return machine;
+
+        static string? Metadata(XElement element, string id) =>
+            element.Elements("SCType").Where(child => Id(child) == id).Take(2).ToArray() is [var field]
+                ? (string?)field.Attribute("DefaultValue") : null;
     }
 
     private static bool StandardAttribute(string key, string value) => key switch

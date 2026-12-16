@@ -14,6 +14,7 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
     internal KinematicLaw? Law { get; init; }
     internal string? OutputAddress { get; init; }
     internal double? XmlTolerance { get; init; }
+    private string? RatioUnit { get; init; }
     internal KinematicDrive? Previous { get; init; }
     internal bool Nonlinear => Law != null || Previous != null;
     internal double Minimum { get; init; }
@@ -62,7 +63,7 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
     {
         if (input.ValueKind == JsonValueKind.Undefined) return null;
         string path = context + ".drive";
-        var fields = KinematicTree.Fields(input, path, "source", "ratio", "offset", "law", "outputAddress", "xmlTolerance");
+        var fields = KinematicTree.Fields(input, path, "source", "ratio", "offset", "law", "outputAddress", "xmlTolerance", "ratioUnit");
         foreach (var key in new[] { "address", "parameterId", "home", "design", "channel", "scale", "control",
                      "increment", "hasBrake", "stations", "priority", "order", "rapidFeed", "supportShortestPathRotation" })
             if (node[key].ValueKind != JsonValueKind.Undefined)
@@ -77,7 +78,7 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
             throw Error(path, "xmlTolerance requires a positive tolerance and no outputAddress");
         if (fields["law"].ValueKind != JsonValueKind.Undefined)
         {
-            if (fields["ratio"].ValueKind != JsonValueKind.Undefined || fields["offset"].ValueKind != JsonValueKind.Undefined)
+            if (fields["ratioUnit"].ValueKind != JsonValueKind.Undefined || fields["ratio"].ValueKind != JsonValueKind.Undefined || fields["offset"].ValueKind != JsonValueKind.Undefined)
                 throw Error(path, "use either law or ratio and offset");
             var law = KinematicLaw.Parse(fields["law"], path + ".law");
             return new(source, 1, 0) { Law = law,
@@ -87,7 +88,9 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
         if ((float)ratio == 0) throw Error(path, "expected a nonzero ratio within the MachineCore range");
         var offset = fields["offset"].ValueKind == JsonValueKind.Undefined ? 0
             : KinematicSettings.Number(fields["offset"], path + ".offset");
-        return new(source, ratio, offset) { OutputAddress = address, XmlTolerance = tolerance };
+        string? unit = fields["ratioUnit"].ValueKind == JsonValueKind.Undefined ? null :
+            KinematicTree.ReadText(fields["ratioUnit"], path + ".ratioUnit");
+        return new(source, ratio, offset) { OutputAddress = address, XmlTolerance = tolerance, RatioUnit = unit };
     }
 
     internal static KinematicNode[] Resolve(KinematicNode[] ordered, Dictionary<string, KinematicNode> authored)
@@ -105,8 +108,9 @@ internal sealed record KinematicDrive(string Source, double Ratio, double Offset
                 pending.Push(current);
                 var sourceId = current.Drive!.Source;
                 if (!authored.TryGetValue(sourceId, out var source) || source.Id != sourceId || !source.IsMotion ||
-                    current.Drive.Law == null && source.Kind != current.Kind)
-                    throw Error(current.Id, "source must be an axis, mixed axis kinds require a law");
+                    current.Drive.Law == null && current.Drive.RatioUnit != (source.Kind == current.Kind ? null :
+                        source.Kind == "linear" ? "degPerMm" : "mmPerDeg"))
+                    throw Error(current.Id, "source must be an axis, mixed axis kinds require a law or an explicit ratioUnit (degPerMm or mmPerDeg)");
                 current = source;
             }
             while (pending.TryPop(out var follower))

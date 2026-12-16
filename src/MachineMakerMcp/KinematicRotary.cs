@@ -102,7 +102,7 @@ internal static class KinematicRotary
         }
     }
 
-    private static void AppendTerm(List<KinematicRotaryJoint> joints, double[] axis,
+    internal static void AppendTerm(List<KinematicRotaryJoint> joints, double[] axis,
         KinematicHarmonic term, int repeats)
     {
         double amplitude = double.Hypot(term.Sine, term.Cosine);

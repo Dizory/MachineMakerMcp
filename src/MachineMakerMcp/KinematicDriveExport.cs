@@ -119,8 +119,12 @@ internal static class KinematicDriveExport
                 double[] direction = scale < 0 ? normal.Select(x => -x).ToArray() : normal;
                 scale = Math.Abs(scale);
                 var rotation = MakeRotation(root, scale);
+                var originOffset = index == 1 && node.OriginExpressions != null
+                    ? Enumerable.Range(0, 3).Select(i => (node.OriginOffset?[i] ?? 0) + (origin[i] - node.Origin[i])).ToArray()
+                    : null;
                 Add(node with { Id = id, Parent = parent, Kind = "rotary", Drive = rotation,
                     Direction = direction, Origin = origin, OriginExpressions = index == 1 ? node.OriginExpressions : null,
+                    OriginOffset = originOffset,
                     Home = scale * root.Home, Design = scale * root.Design, Image = null });
                 parent = id;
             }

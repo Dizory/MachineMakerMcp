@@ -85,7 +85,7 @@ builder.Services.AddMcpServer(options =>
         "Для подвижных кулачков задайте dimensions.jawTravel. Для отдельного патрона используйте generate_lathe_chuck. " +
         "Для инструментальной плиты используйте generate_tool_block, для стола с люлькой generate_workpiece_positioner. " +
         "Для монтажа ветви с OSD в копию XML завершите edits операцией mount с parent и branch. " +
-        "Последовательного робота задайте через generate_robot_layout. Для команд панели передайте robotInput в предпросмотр и проверки CH. " +
+        "Последовательного робота задайте через generate_robot_layout. Для согласованных поз робота, рельса и позиционера используйте solve_robot_layout_path, для захвата — generate_parallel_gripper. Для команд панели передайте robotInput в предпросмотр и проверки CH. " +
         "Заменить штатные гнёзда одного револьвера можно через replaceExisting=true. " +
         "Для подвижных копий с общими адресами используйте clone с axes=shared или linkedCopies для одной оси без потомков. " +
         "Маршрут конвейера читайте через inspect_sectional_conveyor, новый комплект создавайте через create_sectional_conveyor. " +
@@ -94,9 +94,9 @@ builder.Services.AddMcpServer(options =>
         "для съёмного узла equipment, для ведомой оси drive. При editorReady=true MCP повторно читает XML и проверяет его структуру и SchemeContentHash без запуска редактора. " +
         "Для составной CH задайте generateCh=true и chMaxHulls от 1 до 64. Для составной головки вызовите generate_multi_head. " +
         "Для сборки ячейки используйте assemble_kinematic_cell, для проволочного станка generate_wire_edm_geometry. " +
-        "Для подбора осей используйте solve_kinematic_pose или solve_kinematic_path, для Delta вызовите solve_delta_kinematics. Для нескольких замыканий используйте solve_closed_kinematics, для XML с одним ведущим адресом — compile_kinematic_linkage. " +
+        "Для подбора осей используйте solve_kinematic_pose или solve_kinematic_path, для Delta вызовите solve_delta_kinematics. Для нескольких замыканий используйте solve_closed_kinematics, для XML с одним ведущим адресом — compile_kinematic_linkage, с 2–4 независимыми адресами — compile_multi_input_linkage. " +
         "Настройки станка описаны в list_machine_settings. Проверки держателей выполняют validate_lathe_kinematics и validate_milling_kinematics. Для наладки оси по опорам вызовите align_kinematic_axis. Движение грузов считает preview_conveyor_motion. Отчёт с проекциями создаёт create_kinematic_report. " +
-        "Для редактирования XML с локальными OSD и CH вызовите reopen_kinematic_draft с SHA-256 и передайте draftArguments в create_kinematic_draft. Для чтения только XML используйте inspect_kinematic_template. Для штатной компоновки используйте inspect_standard_template. " +
+        "Для переноса отдельных параметров осей из копии MM19 используйте transfer_editor_axis_edits. Для редактирования XML с локальными OSD и CH вызовите reopen_kinematic_draft с SHA-256 и передайте draftArguments в create_kinematic_draft. Для чтения только XML используйте inspect_kinematic_template. Для штатной компоновки используйте inspect_standard_template. " +
         "Проверьте позу явного XML после правок в preview_kinematic_template. Для смены активной оснастки задайте equipmentSelections. " +
         "Передайте полученный template и привязки images в create_kinematic_draft. Явное дерево меняйте через definition.edits, каналы через submachines. " +
         "У штатного класса смотрите properties. Для изменения структуры вызовите inspect_standard_template с expand=true. " +

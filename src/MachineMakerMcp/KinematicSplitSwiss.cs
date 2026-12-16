@@ -8,6 +8,10 @@ namespace MachineMakerMcp;
 
 public static partial class OsdTools
 {
+    internal const string SplitEditorWarning = "В MM19 явное дерево может открыться в режиме Milling. " +
+        "При сохранении могут исчезнуть SubMachinesList и исходная группа LatheMilling. " +
+        "Редактируйте копию. Для переноса параметров осей в исходную схему используйте transfer_editor_axis_edits.";
+
     [McpServerTool(Name = "generate_split_swiss_layout", ReadOnly = true, Destructive = false, Idempotent = true),
      Description("Генерирует явную двухканальную Swiss-компоновку по мотивам Type A (X2 - Y). " +
         "Режим independent создаёт отдельные управляемые B1 и B2. В manual прямая часть неподвижна, обратная имеет ручную B 0–90°. " +
@@ -65,7 +69,7 @@ internal static class KinematicSplitSwiss
         return new
         {
             schema = "mm.split-swiss-layout/1", mode, nativeSwissTemplate = false, camVerified = false,
-            toolGroups = new { direct, reverse }, definition, draftArguments = new { definition }
+            editorWarning = OsdTools.SplitEditorWarning, toolGroups = new { direct, reverse }, definition, draftArguments = new { definition }
         };
 
         object Group(JsonElement value, string key, string id, int channel, string spindle, string z,

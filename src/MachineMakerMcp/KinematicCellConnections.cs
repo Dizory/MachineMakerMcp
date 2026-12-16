@@ -8,7 +8,7 @@ internal static partial class KinematicCell
     internal const string ModuleContract =
         "Массив {namespace,definition,addresses,parent?,mount?,origin?,rotation?,connectors?,connection?}. " +
         "addresses отображает каждый адрес модуля в адрес ячейки. parent — ID узла ячейки, mount — локальный ID, по умолчанию Base. " +
-        "connectors:[{id,node,kind:head|positioner|rail|fixture|generic,role:in|out}]. " +
+        "connectors:[{id,node,kind:head|gripper|positioner|rail|fixture|generic,role:in|out}]. " +
         "Вместо parent и mount можно задать connection:{host:'namespace:connector',mount:'локальный вход'}. " +
         "origin в мм, rotation XYZ в градусах.";
 
@@ -74,7 +74,7 @@ internal static partial class KinematicCell
                 string id = Read("id"), node = Read("node"), kind = Read("kind"), role = Read("role");
                 KinematicTree.CheckId(id, prefix + ".connector.id");
                 if (!portIds.Add(id) || !byId.TryGetValue(node, out var owner) || owner.Kind is "tool" or "workpiece" ||
-                    kind is not ("head" or "positioner" or "rail" or "fixture" or "generic") || role is not ("in" or "out"))
+                    kind is not ("head" or "gripper" or "positioner" or "rail" or "fixture" or "generic") || role is not ("in" or "out"))
                     throw Error(prefix + ": invalid or duplicate connector " + id);
                 if (role == "in" && (tree.Equipment.IsInactive(node) || !IsFixedMount(node, byId)))
                     throw Error(prefix + ": input connector " + id + " requires an active fixed chain with numeric offsets");

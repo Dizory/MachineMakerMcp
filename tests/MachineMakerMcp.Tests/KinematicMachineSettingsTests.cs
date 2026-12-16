@@ -17,14 +17,17 @@ public sealed class KinematicMachineSettingsTests
           {"id":"Head","kind":"tool","parent":"AxisX","number":1},
           {"id":"Chuck","kind":"workpiece","parent":"Base","number":1}],
         "machineSettings":{
-          "assembly":{"developer":"MCP"},
+          "assembly":{"developer":"MCP","priority":900,"reordering":"ToolChanges"},
+          "toolFrame":{"format":"Quaternion","machineStateFlags":true,"contactNormal":false},
+          "radiusCompensation":{"normalApproach":true,"sharpCornerDeg":135},
           "arcs":{"xy":true,"zx":true,"division":"Quadrants","minLengthMm":0.1,"maxRadiusMm":250,"reorientation":"rmBaseCS"},
           "interpolation":{"polar":true,"cncPolar":true,"cylindrical":true,"cncCylindrical":false,"startFromC0":true},
           "tcpm":{"available":true,"defaultOn":false,"workpieceZero":true},
           "indexed5Axis":{"toolTip":true,"coordinateAxes":false},
           "origins":{"first":54,"step":1,"prefix":"G"},
           "localCS":{"positioning":"Turn","sequence":"ZYX","degrees":true},
-          "simulation":{"toolChange":true,"revolutionBodies":false},
+          "simulation":{"toolChange":true,"revolutionBodies":false,"gougeToleranceMm":0.04,"method":"smSolid",
+              "resolution":"srHigh","checkSpindleDirection":true,"activePartOnly":false},
           "coolants":[{"number":1,"supported":true,"name":"Water","switchTime":0.5},{"number":20,"supported":false}]
         }}
         """);
@@ -44,6 +47,10 @@ public sealed class KinematicMachineSettingsTests
         Assert.Equal("1.5", (string?)saved.Descendants("SwitchTime").Single().Attribute("DefaultValue"));
         Assert.Equal("Water", (string?)saved.Descendants("TubeName").Single().Attribute("DefaultValue"));
         Assert.True(XNode.DeepEquals(xml.Descendants("ControlData").Single(),saved.Descendants("ControlData").Single()));
+        Assert.True(XNode.DeepEquals(xml.Descendants("Simulation").Single(),saved.Descendants("Simulation").Single()));
+        Assert.Equal("srHigh", (string?)saved.Descendants("Simulation_Resolution").Single().Attribute("DefaultValue"));
+        edits["machineSettings"] = JsonNode.Parse("""{"radiusCompensation":{"sharpCornerDeg":181}}""");
+        await Assert.ThrowsAsync<McpException>(() => OsdTools.CreateKinematicDraft(JsonSerializer.SerializeToElement(edits)));
         edits["machineSettings"] = JsonNode.Parse("""{"arcs":{"maxRadiusMm":0}}""");
         await Assert.ThrowsAsync<McpException>(() => OsdTools.CreateKinematicDraft(JsonSerializer.SerializeToElement(edits)));
     }

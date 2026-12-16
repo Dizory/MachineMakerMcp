@@ -9,12 +9,20 @@ namespace MachineMakerMcp;
 internal sealed class KinematicEquipment
 {
     private sealed record Selector(string Connector, string Id, string ActiveNode,
-        string EmptyNode, KinematicNode[] Branches);
+        string EmptyNode, KinematicNode[] Branches, string Mechanism);
 
     private readonly List<Selector> selectors = [];
     private readonly HashSet<string> inactive = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> positionerTables = new(StringComparer.Ordinal);
 
     internal bool IsInactive(string nodeId) => inactive.Contains(nodeId);
+    internal string? PositionerTable(string workpieceId) => positionerTables.GetValueOrDefault(workpieceId);
+    internal static string? NativeFamily(string? mechanism) => mechanism switch
+    {
+        "MultiToolHead" => "MachineEquipment",
+        "RotaryTable1Axis" or "RotaryTable2Axes" => "RotaryPositioner",
+        _ => null
+    };
 
     internal static KinematicEquipment Parse(KinematicTree tree, JsonElement definition)
     {
@@ -35,7 +43,10 @@ internal sealed class KinematicEquipment
         foreach (var entry in entries.EnumerateArray())
         {
             string path = $"equipment[{index++}]";
-            var fields = KinematicTree.Fields(entry, path, "connector", "selector", "activeNode", "emptyNode", "branches");
+            var fields = KinematicTree.Fields(entry, path, "connector", "selector", "activeNode", "emptyNode", "branches", "mechanism");
+            string mechanism = KinematicTree.ReadText(fields["mechanism"], path + ".mechanism", "MachineEquipment");
+            if (mechanism != "MachineEquipment" && NativeFamily(mechanism) == null)
+                throw Error(path + ".mechanism", "unknown equipment mechanism");
             string Read(string property) => KinematicTree.ReadText(fields[property], path + "." + property);
             string NewId(string property)
             {
@@ -67,11 +78,29 @@ internal sealed class KinematicEquipment
                     throw Error(branchPath, "equipment mounting coordinates must be explicit numbers");
                 if (!branchStates.TryAdd(id, id != active))
                     throw Error(branchPath, $"duplicate branch '{id}'");
+                if (mechanism == "MultiToolHead" &&
+                    tree.Nodes.Count(child => child.Parent == id && child.MultiToolBlock) != 1)
+                    throw Error(branchPath, "MultiToolHead requires one direct multiToolBlock child");
+                if (mechanism is "RotaryTable1Axis" or "RotaryTable2Axes")
+                {
+                    var table = RotaryChild(id);
+                    if (mechanism == "RotaryTable2Axes") table = RotaryChild(table.Id);
+                    var holders = tree.Nodes.Where(holder => holder.Kind == "workpiece" && holder.Parent is { } frame &&
+                        nodes[frame].Kind == "fixed" && nodes[frame].Parent == table.Id &&
+                        holder.OriginExpressions == null && nodes[frame].OriginExpressions == null).ToArray();
+                    if (holders is not [var workpiece] || !usedIds.Add("ConnectorBlock" + workpiece.Id))
+                        throw Error(branchPath, "positioner requires an unambiguous workpiece connector on the final axis");
+                    result.positionerTables.Add(workpiece.Id, table.Id);
+
+                    KinematicNode RotaryChild(string parent) => tree.Nodes.Where(child => child.Parent == parent &&
+                        child.Kind is "fixed" or "linear" or "rotary").ToArray() is [var child] &&
+                        child is { Kind: "rotary", Drive: null } ? child : throw Error(branchPath, "expected a single independent rotary child");
+                }
                 branches.Add(node);
             }
             if (active != empty && branches.All(branch => branch.Id != active))
                 throw Error(path + ".activeNode", "expected the empty node or a declared branch");
-            result.selectors.Add(new(connector, selector, active, empty, branches.ToArray()));
+            result.selectors.Add(new(connector, selector, active, empty, branches.ToArray(), mechanism));
         }
 
         // The nodes are parent-first, so an inactive outer branch masks every
@@ -99,6 +128,8 @@ internal sealed class KinematicEquipment
             var connector = elements[entry.Connector];
             var selector = Item(entry.Id, "TCaseNode", Value("ActiveNode", entry.ActiveNode),
                 Item(entry.EmptyNode, "TMachineNode"));
+            if (NativeFamily(entry.Mechanism) != null)
+                selector.SetAttributeValue("SelectorMehansismBaseIDs", string.Join(",", entry.Branches.Select(branch => branch.Id)));
             foreach (var branch in entry.Branches)
             {
                 var mount = elements[branch.Id];
@@ -112,7 +143,7 @@ internal sealed class KinematicEquipment
                 // Both representations describe the same pose. MachineCore chooses one based
                 // on the kind of equipment connector used to load the mechanism.
                 mount.AddFirst(
-                    Item("MechanismType", "String", new XAttribute("DefaultValue", "MachineEquipment")),
+                    Item("MechanismType", "String", new XAttribute("DefaultValue", entry.Mechanism)),
                     Item("MechanismGuid", "String", new XAttribute("DefaultValue", guid.ToString("D"))),
                     new XElement("TransformData", Value("X", p[0]), Value("Y", p[1]), Value("Z", p[2]),
                         Value("Rx", r[0]), Value("Ry", r[1]), Value("Rz", r[2])),
@@ -120,6 +151,12 @@ internal sealed class KinematicEquipment
                         new XElement("Translation", Value("X", p[0]), Value("Y", p[1]), Value("Z", p[2])),
                         new XElement("Rotation", Value("Convention", "EulerXYZ"),
                             Value("R1", r[0]), Value("R2", r[1]), Value("R3", r[2])))));
+                if (NativeFamily(entry.Mechanism) is { } family)
+                {
+                    mount.SetAttributeValue("Caption", branch.Id);
+                    mount.AddFirst(Item("MechanismFamily", "String", new XAttribute("DefaultValue", family)),
+                        Item("MechanismBrand", "String", new XAttribute("DefaultValue", "")));
+                }
                 selector.Add(mount);
             }
             connector.Add(selector);

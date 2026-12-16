@@ -15,6 +15,7 @@ public static partial class OsdTools
     public static string ListMachineSettings() => JsonSerializer.Serialize(new
     {
         schema = "mm.machine-settings/1", groups = KinematicMachineSettings.Groups,
+        chucks = new { selector = "mechanism", choices = KinematicChuckSettings.Planes },
         coolants = new { minNumber = 1, maxNumber = 20, fields = KinematicMachineSettings.Tube }
     }, JsonSerializerOptions.Web);
 }
@@ -39,7 +40,27 @@ internal static class KinematicMachineSettings
 
     internal static readonly Dictionary<string, Field[]> Groups = new(StringComparer.Ordinal)
     {
-        ["assembly"] = [new("developer", "Developer", "text")],
+        ["assembly"] =
+        [
+            new("developer", "Developer", "text"), new("priority", "Priority", "integer"),
+            new("reordering", "DefaultReordering", "enum", ["NoReorder", "ToolChanges", "SwissLathe"])
+        ],
+        ["radiusCompensation"] =
+        [
+            new("normalApproach", Control + "RadiusCompensationParams/NormalApproach"),
+            new("sharpCornerDeg", Control + "RadiusCompensationParams/SharpCorner", "angle")
+        ],
+        ["toolFrame"] =
+        [
+            new("format", Control + "ToolFrameOutput/Format", "enum",
+                ["NormalVector", "Quaternion", "EulerXYZ", "EulerXZY", "EulerYXZ", "EulerYZX", "EulerZXY",
+                "EulerZYX", "EulerXYX", "EulerXZX", "EulerYXY", "EulerYZY", "EulerZXZ", "EulerZYZ", "FixedABC",
+                "FixedXZY", "FixedYXZ", "FixedYZX", "FixedZXY", "FixedZYX", "FixedXYX", "FixedXZX", "FixedYXY",
+                "FixedYZY", "FixedZXZ", "FixedZYZ", "TwoAngAB", "TwoAngAC", "TwoAngBA", "TwoAngBC",
+                "AxisAngleRad", "AxisAngleDeg"]),
+            new("machineStateFlags", Control + "ToolFrameOutput/SetMachineStateFlags"),
+            new("contactNormal", Control + "ToolFrameOutput/SetContactNormal")
+        ],
         ["arcs"] =
         [
             new("enabled", Control + "UseArc"), new("xy", Control + "UseArcInXY"),
@@ -47,6 +68,7 @@ internal static class KinematicMachineSettings
             new("division", Control + "CirclesDivision", "enum", ["Halves", "Quadrants", "DoNotBreak"]),
             new("minLengthMm", Control + "MinArcLength", "nonnegative"),
             new("maxRadiusMm", Control + "MaxArcRadius", "positive"),
+            new("middleOrientation", Spatial + "ConsiderMiddleOrient"),
             new("spatial", Spatial + "Supported"), new("minDistanceMm", Spatial + "MinDistance", "nonnegative"),
             new("reorientation", Spatial + "ReorientationMode", "enum", ["rmPath", "rmBaseCS"])
         ],
@@ -84,7 +106,21 @@ internal static class KinematicMachineSettings
             new("prefix", Origin + "Prefix", "text"), new("first", Origin + "InitialNum", "integer"),
             new("step", Origin + "IncStep", "integer"), new("newForPart", Origin + "CreateNewOriginForPart")
         ],
-        ["simulation"] = [new("toolChange", "SimulateToolChange"), new("revolutionBodies", "Simulation/RevBodySim")]
+        ["robot"] =
+        [
+            new("wristToleranceDeg", Control + "Singularities/Wrist", "nonnegative"),
+            new("redundantAxis", Control + "RedundantAxis", "enum", ["None", "KukaLBRiiwa", "NITIProgress", "NITIProgress3"]),
+            new("swapToolAndWorkpieceFrames", Control + "ToolFrameOutput/SwapToolAndWorkpieceFrames")
+        ],
+        ["simulation"] =
+        [
+            new("toolChange", "SimulateToolChange"), new("revolutionBodies", "Simulation/RevBodySim"),
+            new("method", "Simulation/Simulation_Method", "enum", ["smSolid", "smVoxel", "smVoxel5d"]),
+            new("resolution", "Simulation/Simulation_Resolution", "enum", ["srLow", "srStandard", "srHigh"]),
+            new("gougeToleranceMm", "Simulation/GougeDetectionTolerance", "positive"),
+            new("checkSpindleDirection", "Simulation/CheckSpindleDirection"),
+            new("activePartOnly", "Simulation/ShowActivePartOnly")
+        ]
     };
 
     internal static readonly Field[] Tube =
@@ -95,10 +131,14 @@ internal static class KinematicMachineSettings
     internal static void Apply(XElement machine, JsonElement input)
     {
         if (input.ValueKind == JsonValueKind.Undefined) return;
-        var groups = KinematicTree.Fields(input, "machineSettings", [.. Groups.Keys, "coolants"]);
+        var groups = KinematicTree.Fields(input, "machineSettings", [.. Groups.Keys, "coolants", "chucks"]);
         foreach (var (group, fields) in Groups)
             if (groups[group].ValueKind != JsonValueKind.Undefined)
+            {
+                if (group == "robot" && !KinematicAssembly.IsRobot(machine)) throw Invalid(group);
                 Write(machine, groups[group], group, fields);
+            }
+        KinematicChuckSettings.Apply(machine, groups["chucks"]);
         if (groups["coolants"] is not { ValueKind: not JsonValueKind.Undefined } coolants) return;
         if (coolants.ValueKind != JsonValueKind.Array || coolants.GetArrayLength() is < 1 or > 20)
             throw Invalid("coolants");
@@ -132,6 +172,8 @@ internal static class KinematicMachineSettings
                     value.GetString()!,
                 "text" when value.ValueKind == JsonValueKind.String && value.GetString()!.Length <= 128 =>
                     KinematicTree.ReadText(value, name),
+                "angle" when value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var angle) &&
+                    angle is >= 0 and <= 180 => angle.ToString("R", CultureInfo.InvariantCulture),
                 "positive" or "nonnegative" when value.ValueKind == JsonValueKind.Number &&
                     value.TryGetDouble(out var number) && float.IsFinite((float)number) &&
                     (field.Kind == "positive" ? (float)number > 0 : number >= 0) => number.ToString("R", CultureInfo.InvariantCulture),
@@ -153,9 +195,12 @@ internal static class KinematicMachineSettings
         var result = new Dictionary<string, object>();
         foreach (var (group, fields) in Groups)
         {
+            if (group == "robot" && !KinematicAssembly.IsRobot(machine)) continue;
             var values = Read(machine, fields);
             if (values.Count > 0) result.Add(group, values);
         }
+        var chucks = KinematicChuckSettings.Describe(machine);
+        if (chucks.Length > 0) result["chucks"] = chucks;
         var tubes = new List<Dictionary<string, object>>();
         for (int number = 1; number <= 20; number++)
         {
@@ -183,6 +228,8 @@ internal static class KinematicMachineSettings
                 "integer" when int.TryParse(raw.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) => n,
                 "text" when !string.IsNullOrWhiteSpace(raw.Value) && raw.Value.Length <= 128 => raw.Value,
                 "enum" when field.Choices!.Contains(raw.Value) => raw.Value,
+                "angle" when double.TryParse(raw.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var angle)
+                    && angle is >= 0 and <= 180 => angle,
                 "positive" or "nonnegative" when double.TryParse(raw.Value, NumberStyles.Float, CultureInfo.InvariantCulture,
                     out var d) && float.IsFinite((float)d) && (field.Kind == "positive" ? (float)d > 0 : d >= 0) => d,
                 _ => null

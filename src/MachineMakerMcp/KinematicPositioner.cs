@@ -22,7 +22,8 @@ public static partial class OsdTools
             "верх стенок проходит через центр наклона. Планшайба растёт вдоль table.direction. " +
             "Координаты holder заданы от центра верхнего торца планшайбы в мм, +Z вдоль оси планшайбы, rotation в градусах XYZ. " +
             "Для рабочего сочетания с существующим инструментом задайте submachine:{toolNode,id?,caption?,channel?,xAxis?,yAxis?,zAxis?}. " +
-            "Для двух осей создаётся SubMachine5x с r1Axis на люльке и r2Axis на планшайбе.")]
+            "Для двух осей создаётся SubMachine5x с r1Axis на люльке и r2Axis на планшайбе. " +
+            "native:true включает селектор с типом RotaryTable1Axis или RotaryTable2Axes.")]
         JsonElement setup,
         [Description("Явное definition с nodes. Без него возвращается самостоятельное дерево группы Milling.")]
         JsonElement? definition = null,
@@ -44,7 +45,14 @@ internal static class KinematicPositioner
     {
         token.ThrowIfCancellationRequested();
         KinematicTree.CheckId(id, "positioner.id");
-        var fields = KinematicTree.Fields(setup, "setup", "dimensions", "table", "cradle", "holder", "submachine");
+        var fields = KinematicTree.Fields(setup, "setup", "dimensions", "table", "cradle", "holder", "submachine", "native");
+        bool native = fields["native"].ValueKind switch
+        {
+            JsonValueKind.Undefined or JsonValueKind.False => false,
+            JsonValueKind.True => true,
+            _ => throw Error("setup.native ожидает логическое значение.")
+        };
+        removable |= native;
         bool hasCradle = fields["cradle"].ValueKind != JsonValueKind.Undefined;
         var dimensions = KinematicTree.Fields(fields["dimensions"], "setup.dimensions",
             "baseSize", "tableDiameter", "tableThickness", "cradleSize", "cradleWallThickness");
@@ -55,7 +63,7 @@ internal static class KinematicPositioner
         var baseModel = new KinematicSolidMesh();
         baseModel.Box([0, 0, baseSize[2] / 2], baseSize);
         var tableModel = new KinematicSolidMesh();
-        tableModel.Sleeve(diameter / 2, -thickness, 0);
+        tableModel.Sleeve(diameter / 2, native ? 0 : -thickness, native ? thickness : 0);
         KinematicSolidMesh? cradleModel = null;
         if (hasCradle)
         {
@@ -98,7 +106,8 @@ internal static class KinematicPositioner
             mounting = Node(id, "fixed", connector);
             GetArray(output, "equipment").Add(JsonSerializer.SerializeToNode(new
             {
-                connector, selector, emptyNode = empty, branches = new[] { id }, activeNode = id
+                connector, selector, emptyNode = empty, branches = new[] { id }, activeNode = id,
+                mechanism = native ? hasCradle ? "RotaryTable2Axes" : "RotaryTable1Axis" : "MachineEquipment"
             }));
         }
         nodes.Add(mounting);
@@ -157,21 +166,25 @@ internal static class KinematicPositioner
             var models = new List<object>(hasCradle ? 3 : 2);
             Save(mounting, baseModel, [0.36, 0.42, 0.48]);
             if (cradle != null) Save(cradle, cradleModel!, [0.54, 0.61, 0.67]);
-            Save(face, tableModel, [0.71, 0.75, 0.80]);
+            // MM19 restores a fixed number of joints on its rotary-table classes.
+            // The final joint owns the table image even though MCP also exposes a face frame.
+            Save(native ? table : face, tableModel, [0.71, 0.75, 0.80], native ? basis : null);
             token.ThrowIfCancellationRequested();
             return new
             {
                 schema = "mm.workpiece-positioner/1", folder = folder.Path, models,
                 branchRoot = id, workpieceNode = holderId,
-                cellConnectors = KinematicCell.GeneratorInlet(tree, parent, removable ? id + "Mount" : id, "positioner"),
+                recipe = new { setup, definition = source, id, parent, origin, rotation, removable },
+                cellConnectors = KinematicCell.GeneratorInlet(tree, parent, removable ? id + "Mount" : id, "positioner")
+                    .Append(new { id = "Fixture", node = faceId, kind = "fixture", role = "out" }).ToArray(),
                 rotaryAxes = hasCradle ? new[] { cradleId, tableId } : new[] { tableId },
                 draftArguments = new { definition = JsonSerializer.SerializeToElement(output) }
             };
 
-            void Save(JsonObject node, KinematicSolidMesh mesh, double[] color)
+            void Save(JsonObject node, KinematicSolidMesh mesh, double[] color, double[]? transform = null)
             {
                 string nodeId = node["id"]!.GetValue<string>();
-                var bytes = mesh.Encode(color, token);
+                var bytes = mesh.Encode(color, token, transform);
                 string file = nodeId + ".osd", path = Path.Combine(folder.Path, file);
                 string sha256 = OsdTools.Hash(bytes);
                 folder.Write(file, bytes, sha256);

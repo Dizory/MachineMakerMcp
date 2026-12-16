@@ -66,7 +66,7 @@ internal sealed class KinematicSolidMesh
         triangles.Add([a,c,d]);
     }
 
-    internal byte[] Encode(double[] color, CancellationToken token) =>
+    internal byte[] Encode(double[] color, CancellationToken token, double[]? transform = null) =>
         OsdMeshWriter.Encode(new OsdMesh(vertices.ToArray(), triangles.ToArray()),
-            [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1], "SprutCAM", color, token);
+            transform ?? [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1], "SprutCAM", color, token);
 }

@@ -175,11 +175,12 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
 
     private static KinematicNode ParseNode(JsonElement input, string context, IReadOnlyDictionary<string,double> dimensions, bool robot)
     {
-        var fields = Fields(input, context, "id", "parent", "kind", "origin", "direction",
+        var fields = Fields(input, context, "id", "parent", "kind", "origin", "originOffset", "direction",
             "address", "min", "max", "home", "design", "control", "channel", "number", "image",
             "spindleAxis", "holderType", "rotation", "toolType", "applications", "visibleWithTool", "increment", "hasBrake",
             "holderClass", "toolAxis", "externalSpindle", "scale", "parameterId", "unlimited",
             "stations", "toolAxisValue", "xAxis", "yAxis", "zAxis", "priority", "order", "rapidFeed",
+            "multiToolBlock", "toolBlock", "clampId",
             "defaultClampId", "inverseRotationDirection", "supportShortestPathRotation", "drive");
         string id = ReadText(fields["id"], context + ".id");
         CheckId(id, context + ".id");
@@ -209,6 +210,8 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
                 "direction" or "address" or "min" or "max" or "home" or "design" or "control"
                     or "increment" or "hasBrake" or "scale" or "parameterId" or "priority" or "order" or "rapidFeed" or "drive" => !axis,
                 "unlimited" or "stations" or "supportShortestPathRotation" => kind != "rotary",
+                "multiToolBlock" or "toolBlock" => kind != "fixed",
+                "clampId" => !axis || fields["drive"].ValueKind != JsonValueKind.Undefined,
                 "applications" or "toolType" or "holderClass" or "toolAxis" or "toolAxisValue" or "xAxis" or "yAxis" or "zAxis" => kind != "tool",
                 "externalSpindle" => kind != "workpiece",
                 "number" or "spindleAxis" or "holderType" or "defaultClampId" or "inverseRotationDirection" => !holder,
@@ -232,6 +235,19 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
                     : Real(originValue[j], context + ".origin");
         }
         else origin = Vector(originValue, context + ".origin", [0, 0, 0]);
+        var originOffset = fields["originOffset"].ValueKind == JsonValueKind.Undefined ? null :
+            Vector(fields["originOffset"], context + ".originOffset", [0, 0, 0]);
+        if (originOffset != null)
+        {
+            if (expressions == null)
+                throw Error(context + ".originOffset", "requires a parametric origin");
+            for (int i = 0; i < 3; i++)
+            {
+                origin[i] += originOffset[i];
+                if (!float.IsFinite((float)origin[i]))
+                    throw Error(context + ".originOffset", "effective origin exceeds the XML range");
+            }
+        }
         if (kind == "base" && origin.Any(v => v != 0))
             throw Error(context + ".origin", "use a fixed child for a base offset");
         var direction = Vector(fields["direction"], context + ".direction", axis ? null : [0, 0, 1]);
@@ -342,7 +358,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             ShortestPath = Has("supportShortestPathRotation") ? Flag("supportShortestPathRotation") : null,
             ExplicitChannel = Has("channel"), Drive = drive,
             HolderClass = holderClass, ExternalSpindle = external, Scale = scale, ParameterId = parameterId,
-            Unlimited = unlimited, OriginExpressions = expressions,
+            Unlimited = unlimited, OriginExpressions = expressions, OriginOffset = originOffset,
             ToolAxis = fields["toolAxis"].ValueKind == JsonValueKind.Undefined ? null :
                 ReadText(fields["toolAxis"], context + ".toolAxis"),
             ToolType = toolType,
@@ -351,7 +367,17 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
                 ? null : ReadText(fields["visibleWithTool"], context + ".visibleWithTool"),
             Increment = increment,
             HasBrake = hasBrake,
+            MultiToolBlock = Marker("multiToolBlock"),
+            ToolBlock = Marker("toolBlock"),
+            ClampId = Has("clampId") ? Integer(fields["clampId"], context + ".clampId", null, 0) : null,
             Rotation = Vector(fields["rotation"], context + ".rotation", [0,0,0])
+        };
+
+        bool Marker(string field) => fields[field].ValueKind switch
+        {
+            JsonValueKind.Undefined or JsonValueKind.False => false,
+            JsonValueKind.True => true,
+            _ => throw Error(context + "." + field, "expected a Boolean")
         };
     }
 
@@ -495,6 +521,7 @@ internal sealed record KinematicNode(string Id, string? Parent, string Kind, dou
     internal bool Unlimited { get; init; }
     internal bool ExternalSpindle { get; init; }
     internal string?[]? OriginExpressions { get; init; }
+    internal double[]? OriginOffset { get; init; }
     internal string HolderClass { get; init; } = "TToolHolderNode";
     internal string? ToolAxis { get; init; }
     internal string? HolderType { get; init; }
@@ -510,6 +537,9 @@ internal sealed record KinematicNode(string Id, string? Parent, string Kind, dou
     internal double? ToolAxisValue { get; init; }
     internal IReadOnlyDictionary<string,string> FeedAxes { get; init; } = new Dictionary<string,string>();
     internal int? DefaultClampId { get; init; }
+    internal bool MultiToolBlock { get; init; }
+    internal bool ToolBlock { get; init; }
+    internal int? ClampId { get; init; }
     internal bool? InverseRotation { get; init; }
     internal bool? ShortestPath { get; init; }
     internal bool ExplicitChannel { get; init; }

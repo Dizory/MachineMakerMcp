@@ -10,11 +10,11 @@ public static partial class OsdTools
 {
     private const string TreeContract =
         "Объект {name,group?,nodes,submachines?,machineDimensions?,collisionPairs?,equipment?,toolChange?,floorCS?,visual?,assembly?,drawingDimensions?,leads?,latheConnectors?,machineSettings?}. group: Milling (по умолчанию), Turning, MillTurn, Swiss, Robot, WireEDM. " +
-        "machineSettings — группы arcs, interpolation, tcpm, indexed5Axis, localCS, origins, simulation, assembly и массив coolants. Поля через list_machine_settings. " +
-        "Корень {id:'Base',kind:'base'}. Далее {id,parent,kind,origin?:[x,y,z]}. " +
+        "machineSettings — группы arcs, interpolation, tcpm, indexed5Axis, localCS, origins, simulation, assembly, radiusCompensation, toolFrame, robot и массивы coolants, chucks. Поля через list_machine_settings. " +
+        "Корень {id:'Base',kind:'base'}. Далее {id,parent,kind,origin?:[x,y,z]}. Для параметрической привязки допустима поправка originOffset:[x,y,z]. " +
         "kind fixed, linear, rotary, tool или workpiece. У оси обязательны address, direction:[x,y,z], min, max. " +
         "Для ведомой оси вместо address задайте drive:{source:'ID узла',ratio:-2,offset:10}. Координата равна ratio * координата источника + offset. " +
-        "При постоянном коэффициенте тип осей одинаковый. min и max покрывают весь ход, home и design вычисляются. Командуйте только ведущей осью. " +
+        "Для линейной связи разных типов задайте ratioUnit: degPerMm или mmPerDeg. min и max покрывают весь ход, home и design вычисляются. Командуйте только ведущей осью. " +
         "Нелинейный привод drive:{source:'AxisC',law:{type:'sine',amplitude:10,frequency:1,phaseDeg:0,offset:0}}. " +
         "Допустимы law:{type:'table',points:[[0,0],[1,2],[2,1]]}, law:{type:'polynomial',coefficients:[0,1,2]} и law:{type:'expression',expression:'2*sin(pi*x/180)'}. В формуле x — координата источника, sin/cos/tan и asin/acos/atan в радианах, доступны sqrt, pi, e, + - * / ^. " +
         "В XML синус от прямого или линейно связанного входа на ползун передаётся тремя поворотами. Для нелинейного поворота, таблицы или каскада " +
@@ -42,7 +42,10 @@ public static partial class OsdTools
         "submachines: массив {id,toolNode,workpieceNode,channel,caption?,xAxis?,yAxis?,zAxis?,toolAxis?,originG54BaseNode?}. " +
         "Ссылки на узлы по id. В каждой субмашине допустимы approach и retract как массивы адресов осей. " +
         "Для type TrevisanSubMachine нужен uAxis. Для SubMachine5x нужны r1Axis,r2Axis. Допустимы originG54:[x,y,z] и inverseAutoLcs. Для совместного хода X и Y используйте XY. " +
-        "equipment:[{connector,selector,emptyNode,activeNode,branches:[id]}], connector и корни ветвей fixed, можно вложить селектор в другую ветвь. toolChange:{positions:{адрес:значение},mode?:Auto|Anyway|DoNotUse,outputMode?:RefPoint|Machine|Tooltip}. " +
+        "equipment:[{connector,selector,emptyNode,activeNode,branches:[id],mechanism?}], connector и корни ветвей fixed. " +
+        "Профили mechanism: MachineEquipment (по умолчанию), MultiToolHead, RotaryTable1Axis, RotaryTable2Axes. " +
+        "Для штатной структуры используйте native:true в настройках генератора головки или позиционера. " +
+        "Селектор можно вложить в другую ветвь. toolChange:{positions:{адрес:значение},mode?:Auto|Anyway|DoNotUse,outputMode?:RefPoint|Machine|Tooltip}. " +
         "Вместо nodes штатный автомат: {name,swiss:{layout?:A|B|C|D|JSL,maxD,maxZ,thickness,axes:{X1:{min,max,home?,design?,control?,increment?,hasBrake?},Y1,Z1,C1,X2,Z2,C2,Y2?,B?},bCenter?:[x,y,z],tools:[{group,slot,number,origin:[x,y,z]}]},toolChange,images?,collisionPairs?}. " +
         "Группы LatheTools, ODDriveTools, AxialTools, CounterTools по 9 мест, SubTools 5. Нумерация с 1. Для B нужен bCenter. images по Schema и AxisX1 и др., frame local. Предпросмотр осей без унаследованных гнёзд. " +
         "collisionPairs:[{node1,node2,withChildren1?,withChildren2?}] заменяет список исключений из контроля столкновений. " +
@@ -163,6 +166,8 @@ public static partial class OsdTools
                 bakedImageFrames = definition.TryGetProperty("template", out _) ? plan.Transforms : null,
                 submachines = doc.Descendants("SubMachinesList").Elements().Count(),
                 inheritsSwissSubmachines = plan.XmlType == "SwissLathe2ChannelTemplate",
+                editorWarning = plan.XmlType == "AbstractMachine" && plan.XmlGroup == "LatheMilling" &&
+                    doc.Descendants("SubMachinesList").Elements().Any() ? SplitEditorWarning : null,
                 pathBodies = definition.TryGetProperty("template", out _) ? Array.Empty<KinematicPathBody>() :
                     hulls.Select(h => new KinematicPathBody(Path.GetFileNameWithoutExtension(h.Model),
                         Path.Combine(folder.Path, h.Model), h.Sha256, h.SourceOsdSha256)).ToArray(),
