@@ -4,7 +4,7 @@ using ModelContextProtocol;
 namespace MachineMakerMcp;
 
 // Optional capture for the contact check. Ordinary file audits still stream without storing geometry.
-internal sealed class ChGeometry(double[] osdMatrix)
+internal sealed class ChGeometry(double[] osdMatrix, bool editorRoundoff = false)
 {
     internal List<HullContact.Hull> Hulls { get; } = [];
     private readonly List<double[]> vertices = [];
@@ -23,7 +23,8 @@ internal sealed class ChGeometry(double[] osdMatrix)
             double expected = osdMatrix[4 * (i % 4) + i / 4];
             // MM19 normalizes rotations on save, leaving the CH header unchanged.
             // cos(90°) can go from 6.12e-17 to 2.22e-16. Keep translations exact.
-            if (actual != expected && !(i / 4 < 3 && i % 4 < 3 && Math.Abs(actual - expected) <= 1e-15))
+            if (actual != expected && !(editorRoundoff && i / 4 < 3 && i % 4 < 3 &&
+                Math.Abs(actual) <= 1e-15 && Math.Abs(expected) <= 1e-15 && Math.Abs(actual - expected) <= 1e-15))
                 throw new McpException("CH_MATRIX_MISMATCH");
         }
         matrixPending = true;

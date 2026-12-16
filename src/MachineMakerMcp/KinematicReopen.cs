@@ -98,7 +98,7 @@ public static partial class OsdTools
                 throw new McpException("KINEMATIC_TEMPLATE_HULL_MISMATCH: " + key);
             if (rebuildCh) continue;
             var hull = await Open(ch, ".ch");
-            SwissHulls.Verify(hull.Data, SwissHulls.ValidateOsd(osd.Data, token), token, preset: null);
+            SwissHulls.Verify(hull.Data, SwissHulls.ValidateOsd(osd.Data, token), token, preset: null, editorRoundoff: true);
             hulls.Add(key, new { path = hull.Path, sha256 = hull.Hash });
         }
         if (expected != null && images.Count + hulls.Count != expected.Count)

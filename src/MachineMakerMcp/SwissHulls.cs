@@ -48,12 +48,12 @@ internal static class SwissHulls
         return info.matrixRowMajor;
     }
 
-    internal static ChStream.Summary Verify(byte[] ch, double[] matrix, CancellationToken token, int? preset = 1)
+    internal static ChStream.Summary Verify(byte[] ch, double[] matrix, CancellationToken token, int? preset = 1, bool editorRoundoff = false)
     {
         try
         {
             if (ch.Length > ChWorker.ChLimit) throw new InvalidDataException();
-            var geometry = new ChGeometry(matrix);
+            var geometry = new ChGeometry(matrix, editorRoundoff);
             var summary = ChStream.Read(ch, token, geometry);
             if ((preset.HasValue && summary.Mode != preset) || geometry.MatrixPending || summary.Hulls != geometry.Hulls.Count)
                 throw new InvalidDataException();
