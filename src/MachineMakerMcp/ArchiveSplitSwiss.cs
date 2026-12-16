@@ -5,18 +5,27 @@ namespace MachineMakerMcp;
 
 internal static partial class ArchiveGraph
 {
+    internal static bool IsManualSplitSwiss(KinematicTree tree) => tree.Nodes.Any(node => node.Address == "B");
+
+    internal static object DescribeSplitSwissGraph(KeyValuePair<int, ArchiveSource> entry)
+    {
+        bool manual = IsManualSplitSwiss(entry.Value.PreviewTree());
+        return new { index = entry.Key, primaryB = manual ? "B" : "B1", auxiliaryAxis = manual ? null : "B2", editorVerified = false };
+    }
+
     private static void CompleteSplitSwiss(Unit owner, KinematicTree tree, Dictionary<string, Part> nodes, XDocument xml)
     {
         if (owner is not Swiss swiss || tree.NativeSwiss || tree.Group != "Swiss")
-            throw SplitSwissError("expected an explicit independent Swiss tree");
+            throw SplitSwissError("expected an explicit split Swiss tree");
 
         var authored = tree.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
+        bool manual = IsManualSplitSwiss(tree);
         var state = xml.Root?.Element("SCType")?.Element("MachineStateParameters");
-        Part RequireAxis(string address, string kind, int channel, string parent)
+        Part RequireAxis(string address, string kind, int channel, string? parent = null)
         {
             string id = "Axis" + address;
             if (!authored.TryGetValue(id, out var node) || node.Kind != kind || node.Channel != channel ||
-                node.Parent != parent || node.Address != address || node.Drive != null ||
+                parent != null && node.Parent != parent || node.Address != address || node.Drive != null ||
                 !nodes.TryGetValue(id, out var part) || part.AxisParameters == null ||
                 state?.Elements("SCType").Any(parameter =>
                     (string?)parameter.Attribute("ID") == (node.ParameterId ?? id + "Pos")) != true)
@@ -31,13 +40,28 @@ internal static partial class ArchiveGraph
         swiss.X2 = RequireAxis("X2", "linear", 2, "Base");
         swiss.Z2 = RequireAxis("Z2", "linear", 2, "AxisX2");
         swiss.C2 = RequireAxis("C2", "rotary", 2, "AxisZ2");
-        if (tree.Nodes.Count(node => node.IsMotion) != 9)
-            throw SplitSwissError("expected nine independent axes");
+        if (tree.Nodes.Count(node => node.IsMotion) != (manual ? 8 : 9))
+            throw SplitSwissError(manual ? "expected eight axes including manual B" : "expected nine independent axes");
         Part splitHead = RequireFrame("SplitHead", "AxisX1");
-        RequireFrame("DirectHead", splitHead.Name);
-        RequireFrame("ReverseHead", splitHead.Name);
-        swiss.B = RequireAxis("B1", "rotary", 1, "DirectHead");
-        Part b2 = RequireAxis("B2", "rotary", 2, "ReverseHead");
+        Part directHead = RequireFrame("DirectHead", splitHead.Name);
+        Part reverseHead = RequireFrame("ReverseHead", splitHead.Name);
+        string directCarrierId = manual ? "DirectHead" : "AxisB1";
+        string reverseCarrierId = manual ? "AxisB" : "AxisB2";
+        Part directCarrier, reverseCarrier;
+        if (manual)
+        {
+            reverseCarrier = swiss.B = RequireAxis("B", "rotary", 2, reverseHead.Name);
+            var axis = authored[reverseCarrierId];
+            if (axis.Control != "Manual" || axis.Min < 0 || axis.Max > 90)
+                throw SplitSwissError("B must be manual with limits within 0–90 degrees");
+            directCarrier = directHead;
+        }
+        else
+        {
+            // The Swiss role points to B1. Both rotary mounts stay graph edges.
+            directCarrier = swiss.B = RequireAxis("B1", "rotary", 1);
+            reverseCarrier = RequireAxis("B2", "rotary", 2);
+        }
 
         var names = authored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var y2 = FixedNode("AxisY2", 2);
@@ -64,8 +88,8 @@ internal static partial class ArchiveGraph
 
         swiss.X1TurnBlockNode = Block(swiss.X1, "ODTurnToolsBlock", 1, false);
         swiss.X1DriveBlockNode = Block(swiss.X1, "ODDriveToolsBlock", 1, false);
-        swiss.BTools1BlockNode = Block(swiss.B, "MainAxialTools", 1, true);
-        swiss.BTools2BlockNode = Block(b2, "SubAxialTools", 2, true);
+        swiss.BTools1BlockNode = Block(directCarrier, "MainAxialTools", 1, true);
+        swiss.BTools2BlockNode = Block(reverseCarrier, "SubAxialTools", 2, true);
         swiss.Y2SocketsBlockNode = Block(swiss.Y2, "CounterToolsBlock", 2, false);
         swiss.Z2SocketsBlockNode = Block(swiss.Z2, "SubSpindleTools", 2, false);
 
@@ -79,22 +103,20 @@ internal static partial class ArchiveGraph
                 YAxisId = "AxisY1",
                 ZAxisId = tool.Channel == 1 ? "AxisZ1" : "AxisZ2"
             };
-            switch (tool.Parent, tool.Channel)
+            if (tool.Parent == directCarrierId && tool.Channel == 1)
             {
-                case ("AxisB1", 1):
-                    AttachSeat(swiss.B, swiss.BTools1BlockNode, tool, holder);
-                    mainTools++;
-                    break;
-                case ("AxisB2", 2):
-                    AttachSeat(b2, swiss.BTools2BlockNode, tool, holder);
-                    subTools++;
-                    break;
-                default:
-                    throw SplitSwissError(tool.Id);
+                AttachSeat(directCarrier, swiss.BTools1BlockNode, tool, holder);
+                mainTools++;
             }
+            else if (tool.Parent == reverseCarrierId && tool.Channel == 2)
+            {
+                AttachSeat(reverseCarrier, swiss.BTools2BlockNode, tool, holder);
+                subTools++;
+            }
+            else throw SplitSwissError(tool.Id);
         }
         if (mainTools == 0 || subTools == 0)
-            throw SplitSwissError("expected tool holders on both B axes");
+            throw SplitSwissError(manual ? "expected tool holders on both head sections" : "expected tool holders on both B axes");
 
         Part RequireFrame(string id, string parent)
         {

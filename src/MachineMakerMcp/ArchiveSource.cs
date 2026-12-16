@@ -33,6 +33,7 @@ internal sealed class ArchiveSource
     internal bool SplitSwissGraph { get; set; }
     internal bool? RecoveredIncludeScheme { get; set; }
     internal ArchiveClosureSetup? ClosedMotion { get; set; }
+    internal JsonElement? CoupledDrives { get; set; }
     internal sealed record Driver(string Address, string Slide, string DriverId);
     internal Driver[] RotaryDrivers { get; set; } = [];
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
@@ -108,7 +109,7 @@ internal sealed class ArchiveSource
             schema = "mm.definition/1", descriptionSha256, modelSetSha256, definition, bindings, schemeOnly = SchemeOnly,
             schemeSha256 = CompiledScheme == null ? null : Digest(CompiledScheme), fixedPose = FixedPose,
             rotaryDrivers = RotaryDrivers, exactMotion = ExactMotion, splitSwissGraph = SplitSwissGraph,
-            closedMotion = ClosedMotion
+            closedMotion = ClosedMotion, coupledDrives = CoupledDrives
         });
         return bytes.Length <= Limit ? bytes : throw Error("SIZE");
     }
@@ -133,6 +134,7 @@ internal sealed class ArchiveSource
             ExactMotion = envelope["exactMotion"]?.GetValue<bool>() ?? false,
             SplitSwissGraph = envelope["splitSwissGraph"]?.GetValue<bool>() ?? false,
             ClosedMotion = envelope["closedMotion"]?.Deserialize<ArchiveClosureSetup>(),
+            CoupledDrives = envelope["coupledDrives"]?.Deserialize<JsonElement>(),
             RotaryDrivers = envelope["rotaryDrivers"]?.Deserialize<Driver[]>() ?? []
         };
         if (source.RotaryDrivers.Length > 512 || source.RotaryDrivers.Any(d => d == null ||
@@ -146,6 +148,10 @@ internal sealed class ArchiveSource
         }
         else if (files != null && (source.FixedPose.HasValue && !source.ExactMotion || source.RotaryDrivers.Length > 0)) throw Error("SCHEME_MISSING");
         if (source.ExactMotion && source.FixedPose is not { ValueKind: JsonValueKind.Object }) throw Error("EXACT_MOTION");
+        if (source.CoupledDrives is { } laws && (laws.ValueKind != JsonValueKind.Array ||
+            laws.GetArrayLength() is < 1 or > 32 || source.ClosedMotion != null || source.SplitSwissGraph ||
+            source.definition["nodes"] is not JsonArray || source.definition["robotClass"] != null))
+            throw Error("COUPLED_DRIVES");
         if (source.ClosedMotion != null && (!source.ExactMotion || source.SplitSwissGraph ||
             source.ClosedMotion.Closures == null || source.ClosedMotion.Axes == null)) throw Error("CLOSED_MOTION");
         var bindings = envelope["bindings"]!.AsObject();
@@ -170,6 +176,8 @@ internal sealed class ArchiveSource
         }
         finally { foreach (var image in images.Values) image.Remove("path"); }
     }
+
+    internal bool IsDeltaRobot => definition["robotClass"] is JsonValue value && value.TryGetValue<string>(out string? type) && type == "Delta";
 
     internal JsonElement Extract(IEnumerable<byte[]> models, StepImageDirectory folder, CancellationToken token)
     {
@@ -242,11 +250,37 @@ internal sealed partial class AssemblyArchive
         try
         {
             var definition = ExtractSource(source, folder, token);
+            if (source.IsDeltaRobot)
+            {
+                var tree = KinematicTree.ForPreview(ArchiveGraph.SchemeInput(definition, out _));
+                if (!tree.Nodes.Any(node => node.Image != null)) folder.Cleanup();
+                return JsonSerializer.Serialize(new
+                {
+                    sourceSha256 = digest, index, mechanisms = count, scope = "mechanismDefinition", definition,
+                    archiveArguments = new { definition, includeScheme = source.CompiledScheme != null },
+                    solverArguments = ArchiveGraph.DeltaArchiveSolverArguments(tree, definition)
+                }, Json);
+            }
             var draft = KinematicRobotLayout.DrivenFromArchive(ArchiveGraph.SchemeInput(definition, out var subAxial));
             bool explicitSwiss = false;
             if (source.CompiledScheme != null && definition.TryGetProperty("swiss", out _))
                 draft = ArchiveGraph.ExportDefinition(definition, out explicitSwiss);
-            _ = KinematicTree.ForPreview(draft);
+            var preview = KinematicTree.ForPreview(draft);
+            if (source.CoupledDrives is { } laws)
+            {
+                _ = new KinematicCoupledDrive.Evaluator(preview, laws, token);
+                if (!preview.Nodes.Any(n => n.Image != null)) folder.Cleanup();
+                return JsonSerializer.Serialize(new
+                {
+                    sourceSha256 = digest, index, mechanisms = count, scope = "mechanismDefinition",
+                    definition, source.SchemeOnly, source.FixedPose, source.RotaryDrivers, source.ExactMotion,
+                    source.CoupledDrives,
+                    previewArguments = new { definition, coupledDrives = laws },
+                    draftArguments = new { definition, coupledDrives = laws },
+                    archiveArguments = new { definition, coupledDrives = laws, includeScheme = source.CompiledScheme != null,
+                        archivePose = source.FixedPose, exactMotion = source.ExactMotion, rotaryDriver = source.RotaryDrivers.Length > 0 }
+                }, Json);
+            }
             var assemblyOnly = new List<string>();
             if (!explicitSwiss && definition.TryGetProperty("swiss", out _) && definition.TryGetProperty("submachines", out _))
                 assemblyOnly.Add("submachines");

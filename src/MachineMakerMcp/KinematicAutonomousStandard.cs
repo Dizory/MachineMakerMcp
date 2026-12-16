@@ -7,6 +7,7 @@ namespace MachineMakerMcp;
 internal static partial class KinematicStandard
 {
     private const string AutonomousPrefix = "Autonomous/";
+    private const string TwoAxisWireId = "WireEDM/XY";
     private const string AutonomousSettingsSchema = "mm.autonomous-settings-profile/1";
     private static readonly JsonSerializerOptions AutonomousJson = JsonSerializerOptions.Web;
 
@@ -18,13 +19,15 @@ internal static partial class KinematicStandard
         string id = selection[AutonomousPrefix.Length..];
         bool generic = id == "AbstractMachine";
         bool explicitSwiss = IsExplicitSwiss(id);
-        bool mill = id == "AbstractMillMachine" || IsMillingLayout(id);
-        bool wire = id == "AbstractWireEDMMachine";
+        bool configuredSwiss = id == ConfiguredSwissId;
+        bool multiToolMill = id == MultiToolMillId;
+        bool mill = id == "AbstractMillMachine" || multiToolMill || IsMillingLayout(id);
+        bool wire = id is "AbstractWireEDMMachine" or TwoAxisWireId;
         bool swiss = id == "SwissLathe2ChannelTemplate";
         bool lathe = KinematicLatheLayouts.Ids.Contains(id, StringComparer.Ordinal);
         bool robot = id == "AbstractArticulatedRobot" || IsRobotLayout(id) ||
             RobotTcpWorker.ProfileIds.Contains(id, StringComparer.Ordinal);
-        if (!generic && !explicitSwiss && !mill && !wire && !swiss && !robot && !lathe)
+        if (!generic && !explicitSwiss && !configuredSwiss && !mill && !wire && !swiss && !robot && !lathe)
             throw new McpException("KINEMATIC_STANDARD_ID");
 
         string family = robot ? "Robot" : mill ? "Milling" : wire ? "WireEDM" : lathe ? "MillTurn" : generic ? "Generic" : "Swiss";
@@ -56,6 +59,7 @@ internal static partial class KinematicStandard
         var resolved = inherited.DeepClone().AsObject();
         if (properties.HasValue) MergeSettings(resolved, properties.Value);
         string? profile = robot && id != "AbstractArticulatedRobot" ? id : null;
+        JsonObject? geometryArguments = null;
 
         if (definition != null)
         {
@@ -71,6 +75,10 @@ internal static partial class KinematicStandard
             definition = BuildExplicitSwiss(id[AutonomousSwissPrefix.Length..], name ?? id);
             if (setup.HasValue) ApplyTemplateOverlay(definition, setup.Value);
         }
+        else if (configuredSwiss)
+        {
+            definition = BuildConfiguredSwiss(name ?? id, setup);
+        }
         else if (robot && setup.HasValue)
         {
             var generated = JsonSerializer.SerializeToElement(
@@ -84,6 +92,10 @@ internal static partial class KinematicStandard
             definition = JsonNode.Parse(generated.GetProperty("definition").GetRawText())!.AsObject();
             if (name != null) definition["name"] = name;
         }
+        else if (multiToolMill)
+        {
+            if (setup.HasValue) definition = BuildMultiToolMill(name ?? "Multi Tool Template", setup.Value, out geometryArguments);
+        }
         else if (mill)
         {
             string layout = id == "AbstractMillMachine" ? "MillMachine_3d_XYZ_Tool" : id;
@@ -92,7 +104,7 @@ internal static partial class KinematicStandard
         }
         else if (wire)
         {
-            definition = AutonomousWire(name ?? id);
+            definition = AutonomousWire(name ?? id, taperAxes: id != TwoAxisWireId);
             if (setup.HasValue) ApplyTemplateOverlay(definition, setup.Value);
         }
         else if (swiss)
@@ -114,6 +126,7 @@ internal static partial class KinematicStandard
         if (definition != null)
         {
             definition["machineSettings"] = resolved.DeepClone();
+            if (geometryArguments != null) geometryArguments["definition"]!["machineSettings"] = resolved.DeepClone();
             var explicitInput = JsonSerializer.SerializeToElement(definition, AutonomousJson);
             var tree = KinematicTree.Parse(explicitInput);
             var xml = KinematicXml.Build(tree, explicitInput, "Autonomous", Guid.Empty);
@@ -137,6 +150,8 @@ internal static partial class KinematicStandard
         {
             schema = "mm.autonomous-standard/1", id, selection, family, source = "mcpAutonomous",
             identity = "independentLayout", runtimeBaseType = "AbstractMachine", requiresInstalledDeclarations = false,
+            multiToolMillingSetup = multiToolMill ? MultiToolMillSetup() : null,
+            geometryArguments,
             needsMeasuredRobotSetup = robot && definition == null, robotProfile = profile, robotInput,
             inheritedProperties = inherited, effectiveProperties = resolved, definition, sha256,
             settingsProfile = new { schema = AutonomousSettingsSchema, selection, machineSettings = resolved },
@@ -184,7 +199,7 @@ internal static partial class KinematicStandard
         }
     }
 
-    private static JsonObject AutonomousWire(string name)
+    private static JsonObject AutonomousWire(string name, bool taperAxes)
     {
         var nodes = new JsonArray();
         void Add(object spec) => nodes.Add(JsonSerializer.SerializeToNode(spec, AutonomousJson));
@@ -196,9 +211,12 @@ internal static partial class KinematicStandard
         Axis("Y", "AxisX", [0, 1, 0], 100);
         Add(new { id = "Workpiece", parent = "AxisY", kind = "workpiece", number = 1, origin = new[] { 0, 0, 40 } });
         Add(new { id = "LowerGuide", parent = "Base", kind = "fixed" });
-        Axis("U", "Base", [1, 0, 0], 25);
-        Axis("V", "AxisU", [0, 1, 0], 25);
-        Add(new { id = "UpperGuide", parent = "AxisV", kind = "fixed", origin = new[] { 0, 0, 150 } });
+        if (taperAxes)
+        {
+            Axis("U", "Base", [1, 0, 0], 25);
+            Axis("V", "AxisU", [0, 1, 0], 25);
+        }
+        Add(new { id = "UpperGuide", parent = taperAxes ? "AxisV" : "Base", kind = "fixed", origin = new[] { 0, 0, 150 } });
         Add(new { id = "WireHolder", parent = "UpperGuide", kind = "tool", number = 1 });
         return new JsonObject { ["name"] = name, ["group"] = "WireEDM", ["nodes"] = nodes };
     }

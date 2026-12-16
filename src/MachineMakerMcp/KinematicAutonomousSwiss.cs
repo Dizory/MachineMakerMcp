@@ -13,44 +13,20 @@ internal static partial class KinematicStandard
 
     private static JsonObject BuildExplicitSwiss(string layout, string name)
     {
-        var nodes = new JsonArray();
-        var submachines = new JsonArray();
-        Add(new { id = "Base", kind = "base" });
-        Axis("Z1", "Base", [0, 0, -1], 1, 100);
-        Axis("C1", "AxisZ1", [0, 0, 1], 1, 360, rotary: true);
-        bool jsl = layout == "JSL";
-        string xRole = jsl ? "Y1" : "X1";
-        string yRole = jsl ? "X1" : "Y1";
-        Axis("Y1", "Base", jsl ? [1, 0, 0] : [0, 1, 0], 1, jsl ? 40 : 30, address: yRole);
-        Axis("X1", "AxisY1", jsl ? [0, 1, 0] : [1, 0, 0], 1, jsl ? 30 : 40, address: xRole);
-
         bool secondY = layout is "C" or "D";
-        Axis("X2", "Base", layout is "B" or "D" or "JSL" ? [1, 0, 0] : [0, 1, 0], 2, 40);
-        Axis("Z2", "AxisX2", [0, 0, -1], 2, 100);
-        Axis("C2", "AxisZ2", [0, 0, 1], 2, 360, rotary: true, scale: -1);
-        if (secondY) Axis("Y2", "Base", [0, 1, 0], 2, 30);
-
-        Connect(1, "AxisX1", "MainSpindle", "Axis" + xRole, "Axis" + yRole);
+        var nodes = SwissAxisNodes(layout, secondY, firstChannel: 1);
+        var submachines = new JsonArray();
+        Connect(1, "AxisX1", "MainSpindle", "Axis" + SwissFirstAddress(layout, "X1"), "Axis" + SwissFirstAddress(layout, "Y1"));
         Connect(2, secondY ? "AxisY2" : "Base", "SubSpindle",
-            layout is "B" or "D" or "JSL" ? "AxisX2" : null,
+            SwissX2MovesAlongX(layout) ? "AxisX2" : null,
             secondY ? "AxisY2" : layout == "A" ? "AxisX2" : null);
         return new JsonObject { ["name"] = name, ["group"] = "Swiss", ["nodes"] = nodes, ["submachines"] = submachines };
-
-        void Add(object spec) => nodes.Add(JsonSerializer.SerializeToNode(spec, AutonomousJson));
-
-        void Axis(string role, string parent, int[] direction, int channel, int stroke,
-            bool rotary = false, int scale = 1, string? address = null) =>
-            Add(new { id = "Axis" + role, parent, kind = rotary ? "rotary" : "linear", direction,
-                address = address ?? role, channel, min = -stroke, max = stroke, scale });
 
         void Connect(int channel, string carrier, string spindle, string? xAxis, string? yAxis)
         {
             string tool = "Tool" + channel;
             string zAxis = "AxisZ" + channel;
-            Add(new { id = spindle, parent = "AxisC" + channel, kind = "workpiece", channel,
-                number = channel, spindleAxis = "AxisC" + channel,
-                holderType = channel == 1 ? "LeftLatheSpindle" : "RightLatheSpindle",
-                rotation = channel == 1 ? new[] { 0, 0, 0 } : new[] { 180, 0, 0 } });
+            nodes.Add(SwissSpindle(channel, channel == 1));
             var holder = new JsonObject { ["id"] = tool, ["parent"] = carrier, ["kind"] = "tool",
                 ["channel"] = channel, ["number"] = channel, ["zAxis"] = zAxis };
             var setup = new JsonObject { ["id"] = "Setup" + channel, ["channel"] = channel,
@@ -69,4 +45,45 @@ internal static partial class KinematicStandard
             submachines.Add(setup);
         }
     }
+
+    private static JsonArray SwissAxisNodes(string layout, bool secondY, int firstChannel)
+    {
+        var nodes = new JsonArray(new JsonObject { ["id"] = "Base", ["kind"] = "base" });
+        int secondChannel = firstChannel + 1;
+        bool jsl = layout == "JSL";
+        Axis("Z1", "Base", [0, 0, -1], firstChannel, 100);
+        Axis("C1", "AxisZ1", [0, 0, 1], firstChannel, 360, rotary: true);
+        Axis("Y1", "Base", jsl ? [1, 0, 0] : [0, 1, 0], firstChannel, jsl ? 40 : 30);
+        Axis("X1", "AxisY1", jsl ? [0, 1, 0] : [1, 0, 0], firstChannel, jsl ? 30 : 40);
+        Axis("X2", "Base", SwissX2MovesAlongX(layout) ? [1, 0, 0] : [0, 1, 0], secondChannel, 40);
+        Axis("Z2", "AxisX2", [0, 0, -1], secondChannel, 100);
+        Axis("C2", "AxisZ2", [0, 0, 1], secondChannel, 360, rotary: true, scale: -1);
+        if (secondY)
+            Axis("Y2", "Base", layout is "C" or "D" ? [0, 1, 0] : [1, 0, 0], secondChannel, 30);
+        return nodes;
+
+        void Axis(string role, string parent, int[] direction, int channel, int stroke, bool rotary = false, int scale = 1) =>
+            nodes.Add(JsonSerializer.SerializeToNode(new { id = "Axis" + role, parent, kind = rotary ? "rotary" : "linear", direction,
+                address = SwissFirstAddress(layout, role), channel, min = -stroke, max = stroke, scale }, AutonomousJson));
+    }
+
+    private static JsonObject SwissSpindle(int channel, bool main)
+    {
+        string axis = main ? "AxisC1" : "AxisC2";
+        return JsonSerializer.SerializeToNode(new
+        {
+            id = main ? "MainSpindle" : "SubSpindle", parent = axis, kind = "workpiece", channel,
+            number = main ? 1 : 2, spindleAxis = axis, holderType = main ? "LeftLatheSpindle" : "RightLatheSpindle",
+            rotation = main ? new[] { 0, 0, 0 } : new[] { 180, 0, 0 }
+        }, AutonomousJson)!.AsObject();
+    }
+
+    private static string SwissFirstAddress(string layout, string role) => (layout, role) switch
+    {
+        ("JSL", "X1") => "Y1",
+        ("JSL", "Y1") => "X1",
+        _ => role
+    };
+
+    private static bool SwissX2MovesAlongX(string layout) => layout is "B" or "D" or "JSL";
 }

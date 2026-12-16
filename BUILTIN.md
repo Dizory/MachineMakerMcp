@@ -38,8 +38,11 @@ Swiss MCP. Примеры имеют условные размеры, ходы �
 | --- | --- |
 | `Autonomous/AbstractMillMachine` | Фрезерная XYZ с подвижной ветвью инструмента |
 | `Autonomous/<ID фрезерной компоновки>` | Указанный фрезерный каркас из `millingLayouts` |
+| `Autonomous/MachineEquipment_multi_tool_head` | Выбранный фрезерный каркас со съёмной составной головкой |
 | `Autonomous/AbstractWireEDMMachine` | Стол X/Y и верхняя направляющая U/V |
+| `Autonomous/WireEDM/XY` | Стол X/Y и две неподвижные направляющие |
 | `Autonomous/SwissLathe2ChannelTemplate` | Явная двухканальная схема Type A из `generate_split_swiss_layout`. Параметр `setup` принимает его настройки |
+| `Autonomous/SwissConfigured` | Два шпинделя, группы инструмента и пять маршрутов обработки для компоновок A, B, C, D и JSL |
 | `Autonomous/AbstractArticulatedRobot` | Последовательная цепь по измеренному `setup` |
 | `Autonomous/<ID профиля робота>` | Цепь по `setup` из `generate_robot_layout` и правила TCP выбранного профиля. Профили WH принимают измеренные рамы держателя детали на фланце и неподвижного инструмента |
 
@@ -107,6 +110,123 @@ MM19 и все марочные значения этих классов не п
 фактические держатели и правила обработки. Каркасы используют `AbstractMachine`.
 Селекторы штатных плит, автоматические технологические правила Swiss и
 специализированный режим редактора требуют отдельных данных и проверки.
+
+## Фрезерный станок с многофункциональной головкой
+
+Пункт `Multi Tool Template` относится к обычному фрезерному механизму.
+Параметрический генератор MM19 использует двенадцать отдельных компоновок.
+В MCP выберите `Autonomous/MachineEquipment_multi_tool_head` в
+`inspect_standard_template`. `setup.layout` задаёт один из `millingLayouts`.
+По умолчанию используется `MillMachine_3d_XYZ_Tool`. Составная головка
+занимает место одиночного держателя на `ToolMount`. Установочную раму
+можно переопределить через `head.parent`, `head.origin` и `head.rotation`.
+MCP строит узлы `MultiToolHead` и `MultiToolBlockNode` по штатной структуре
+съёмного оборудования. Рамы заводской декларации вводятся по данным станка.
+
+```json
+{
+  "id": "Autonomous/MachineEquipment_multi_tool_head",
+  "name": "Mill with head",
+  "setup": {
+    "layout": "MillMachine_3d_Y_Tool_ZX_Workpiece",
+    "head": {
+      "body": {"size": [300,250,180]},
+      "modules": [
+        {"id":"DirectSide", "sockets":[{"id":"DirectTool","number":1,"origin":[0,-30,70]}]},
+        {"id":"TiltSide", "origin":[50,30,0],
+         "tilt":{"id":"Pivot","address":"B","direction":[0,1,0],"min":0,"max":90},
+         "sockets":[{"id":"TiltTool","number":2,"origin":[0,0,80]}]}
+      ]
+    },
+    "overlay": {"nodes":[{"id":"AxisY","min":-120,"max":120}]}
+  }
+}
+```
+
+`head` использует [параметры составной головки](MULTIHEAD.md), включая
+размеры прямоугольных корпусов `body`, OSD `image`, неподвижные и наклонные
+секции. Предпросмотр использует `definition`. Для генерации корпусов по
+`body` передайте `geometryArguments` в `generate_multi_head`, а его
+`definition` в `create_kinematic_draft`. При готовых OSD можно передать
+`draftArguments.definition` сразу в `create_kinematic_draft`. Настройте
+фактические ходы и рамы через `setup.overlay`.
+
+## Swiss с заданными держателями и маршрутами
+
+Запросите `inspect_standard_template` с `id: "Autonomous/SwissConfigured"`.
+Генератор выпускает явное дерево, пригодное для расчёта поз всех осей и держателей в MCP.
+Его можно использовать как `autonomousBase` в `compile_template_declarations`.
+
+```json
+{
+  "id": "Autonomous/SwissConfigured",
+  "name": "Swiss C",
+  "setup": {
+    "layout": "C",
+    "axes": {
+      "B": {"origin":[12.5,-25.25,37.75], "min":0, "max":90, "control":"Manual"},
+      "Z2": {"min":-120, "max":20, "origin":[0,0,300]}
+    },
+    "toolGroups": {
+      "MainAxialTools": {"sockets":[{"slot":1,"number":11,"origin":[0,15,20],"rotation":[0,0,0]}]},
+      "SubAxialTools": {"sockets":[{"slot":1,"number":11,"origin":[0,-15,20],"rotation":[180,0,0]}]}
+    }
+  }
+}
+```
+
+В `setup` доступны `layout`, `axes`, `includeY2`, `spindles`, `toolGroups` и
+`overlay`. `layout` по умолчанию A. Оси `X1`, `Y1`, `Z1`, `C1`, `X2`, `Z2`, `C2`
+присутствуют всегда. В JSL параметры `axes.X1` и `axes.Y1` относятся к адресам,
+а в дереве родительская каретка `AxisY1` имеет адрес X1. Варианты C и D
+по умолчанию включают Y2. В остальных вариантах её можно включить через
+`includeY2:true` или задать `axes.Y2`. В A/B/JSL Y2 движется по +X, в C/D по +Y.
+Наличие `axes.B` включает общую поворотную ось обеих осевых групп. Укажите её
+`origin` в системе `AxisX1`. Любая ось принимает `min`, `max`, `home`, `design`,
+`control`, `increment`, `hasBrake`, `origin` и локальную привязку `image`.
+Начальные ходы и рамы условные. [Иерархия и направления вариантов в исследовании MM19](https://github.com/Dizory/MachineMaker19-Research/blob/main/validation-and-modes.md#иерархия-осей-пяти-вариантов-swiss-в-версии-19).
+
+`spindles` задаёт `origin`, `rotation`, `defaultClampId` и
+`inverseRotationDirection` отдельно для `MainSpindle` и `SubSpindle`.
+Геометрию вращающихся частей привязывайте к `axes.C1.image` и `axes.C2.image`.
+Каждая инструментальная группа принимает `origin`, `rotation`, `image` и
+`sockets`. Укажите измеренные `origin` и `rotation` каждого держателя в раме
+его группы. `slot` и `number` положительные и уникальны в пределах группы.
+Можно переопределить `holderClass`, `toolType` и `applications` теми же
+значениями, что и у явных держателей. `LatheTools`, `ODDriveTools`,
+`MainAxialTools`, `SubAxialTools` и `CounterTools` принимают до девяти гнёзд
+каждая, `SubTools` до пяти. Две осевые группы могут использовать один номер
+на разных шпинделях. В XML каждый держатель получает свой идентификатор.
+
+| Маршрут явной схемы | Оснастка | Заготовка | Канал |
+| --- | --- | --- | --- |
+| `MainSub` | Наружный токарный и приводной инструмент на `AxisX1` | `MainSpindle` | 0 |
+| `AxialMain` | `MainAxialTools` | `MainSpindle` | 0 |
+| `TakeoverSub` | `SubSpindle` в роли принимающего держателя | `MainSpindle` | 1 |
+| `CounterSub` | `CounterTools` под Y2 или на основании | `SubSpindle` | 1 |
+| `AxialSub` | `SubAxialTools` | `SubSpindle` | 1 |
+
+Эти назначения описывают рабочие ветви явной схемы MCP. Для дополнительной
+группы `SubTools` под Z2 назначьте маршрут своей машины через
+`setup.overlay.submachines`. Через `setup.overlay` также можно задать
+`toolChange`, настроить подвод и отвод, изменить рамы, добавить направляющие,
+привязать OSD к основанию или заменить список маршрутов. При передаче готового
+`templateProfile` используйте обычный формат `setup` с правками дерева.
+Выходное дерево использует `AbstractMachine`. Для режима Swiss в редакторе и
+автоматической перегруппировки операций в SprutCAM нужен специализированный
+шаблон `SwissLathe2ChannelTemplate`. Загрузка в CAM и обработка по этим пяти
+маршрутам не проверены. [Описание автоматической перегруппировки в SprutCAM](https://kb.sprutcam.com/docs/SprutCAM/16/en/10003.html).
+
+## Wire EDM с двумя направляющими и двумя осями
+
+Для каркаса с X/Y запросите `Autonomous/WireEDM/XY`. Для OSD и расчёта
+положения проволоки передайте `{"name":"Wire 2D","axisCount":2}` в
+`generate_wire_edm_geometry`. X/Y перемещают стол с заготовкой. Верхняя и
+нижняя направляющие остаются на основании, и производимый отрезок проволоки
+вертикален. Поля `axes` и `positions` принимают X/Y. Пересечения с заготовкой
+даются в мировой системе и в системе подвижного стола. При `axisCount:4`,
+значении по умолчанию, U/V перемещают верхнюю направляющую. Схема 4D может
+формировать разные верхний и нижний контуры. [Руководство по 2- и 4-осевой обработке](https://docs.sprut.ru/SprutCAM/18/10244.html), [назначение X/Y и U/V в обработке 4D](https://kb.sprutcam.com/docs/SprutCAM/16/en/10247.html).
 
 ## Перенос цепочки шаблонов
 

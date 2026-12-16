@@ -9,23 +9,26 @@ namespace MachineMakerMcp;
 public static partial class OsdTools
 {
     [McpServerTool(Name = "generate_wire_edm_geometry", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Генерирует четырёхосевой черновик WireEDM. XY двигают стол, UV двигают верхнюю направляющую. " +
+     Description("Генерирует двух- или четырёхосевой черновик WireEDM. XY двигают стол, UV двигают верхнюю направляющую при наличии. " +
         "Возвращает OSD, draftArguments и расчёт прямого отрезка проволоки при заданных координатах.")]
     public static Task<string> GenerateWireEdmGeometry(
         [Description("Имя станка.")] string name,
         [Description("Уровни lowerZ, upperZ, workpieceZ, workpieceThickness (необязательно, растёт по +Z от workpieceZ) и габариты bedWidth, bedDepth, bedHeight, tableWidth, tableDepth, tableThickness, guideDiameter, guideHeight. Все величины в мм.")] JsonElement? dimensions = null,
         [Description("Ходы по адресам X, Y, U, V. Для каждой оси можно задать min, max, home в мм.")] JsonElement? axes = null,
         [Description("Координаты контрольной позы {X?,Y?,U?,V?} в мм. Пропущенные оси принимают положение home.")] JsonElement? positions = null,
-        CancellationToken cancellationToken = default) => Run(cancellationToken, () =>
-            Task.FromResult(KinematicWireGeometry.Generate(name, dimensions, axes, positions, cancellationToken)));
+        CancellationToken cancellationToken = default,
+        [Description("Число осей: 2 для XY с неподвижной верхней направляющей или 4 для XYUV. По умолчанию 4.")] int axisCount = 4) => Run(cancellationToken, () =>
+            Task.FromResult(KinematicWireGeometry.Generate(name, dimensions, axes, positions, axisCount, cancellationToken)));
 }
 
 internal static class KinematicWireGeometry
 {
-    internal static object Generate(string name, JsonElement? input, JsonElement? axisInput, JsonElement? positions,
+    internal static object Generate(string name, JsonElement? input, JsonElement? axisInput, JsonElement? positions, int axisCount,
         CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (axisCount is not (2 or 4)) throw new McpException("WIRE_EDM_AXIS_COUNT: expected 2 or 4");
+        bool taperAxes = axisCount == 4;
         var empty = JsonSerializer.SerializeToElement(new { });
         var fields = KinematicTree.Fields(input ?? empty, "dimensions", "lowerZ", "upperZ", "workpieceZ",
             "bedWidth", "bedDepth", "bedHeight", "tableWidth", "tableDepth", "tableThickness",
@@ -50,7 +53,8 @@ internal static class KinematicWireGeometry
         double bedWidth = Read("bedWidth", 650), bedDepth = Read("bedDepth", 550), bedHeight = Read("bedHeight", 90);
         double tableWidth = Read("tableWidth", 400), tableDepth = Read("tableDepth", 320), plate = Read("tableThickness", 20);
         double diameter = Read("guideDiameter", 24), guideHeight = Read("guideHeight", 25);
-        var limits = KinematicTree.Fields(axisInput ?? empty, "axes", "X", "Y", "U", "V");
+        string[] addresses = taperAxes ? ["X", "Y", "U", "V"] : ["X", "Y"];
+        var limits = KinematicTree.Fields(axisInput ?? empty, "axes", addresses);
 
         var nodes = new JsonArray();
         JsonObject Add(object spec)
@@ -76,9 +80,12 @@ internal static class KinematicWireGeometry
         var table = Add(new { id = "Table", parent = "AxisY", kind = "fixed", origin = new[] { 0, 0, workpiece } });
         Add(new { id = "Workpiece", parent = "Table", kind = "workpiece", number = 1 });
         var lowerGuide = Add(new { id = "LowerGuide", parent = "Base", kind = "fixed", origin = new[] { 0, 0, lower } });
-        Axis("U", "Base", [1, 0, 0], 25);
-        Axis("V", "AxisU", [0, 1, 0], 25);
-        var upperGuide = Add(new { id = "UpperGuide", parent = "AxisV", kind = "fixed", origin = new[] { 0, 0, upper } });
+        if (taperAxes)
+        {
+            Axis("U", "Base", [1, 0, 0], 25);
+            Axis("V", "AxisU", [0, 1, 0], 25);
+        }
+        var upperGuide = Add(new { id = "UpperGuide", parent = taperAxes ? "AxisV" : "Base", kind = "fixed", origin = new[] { 0, 0, upper } });
         Add(new { id = "WireHolder", parent = "UpperGuide", kind = "tool", number = 1 });
 
         JsonElement Definition() => JsonSerializer.SerializeToElement(new { name, group = "WireEDM", nodes, machineDimensions = dimensions });
@@ -151,7 +158,7 @@ internal static class KinematicWireGeometry
             Put(upperGuide, [0.73, 0.74, 0.77], m => m.Sleeve(diameter / 2, 0, guideHeight, diameter / 16));
             return new
             {
-                schema = "mm.wire-edm-geometry/1", units = "mm", dimensions, folder = directory.Path, models,
+                schema = "mm.wire-edm-geometry/1", units = "mm", axisCount, dimensions, folder = directory.Path, models,
                 wire = new
                 {
                     lowerEndpoint = bottom, upperEndpoint = top, lengthMm = length,

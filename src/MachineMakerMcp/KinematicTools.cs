@@ -57,12 +57,18 @@ public static partial class OsdTools
     public static string PreviewMachineKinematics(
         [Description(TreeContract)] JsonElement definition,
         [Description("Значения по адресам, например {\"X1\":15,\"B\":30}. Остальные оси в home.")] JsonElement? positions = null,
-        [Description(RobotInputContract)] JsonElement? robotInput = null)
+        [Description(RobotInputContract)] JsonElement? robotInput = null,
+        [Description("Исходные зависимости из compile_coupled_drives. Позу определяют команды ведущих осей. " +
+            "Ведомые вычисляются по формулам без приближения XML и возвращаются в coupledPositions по ID узла.")]
+        JsonElement? coupledDrives = null, CancellationToken cancellationToken = default)
     {
         var tree = KinematicTree.ForPreview(definition, out var xml);
         var mapper = new RobotCommands(tree, xml, robotInput);
         positions = mapper.Convert(positions);
-        return JsonSerializer.Serialize(KinematicPoses.Preview(tree, positions, mapper.Report), JsonSerializerOptions.Web);
+        Dictionary<string, double>? derived = null;
+        if (coupledDrives is { } drives)
+            (positions, derived) = new KinematicCoupledDrive.Evaluator(tree, drives, cancellationToken).Evaluate(positions);
+        return JsonSerializer.Serialize(KinematicPoses.Preview(tree, positions, mapper.Report, derived), JsonSerializerOptions.Web);
     }
 
     [McpServerTool(Name = "create_kinematic_draft", ReadOnly = false, Destructive = false, Idempotent = false),
@@ -81,19 +87,30 @@ public static partial class OsdTools
         [Description("Лимит вершин CH при generateCh=true. 1 — 128, 2 — 256.")] int chPreset = 1,
         [Description("Записать версию формата 19.0.0.5 и контрольную сумму SchemeContentHash, перечитать XML, OSD и CH, сверить ссылки и хеши в MCP. Не запускает редактор и не присваивает подпись производителя.")] bool editorReady = false,
         [Description("Максимум выпуклых оболочек CH на модель при generateCh=true. От 1 до 64. Для пазов и отверстий попробуйте 8 или 16.")] int chMaxHulls = 1,
-        CancellationToken cancellationToken = default) => Run(cancellationToken, () =>
-            WriteKinematicDraft(definition, generateCh, createArchive, chPreset, editorReady, chMaxHulls, cancellationToken));
+        CancellationToken cancellationToken = default,
+        [Description("Зависимости нескольких адресов в формате drives из compile_coupled_drives. Передайте исходное дерево с независимыми осями.")] JsonElement? coupledDrives = null,
+        [Description("Сохранить исходные законы явного дерева в комментарии XML для restore_kinematic_drives. Локальные пути к моделям исключены.")] bool preserveDriveSource = true) => Run(cancellationToken, () =>
+            WriteKinematicDraft(definition, generateCh, createArchive, chPreset, editorReady, chMaxHulls, cancellationToken,
+                coupledDrives: coupledDrives, preserveDriveSource: preserveDriveSource));
 
     private static async Task<object> WriteKinematicDraft(JsonElement definition, bool generateCh, bool createArchive,
         int chPreset, bool editorReady, int chMaxHulls, CancellationToken cancellationToken,
         StepImageDirectory? destination = null, List<StepImageDirectory>? created = null,
-        (Guid Id, KinematicPlan Plan)? prepared = null, IReadOnlyDictionary<string, string>? additionalArchiveFiles = null)
+        (Guid Id, KinematicPlan Plan)? prepared = null, IReadOnlyDictionary<string, string>? additionalArchiveFiles = null,
+        JsonElement? coupledDrives = null, bool preserveDriveSource = false,
+        KinematicCoupledDrive.Compilation? compiledDrives = null)
     {
         if (chPreset is not (1 or 2) || chMaxHulls is < 1 or > 64 || !generateCh && (chPreset != 1 || chMaxHulls != 1))
             throw new McpException("KINEMATIC_CH_PRESET");
         var guid = prepared?.Id ?? Guid.NewGuid();
         string id = "MM_" + guid.ToString("N");
+        var authored = definition;
+        var coupling = compiledDrives ?? (coupledDrives is { } drives ? KinematicCoupledDrive.Expand(definition, drives, cancellationToken) : null);
+        if (coupling != null) definition = coupling.Definition;
         var plan = prepared?.Plan ?? await PrepareKinematics(definition, id, guid, generateCh, cancellationToken, editorReady);
+        var source = preserveDriveSource && authored.TryGetProperty("nodes", out var originalNodes) &&
+            (coupling != null || originalNodes.EnumerateArray().Any(n => n.TryGetProperty("drive", out _)))
+            ? new ArchiveSource(authored) : null;
         if (editorReady && definition.TryGetProperty("swiss", out _) && !plan.Bindings.ContainsKey("AxisX1"))
             throw new McpException("KINEMATIC_EDITOR_X1_REQUIRED: images.AxisX1 requires an OSD. For an empty axis use allowEmptyAxis=true.");
         var doc = plan.Doc;
@@ -118,11 +135,13 @@ public static partial class OsdTools
                     created?.Add(images);
                 }
                 var bytes = await Snapshot(image.Path, image.Sha256, cancellationToken);
+                var originalBytes = bytes;
                 if (bytes.Length < 105) throw new McpException($"OSD_INVALID: {nodeId}");
                 bool empty = MachineTools.IsMetadataOnly(bytes, new OsdLines(), cancellationToken);
                 if (empty && !image.AllowEmptyAxis) throw new McpException($"OSD_NO_PRIMITIVES: {nodeId}");
                 if (!empty && transforms.TryGetValue(nodeId, out var delta))
                     bytes = OsdRigid.Apply(bytes, delta, cancellationToken);
+                source?.Bind(nodeId, originalBytes, bytes, cancellationToken);
                 string hash = Hash(bytes);
                 string name = nodeId + ".osd";
                 images.Write(name, bytes, hash);
@@ -149,7 +168,10 @@ public static partial class OsdTools
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            if (source != null) StoreDriveSource(doc, source, coupledDrives, assets, generateCh, chPreset, chMaxHulls);
             var xml = editorReady ? KinematicEditor.SerializeForEditor(doc) : KinematicEditor.Bytes(doc);
+            if (source != null && xml.Length > LinksXmlLimit)
+                throw new McpException("KINEMATIC_DRIVE_SOURCE_SIZE: use preserveDriveSource=false or save an MMA project");
             int? restoredNodes = null;
             DraftAssets? restoredAssets = null;
             object? linkedEditorRoundTrip = null;
@@ -181,6 +203,7 @@ public static partial class OsdTools
                 plan.XmlType, plan.XmlGroup, collisionPairs, collisionsChecked = false,
                 path = Path.Combine(folder.Path, filename), sourceSha256 = sha256,
                 plan.Nodes, plan.Axes, plan.NonlinearDrives, plan.RequiresExternalCoordination,
+                coupledDrives = coupling?.Drives, driveSourceEmbedded = source != null,
                 bakedImageFrames = definition.TryGetProperty("template", out _) ? plan.Transforms : null,
                 submachines = doc.Descendants("SubMachinesList").Elements().Count(),
                 inheritsSwissSubmachines = plan.XmlType == "SwissLathe2ChannelTemplate",

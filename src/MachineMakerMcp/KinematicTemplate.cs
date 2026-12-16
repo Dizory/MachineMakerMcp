@@ -157,6 +157,9 @@ public static partial class OsdTools
                     e.Attributes().Any(a => a.Name.LocalName is not ("ID" or "Type" or "Enabled") &&
                         !string.IsNullOrWhiteSpace(a.Value))))
             throw new McpException(KinematicTemplateEditor.Error);
+        // A template edits the exported joints directly. Its former drive
+        // recipe no longer describes the new machine and must not follow it.
+        DriveSourceComments(doc).Remove();
         root.SetAttributeValue("ID", "");
         root.Elements("SCType").Where(e => (string?)e.Attribute("ID") == "SchemeContentHash").Remove();
         machine.SetAttributeValue("ID", id);

@@ -5,13 +5,15 @@ namespace MachineMakerMcp;
 
 internal static class KinematicPoses
 {
-    internal static object Preview(KinematicTree tree, JsonElement? positions, object? robotJointConversion = null)
+    internal static object Preview(KinematicTree tree, JsonElement? positions, object? robotJointConversion = null,
+        IReadOnlyDictionary<string, double>? coupledPositions = null)
     {
         var commands = new Dictionary<string, double>();
         var nodes = Solve(tree, positions).Select(pose =>
         {
             var (node, path, position, displacement, local, world) = pose;
-            if ((node.Address ?? node.Drive?.OutputAddress) is { } address && position.HasValue)
+            bool derived = coupledPositions?.ContainsKey(node.Id) == true;
+            if (!derived && (node.Address ?? node.Drive?.OutputAddress) is { } address && position.HasValue)
                 commands.Add(address, position.Value);
             return new
             {
@@ -19,7 +21,7 @@ internal static class KinematicPoses
                 parent = node.Parent,
                 path,
                 kind = node.Kind,
-                address = node.Address,
+                address = derived ? null : node.Address,
                 drive = node.Drive is { } drive ? new
                     { source = drive.Source, ratio = drive.Law == null ? (double?)drive.Ratio : null,
                       offset = drive.Law == null ? (double?)drive.Offset : null, rootId = drive.RootId,
@@ -53,7 +55,7 @@ internal static class KinematicPoses
             angleUnits = "deg",
             matrixLayout = "rowMajor",
             vectorConvention = "column",
-            axisPositions = commands, robotJointConversion,
+            axisPositions = commands, robotJointConversion, coupledPositions,
             nodes
         };
     }

@@ -84,14 +84,16 @@ internal sealed partial class AssemblyArchive
             return OsdTools.SolveClosedTimeline(tree, config.Closures, config.Axes, keyframes, times,
                 config.InitialPositions, config.PositionToleranceMm, config.AngleToleranceDeg, config.MaxIterations,
                 token, selected, digest, index, source.FixedPose);
-        var commands = KinematicTimeline.Sample(tree, keyframes, times, []);
+        var coupling = source.CoupledDrives is { } laws ? new KinematicCoupledDrive.Evaluator(tree, laws, token) : null;
+        var commands = KinematicTimeline.Sample(tree, keyframes, times, coupling?.PassiveAddresses ?? []);
         var frames = commands.Select((input, i) =>
         {
             token.ThrowIfCancellationRequested();
-            var nodes = KinematicPoses.Solve(tree, input).Where(p => selected == null || selected.Contains(p.Node.Id))
+            var requested = coupling?.Evaluate(input);
+            var nodes = KinematicPoses.Solve(tree, requested?.Positions ?? input).Where(p => selected == null || selected.Contains(p.Node.Id))
                 .Select(p => new { id = p.Node.Id, p.Node.Parent, p.Node.Kind, p.Position, p.Displacement,
                     localMatrix = p.Local, worldMatrix = p.World }).ToArray();
-            return new { time = times[i], positions = input, nodes };
+            return new { time = times[i], positions = input, coupledPositions = requested?.Derived, nodes };
         });
         return JsonSerializer.Serialize(new
         {

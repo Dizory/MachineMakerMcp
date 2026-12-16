@@ -9,13 +9,16 @@ namespace MachineMakerMcp;
 public static partial class OsdTools
 {
     internal static async Task<(JsonElement Draft, byte[] Xml)> CompileArchiveScheme(JsonElement definition,
-        Guid id, bool generateCh, CancellationToken token)
+        Guid id, bool generateCh, CancellationToken token, JsonElement? coupledDrives = null,
+        KinematicCoupledDrive.Compilation? compilation = null)
     {
         if (definition.TryGetProperty("template", out _)) throw new McpException("MMM_SCHEME_TEMPLATE");
         var input = ArchiveGraph.ExportDefinition(definition, out var explicitSwiss);
-        var plan = await PrepareKinematics(input, "MM_" + id.ToString("N"), id, generateCh, token, editorReady: true);
+        if (coupledDrives is { } laws) compilation ??= KinematicCoupledDrive.Expand(input, laws, token);
+        var plan = await PrepareKinematics(compilation?.Definition ?? input, "MM_" + id.ToString("N"), id, generateCh, token, editorReady: true);
         var draft = JsonSerializer.SerializeToElement(await WriteKinematicDraft(input, generateCh, true,
-            generateCh ? 2 : 1, true, 1, token, prepared: (id, plan)), JsonSerializerOptions.Web);
+            generateCh ? 2 : 1, true, 1, token, prepared: (id, plan), coupledDrives: coupledDrives,
+            preserveDriveSource: coupledDrives.HasValue, compiledDrives: compilation), JsonSerializerOptions.Web);
         var xml = await Snapshot(draft.GetProperty("path").GetString()!, draft.GetProperty("sourceSha256").GetString(),
             token, ".xml", limit: LinksXmlLimit);
         if (explicitSwiss)
@@ -53,11 +56,12 @@ public static partial class OsdTools
         [Description("Снять фиксацию archivePose и построить связанные оси, если их допускает граф MM19.")] bool restoreMotion = false,
         [Description("Использовать поворотную команду для линейной оси в редакторе, 1° на 1 мм. Без параметра сохраняется режим исходного архива.")] bool? rotaryDriver = null,
         [Description("Полная замена drive по ID существующего ведомого узла. Пример {Ram:{source:'Cam',law:{type:'polynomial',coefficients:[0,0,1]}}}.")] JsonElement? drives = null,
-        [Description("Расчёт движения в MCP по исходным законам, с неподвижной позой в редакторе. restoreMotion возвращает построение графа MM19.")] bool? exactMotion = null)
+        [Description("Расчёт движения в MCP по исходным законам, с неподвижной позой в редакторе. restoreMotion возвращает построение графа MM19.")] bool? exactMotion = null,
+        [Description("Полная замена связей нескольких входов по формату compile_coupled_drives. Без параметра сохраняются исходные законы. Пустой массив снимает связи.")] JsonElement? coupledDrives = null)
     {
         var data = await AssemblyArchive.Load(path, cancellationToken, Path.GetExtension(path).Equals(".mmm", StringComparison.OrdinalIgnoreCase));
         return await data.RebuildSource(sourceSha256, index, axes, archivePose, generateCh, cancellationToken,
-            machineSettings, restoreMotion, rotaryDriver, drives, exactMotion);
+            machineSettings, restoreMotion, rotaryDriver, drives, exactMotion, coupledDrives: coupledDrives);
     }
 }
 
@@ -66,15 +70,19 @@ internal sealed partial class AssemblyArchive
     internal string PreviewSource(string sha, int index, JsonElement poses, CancellationToken token)
     {
         var source = SourceFor(sha, index, out _);
+        if (source.IsDeltaRobot) throw Error("DELTA_PREVIEW: use solve_delta_kinematics with solverArguments from reopen_archive_definition");
         var tree = source.PreviewTree();
         if (poses.ValueKind != JsonValueKind.Array || poses.GetArrayLength() is < 1 or > 1024 ||
             (long)poses.GetArrayLength() * tree.Nodes.Length > 10000) throw Error("POSE_COUNT");
         var frames = new List<object>();
+        var evaluator = source.CoupledDrives is { } laws ? new KinematicCoupledDrive.Evaluator(tree, laws, token) : null;
         foreach (var pose in poses.EnumerateArray())
         {
             token.ThrowIfCancellationRequested();
             if (pose.ValueKind != JsonValueKind.Object) throw Error("POSE_FORMAT");
-            frames.Add(KinematicPoses.Preview(tree, source.ClosedMotion?.SolvePose(tree, pose, token) ?? pose));
+            var coupled = evaluator?.Evaluate(pose);
+            frames.Add(KinematicPoses.Preview(tree, coupled?.Positions ?? source.ClosedMotion?.SolvePose(tree, pose, token) ?? pose,
+                coupledPositions: coupled?.Derived));
         }
         return JsonSerializer.Serialize(new { scope = "authoredMechanism", sourceSha256 = digest, index,
             source.FixedPose, frames, camVerified = false }, Json);
@@ -87,10 +95,19 @@ internal sealed partial class AssemblyArchive
     internal async Task<string> RebuildSource(string sha, int index, JsonElement? axes, JsonElement? archivePose,
         bool? generateCh, CancellationToken token, JsonElement? machineSettings = null, bool restoreMotion = false,
         bool? rotaryDriver = null, JsonElement? drives = null, bool? exactMotion = null,
-        ArchiveSource? recovered = null)
+        ArchiveSource? recovered = null, JsonElement? coupledDrives = null)
     {
         if (restoreMotion && (archivePose.HasValue || exactMotion == true)) throw Error("POSE_CONFLICT");
         var source = recovered ?? SourceFor(sha, index, out _);
+        coupledDrives ??= source.CoupledDrives;
+        bool release = coupledDrives is { ValueKind: JsonValueKind.Array } array && array.GetArrayLength() == 0;
+        if (release)
+        {
+            if (source.CoupledDrives == null || archivePose.HasValue || exactMotion == true || rotaryDriver == true)
+                throw Error("COUPLED_RELEASE");
+            coupledDrives = null;
+            restoreMotion = true;
+        }
         if (source.ClosedMotion != null && (restoreMotion || exactMotion == false)) throw Error("CLOSED_MOTION_REQUIRES_SOLVER");
         var folder = StepImageDirectory.CreateKinematicDraft();
         try
@@ -135,28 +152,35 @@ internal sealed partial class AssemblyArchive
             bool exact = !restoreMotion && (exactMotion ?? source.ExactMotion);
             if (exact && rotaryDriver == true) throw Error("POSE_CONFLICT");
             var pose = restoreMotion ? null : archivePose ?? (source.ExactMotion && !exact ? null : source.FixedPose);
-            bool includeScheme = source.RecoveredIncludeScheme ?? (!exact || source.ExactMotion && source.CompiledScheme != null);
-            bool adapter = rotaryDriver ?? (!pose.HasValue && source.RotaryDrivers.Length > 0);
+            bool includeScheme = source.RecoveredIncludeScheme ?? (source.IsDeltaRobot ? source.CompiledScheme != null :
+                (!exact || source.ExactMotion && source.CompiledScheme != null));
+            bool adapter = rotaryDriver ?? (!release && !pose.HasValue && source.RotaryDrivers.Length > 0);
             return mechanism
-                ? await OsdTools.CreateMmmMechanism(input, token, hulls, includeScheme, pose, adapter && !exact, exact, source.SplitSwissGraph, source.ClosedMotion)
+                ? await OsdTools.CreateMmmMechanism(input, token, hulls, includeScheme, pose, adapter && !exact, exact, source.SplitSwissGraph, source.ClosedMotion, coupledDrives)
                 : await OsdTools.CreateMmaProject(token, input, generateCh: hulls, includeScheme: includeScheme, archivePose: pose,
                     rotaryDriver: adapter && !exact, exactMotion: exact, splitSwissGraph: source.SplitSwissGraph,
-                    closedMotion: source.ClosedMotion);
+                    closedMotion: source.ClosedMotion, coupledDrives: coupledDrives);
         }
         finally { folder.Cleanup(); }
     }
 
     internal async Task<string> ExportSource(string sha, int index, bool generateCh, CancellationToken token)
     {
+        if (!digest.Equals(sha, StringComparison.OrdinalIgnoreCase)) throw Error("DIGEST_MISMATCH");
+        var root = xml.Root!;
+        var owners = mechanism ? [root] : Child(root, "Mechanisms")!.Elements().ToArray();
+        if ((uint)index >= (uint)owners.Length) throw Error("MECHANISM_INDEX");
+        var owner = Resolve(owners[index], Objects(root));
+        if (TypeName(owner) == "Delta" && version == 2)
+            return (await WriteDeltaScheme(root, owner, files, generateCh, token)).Draft.GetRawText();
         var source = SourceFor(sha, index, out _);
-        var owner = mechanism ? xml.Root! : Resolve(Child(xml.Root, "Mechanisms")!.Elements().ElementAt(index), Objects(xml.Root!));
         if (!Guid.TryParse(Child(owner, "GUID")?.Value, out var guid) || guid == Guid.Empty) throw Error("MECHANISM_GUID");
         var folder = StepImageDirectory.CreateKinematicDraft();
         try
         {
             var definition = ExtractSource(source, folder, token);
             // Rebuild using validated, locally extracted images. Never follow links from untrusted XML.
-            var result = await OsdTools.CompileArchiveScheme(definition, guid, generateCh, token);
+            var result = await OsdTools.CompileArchiveScheme(definition, guid, generateCh, token, source.CoupledDrives);
             return result.Draft.GetRawText();
         }
         finally { folder.Cleanup(); }

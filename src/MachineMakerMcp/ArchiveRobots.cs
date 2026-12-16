@@ -1,15 +1,40 @@
 using System.Runtime.Serialization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using ModelContextProtocol;
 
 namespace MachineMakerMcp;
 
 internal static partial class ArchiveGraph
 {
-    private static Unit NewRobot(KinematicTree tree, KinematicNode[] parts)
+    private static JsonElement RobotArchiveSchemeInput(JsonElement definition)
     {
+        if (!definition.TryGetProperty("group", out var group) || group.ValueKind != JsonValueKind.String || group.GetString() != "Robot")
+            throw new McpException("MMM_ROBOT_CLASS: expected group Robot");
+        var source = JsonNode.Parse(definition.GetRawText(), documentOptions: new() { AllowDuplicateProperties = false })!.AsObject();
+        source.Remove("robotClass");
+        source.Remove("deltaRodSpacingMm");
+        source.Remove("deltaArmCount");
+        source.Remove("deltaNativeFrames");
+        return JsonSerializer.SerializeToElement(source);
+    }
+
+    private static Unit NewRobot(KinematicTree tree, KinematicNode[] parts, JsonElement definition)
+    {
+        string? robotClass = definition.TryGetProperty("robotClass", out var rawClass) ?
+            KinematicTree.ReadText(rawClass, "definition.robotClass") : null;
+        if (robotClass == "Delta") return NewDeltaRobot(tree, parts, definition);
+        if (definition.TryGetProperty("deltaNativeFrames", out _))
+            throw new McpException("MMM_DELTA_STRUCTURE: deltaNativeFrames requires Delta");
+        if (robotClass is not (null or "Cobot6Axes")) throw new McpException("MMM_ROBOT_CLASS: expected Cobot6Axes or Delta");
+        if (robotClass != null && definition.TryGetProperty("deltaRodSpacingMm", out _))
+            throw new McpException("MMM_DELTA_STRUCTURE: deltaRodSpacingMm requires Delta");
+        if (robotClass == "Cobot6Axes" && (parts.Length < 7 || parts.Count(n => n.Kind == "rotary") != 6 || parts.Any(n => n.Kind == "linear")))
+            throw new McpException("MMM_ROBOT_CHAIN: Cobot6Axes requires a serial chain of six revolute joints.");
         if (parts.Length == 1) return new Body();
         if (SpecializedRobot(parts) is { } specialized)
         {
+            if (robotClass != null) throw new McpException("MMM_ROBOT_CHAIN: Cobot6Axes requires a serial chain of six revolute joints.");
             specialized.Name = tree.Name;
             specialized.Brand = "Generic";
             return specialized;
@@ -21,6 +46,7 @@ internal static partial class ArchiveGraph
         string topology = string.Concat(parts.Where(p => p.IsMotion).Select(p => p.Kind == "rotary" ? 'R' : 'P'));
         Robot robot = topology switch
         {
+            "RRRRRR" when robotClass == "Cobot6Axes" => new ArchivedCobot6(),
             "RRRRRR" => new Arm(),
             "RRRRRRR" => new ArchivedCobot7(),
             "RRPR" => new ArchivedScara4(),
@@ -36,6 +62,11 @@ internal static partial class ArchiveGraph
         Dictionary<string, byte[]> assets, bool generateCh, ref long remaining, CancellationToken token)
     {
         if (owner is not Robot) return;
+        if (owner is ArchivedDelta delta)
+        {
+            CompleteDeltaRobot(delta, tree, nodes);
+            return;
+        }
         if (IsSpecializedRobot(owner))
         {
             CompleteSpecializedRobot(owner, tree, nodes, assets, generateCh, ref remaining, token);
@@ -87,6 +118,16 @@ internal static partial class ArchiveGraph
         MergeRobotImages(mounting, fixedImages, assets, generateCh, ref remaining, token);
         // MM19 finds its end-effector socket by index on the last moving link.
         mounting.ConnectionPlaces.Insert(1, new(mounting, "Flange") { Location = new(KinematicPoses.Multiply(mountingInverse, spacer)) });
+        if (owner is ArchivedCobot6)
+            foreach (var part in owner.Nodes.Skip(1)) EmbedRobotParentFrame(part);
+    }
+
+    private static void EmbedRobotParentFrame(Part part)
+    {
+        // Native design and joint-state evaluation compose the node locations.
+        var socket = part.ConnectionPlaces[0].Connection!.Parent;
+        part.Location = new(KinematicPoses.Multiply(socket.Location.Values, part.Location.Values));
+        socket.Location = new(Identity());
     }
 
     private static void MergeRobotImages(Part mounting, List<(Image Visual, double[] Frame)> fixedImages,
@@ -124,11 +165,14 @@ internal static partial class ArchiveGraph
     }
 
     private static Type[] AdditionalRobotTypes() =>
-        [typeof(ArchivedCobot7), typeof(ArchivedScara4), typeof(ArchivedHeavyDuty),
-            typeof(ArchivedFlexibleHeavyDuty), typeof(ArchivedPalletizing)];
+        [typeof(ArchivedCobot6), typeof(ArchivedCobot7), typeof(ArchivedScara4), typeof(ArchivedHeavyDuty),
+            typeof(ArchivedFlexibleHeavyDuty), typeof(ArchivedPalletizing), typeof(ArchivedDelta)];
 
     [DataContract(Name = "Cobot", Namespace = Mechanisms, IsReference = true)]
     private abstract class ArchivedCobot : Robot;
+
+    [DataContract(Name = "Cobot6Axes", Namespace = Mechanisms, IsReference = true)]
+    private sealed class ArchivedCobot6 : ArchivedCobot;
 
     [DataContract(Name = "Cobot7Axes", Namespace = Mechanisms, IsReference = true)]
     private sealed class ArchivedCobot7 : ArchivedCobot;

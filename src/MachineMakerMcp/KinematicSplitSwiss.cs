@@ -11,7 +11,9 @@ public static partial class OsdTools
     internal const string SplitEditorWarning = "В MM19 явное дерево может открыться в режиме Milling. " +
         "При сохранении могут исчезнуть SubMachinesList и исходная группа LatheMilling. " +
         "Редактируйте копию. Для переноса параметров осей в исходную схему используйте transfer_editor_axis_edits. " +
-        "Для раздельной головки из generate_split_swiss_layout доступен проект create_swiss_editor_project.";
+        "Для раздельной головки используйте create_mma_project с splitSwissGraph и includeScheme. " +
+        "Для одновременной правки B1 и B2 откройте editorProject.path из prepare_archive_editor_roundtrip. " +
+        "Перенос правок из XML выполняет merge_archive_editor_roundtrip.";
 
     [McpServerTool(Name = "generate_split_swiss_layout", ReadOnly = true, Destructive = false, Idempotent = true),
      Description("Генерирует явную двухканальную Swiss-компоновку по мотивам Type A (X2 - Y). " +

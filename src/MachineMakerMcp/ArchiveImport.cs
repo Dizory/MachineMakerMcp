@@ -73,14 +73,41 @@ internal sealed partial class AssemblyArchive
         if (version != 2) throw Error("TREE_REQUIRES_V2");
         XElement root = xml.Root!;
         string type = TypeName(root);
-        // The conventional single-axis importer cannot reconstruct unequal clone
-        // scales or a manufacturer's auxiliary joints from an unannotated graph.
-        if ((type is "Robot6AxesHeavyDuty" or "Robot6AxesFlexibleHeavyDuty" or "Palletizing" ||
+        if (type == "Delta" && CopySource(0) is { } delta)
+        {
+            var extracted = StepImageDirectory.CreateKinematicDraft();
+            try
+            {
+                var authored = ExtractSource(delta, extracted, token);
+                if (!ArchiveGraph.IsDeltaRobotArchiveDefinition(authored)) throw Error("SOURCE_INVALID");
+                if (ArchiveGraph.HasDeltaNativeFrames(authored))
+                {
+                    extracted.Cleanup();
+                    return ImportNativeDeltaRobot(root, token);
+                }
+                var tree = KinematicTree.ForPreview(ArchiveGraph.SchemeInput(authored, out _));
+                if (!tree.Nodes.Any(node => node.Image != null)) extracted.Cleanup();
+                return JsonSerializer.Serialize(new
+                {
+                    schema = "mm.mechanism-tree/1", sourceSha256 = digest, mechanismType = type,
+                    archiveArguments = new { definition = authored, includeScheme = delta.CompiledScheme != null },
+                    solverArguments = ArchiveGraph.DeltaArchiveSolverArguments(tree, authored),
+                    projection = "authoredDelta", editorVerified = false
+                }, Json);
+            }
+            catch { extracted.Cleanup(); throw; }
+        }
+        if (type == "Delta") return ImportNativeDeltaRobot(root, token);
+        if (CopySource(0)?.CoupledDrives != null) return RestoreDefinition(sha, 0, token);
+        bool specialized = type is "Robot6AxesHeavyDuty" or "Robot6AxesFlexibleHeavyDuty" or "Palletizing";
+        var authoredRobot = specialized ? CopySource(0) : null;
+        // Prefer the separately pinned source when it records the authoring basis.
+        if (authoredRobot != null || (
              (type == "SwissType2FBMachine" && CopySource(0)?.SplitSwissGraph == true) ||
              Child(root, "m_ClonedNodes")?.HasElements == true) && files.ContainsKey(ArchiveSource.SchemeEntry(0)))
         {
-            var source = SourceFor(sha, 0, out _);
-            if (source.CompiledScheme == null) throw Error("SOURCE_SCHEME_MISSING");
+            var source = authoredRobot ?? SourceFor(sha, 0, out _);
+            if (!specialized && source.CompiledScheme == null) throw Error("SOURCE_SCHEME_MISSING");
             var extracted = StepImageDirectory.CreateKinematicDraft();
             try
             {
@@ -93,18 +120,19 @@ internal sealed partial class AssemblyArchive
                     schema = "mm.mechanism-tree/1", sourceSha256 = digest, mechanismType = type,
                     sourceNames = recovered.Nodes.ToDictionary(n => n.Id, n => n.Id),
                     draftArguments = new { definition = driven },
-                    archiveArguments = new { definition = authored, includeScheme = true, rotaryDriver = source.RotaryDrivers.Length > 0,
+                    archiveArguments = new { definition = authored, includeScheme = source.CompiledScheme != null, rotaryDriver = source.RotaryDrivers.Length > 0,
                         splitSwissGraph = source.SplitSwissGraph },
                     projection = "authoredMechanism", nativeMetadataPreserved = false, editorVerified = false
                 }, Json);
             }
             catch { extracted.Cleanup(); throw; }
         }
+        if (specialized) return ImportSpecializedRobot(root, type, token);
         string group = type switch
         {
             "MillingMachine" => "Milling",
             "LatheMillingMachine" => "MillTurn",
-            "Robot6Axes" or "Cobot7Axes" or "Scara4Axes" or "FixedObject" => "Robot",
+            "Robot6Axes" or "Cobot6Axes" or "Cobot7Axes" or "Scara4Axes" or "FixedObject" => "Robot",
             _ => throw Error("SPECIALIZED_GRAPH_USE_ARCHIVE")
         };
         var ids = Objects(root);
@@ -277,6 +305,8 @@ internal sealed partial class AssemblyArchive
             ArchiveGraph.RestoreNativeArchiveDrives(nodes, keys, nativeDrives);
             var definition = JsonSerializer.SerializeToElement(new { name = Child(root, "Caption")?.Value, group, nodes });
             _ = KinematicTree.ForPreview(definition);
+            var archiveDefinition = JsonNode.Parse(definition.GetRawText())!.AsObject();
+            if (type == "Cobot6Axes") archiveDefinition["robotClass"] = type;
             if (fileNumber == 0) folder.Cleanup();
             return JsonSerializer.Serialize(new
             {
@@ -285,6 +315,7 @@ internal sealed partial class AssemblyArchive
                 mechanismType = type,
                 sourceNames = names,
                 draftArguments = new { definition },
+                archiveArguments = type == "Cobot6Axes" ? new { definition = archiveDefinition } : null,
                 projection = "explicitMotionAndGeometry",
                 nativeMetadataPreserved = false,
                 editorVerified = false

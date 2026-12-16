@@ -40,13 +40,15 @@ public static partial class OsdTools
             "Для команд панели укажите явные positions. model задаёт преобразование координат суставов.")]
         string model = "Internal",
         [Description("ID встроенного профиля TCP или template из авторского tcpProfile. Геометрия и пределы задаются в setup.")]
-        string? robotProfile = null) =>
-        JsonSerializer.Serialize(KinematicRobotLayout.Generate(name, setup, model, robotProfile), JsonSerializerOptions.Web);
+        string? robotProfile = null,
+        [Description("Указать Cobot6Axes для отдельного archiveArguments с нативным типом .mmm/.mma.")]
+        string? archiveClass = null) =>
+        JsonSerializer.Serialize(KinematicRobotLayout.Generate(name, setup, model, robotProfile, archiveClass), JsonSerializerOptions.Web);
 }
 
 internal static partial class KinematicRobotLayout
 {
-    internal static object Generate(string name, JsonElement setup, string model, string? robotProfile = null)
+    internal static object Generate(string name, JsonElement setup, string model, string? robotProfile = null, string? archiveClass = null)
     {
         var fields = KinematicTree.Fields(setup, "setup", "base", "joints", "flange", "tcp", "assembly", "rail", "positioner", "nativeTcp", "jointCouplings", "workpieceOnFlange", "fixedTool");
         var inputJoints = fields["joints"];
@@ -134,6 +136,10 @@ internal static partial class KinematicRobotLayout
         var tree = KinematicTree.ForPreview(draftDefinition);
         var axes = tree.Nodes.Where(node => node.IsMotion).ToArray();
         var robotAxes = axes.Where(axis => axis.Id.StartsWith("Joint", StringComparison.Ordinal)).ToArray();
+        if (archiveClass != null && (archiveClass != "Cobot6Axes" || hasRail || hasPositioner ||
+            robotAxes.Length != 6 || robotAxes.Any(axis => axis.Kind != "rotary" || axis.Drive != null)))
+            throw Error("archiveClass", "Cobot6Axes requires six independent revolute joints and no external axes");
+        if (archiveClass != null) definition["robotClass"] = archiveClass;
         if (model != "Internal" && axes.Any(axis => axis.Drive != null))
             throw Error("model", "explicit drives require Internal coordinates");
         var robotInput = PreviewInput(model, robotAxes, fields["jointCouplings"]);
@@ -147,6 +153,7 @@ internal static partial class KinematicRobotLayout
             tcpNode = workpieceRobot ? null : toolId,
             fixedToolNode = workpieceRobot ? toolId : null,
             draftArguments = new { definition = draftDefinition },
+            archiveArguments = archiveClass == null ? null : new { definition },
             robotInput,
             railNode = hasRail ? "Rail" : null,
             workpieceNode = workpieceId,

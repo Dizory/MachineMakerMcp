@@ -56,7 +56,7 @@ internal static partial class KinematicStandard
             id, selection = "template.standard", inspectBeforeExpansion = true, requiresInstalledDeclarations = true, autonomousId = AutonomousPrefix + id
         }).ToArray(),
         autonomousLayouts = Resources.Keys.Concat(MillingLayouts).Concat(Robots.Keys).Concat(RobotTcpWorker.ProfileIds)
-            .Concat(KinematicLatheLayouts.Ids).Append("AbstractMachine")
+            .Concat(KinematicLatheLayouts.Ids).Append("AbstractMachine").Append(ConfiguredSwissId).Append(TwoAxisWireId).Append(MultiToolMillId)
             .Concat(KinematicBuiltin.SwissLayouts.Select(layout => AutonomousSwissPrefix + layout))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(id => AutonomousPrefix + id).ToArray(),
         autonomousTemplateProfiles = new { schema = AutonomousTemplateSchema, input = "parentProfile", output = "templateProfile" },
@@ -64,14 +64,17 @@ internal static partial class KinematicStandard
         autonomousSettingsProfiles = new { schema = AutonomousSettingsSchema, input = "parentProfile", output = "settingsProfile" },
         standaloneRoutes = new
         {
-            milling = new { tool = "generate_milling_geometry", layoutIds = MillingLayouts },
-            wireEdm = new { tool = "generate_wire_edm_geometry", axes = new[] { "X", "Y", "U", "V" } },
+            milling = new { tool = "generate_milling_geometry", layoutIds = MillingLayouts,
+                multiToolTemplate = new { id = AutonomousPrefix + MultiToolMillId, label = "Multi Tool Template", parametric = false } },
+            wireEdm = new { tool = "generate_wire_edm_geometry", axes = new[] { "X", "Y", "U", "V" },
+                axisCounts = new[] { 2, 4 }, twoAxisId = AutonomousPrefix + TwoAxisWireId },
             turning = new { tool = "generate_lathe_layout", layoutIds = KinematicLatheLayouts.BuiltinIds },
             swiss = new
             {
                 tool = "inspect_standard_template", ids = KinematicBuiltin.SwissLayouts.Select(layout => "Swiss/" + layout),
                 result = "definition", runtimeBaseType = "SwissLathe2ChannelTemplate",
-                explicitIds = KinematicBuiltin.SwissLayouts.Select(layout => AutonomousPrefix + AutonomousSwissPrefix + layout)
+                explicitIds = KinematicBuiltin.SwissLayouts.Select(layout => AutonomousPrefix + AutonomousSwissPrefix + layout),
+                configuredId = AutonomousPrefix + ConfiguredSwissId
             }
         },
         standaloneRobotProfiles = StandaloneRobotProfiles(),
