@@ -59,15 +59,25 @@ internal sealed partial class AssemblyArchive
             if (definition.TryGetProperty("nodes", out var authored))
                 foreach (var node in authored.EnumerateArray())
                     kinds.Add(node.GetProperty("id").GetString()!, node.GetProperty("kind").GetString()!);
+            var setups = channels.EnumerateArray().Select((setup, ordinal) =>
+                KinematicSubmachines.Build(setup, $"submachines[{ordinal}]", ids, addresses, ResolveNode)).ToArray();
+            // MM19 cannot discriminate a projected 5x / Trevisan row from a
+            // native SubMachine for the same channel and pair of holders.
+            // Prefer a real, authored row independent of the order in the XML.
+            static (string?, string?, string?) ConnectionKey(XElement item) =>
+                ((string?)item.Element("Channel")?.Attribute("DefaultValue"),
+                 (string?)item.Element("ToolNode")?.Attribute("DefaultValue"),
+                 (string?)item.Element("WrkNode")?.Attribute("DefaultValue"));
+            var authoredRows = setups.Where(s => (string?)s.Attribute("Type") == "SubMachine")
+                .Select(ConnectionKey).ToHashSet();
             int i = 0;
-            foreach (var setup in channels.EnumerateArray())
+            foreach (var validated in setups)
             {
                 string path = $"submachines[{i++}]";
-                var validated = KinematicSubmachines.Build(setup, path, ids, addresses, ResolveNode);
                 string type = (string)validated.Attribute("Type")!;
                 if (type != "SubMachine")
                 {
-                    if (!includeScheme)
+                    if (!includeScheme || authoredRows.Contains(ConnectionKey(validated)))
                     {
                         remaining.Add(path);
                         continue;
