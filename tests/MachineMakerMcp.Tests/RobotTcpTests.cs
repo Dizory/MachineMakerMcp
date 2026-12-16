@@ -26,7 +26,8 @@ public sealed class RobotTcpTests
         Assert.True(metadata.GetProperty("standalone").GetBoolean());
         var profiles = metadata.GetProperty("profiles").EnumerateArray().ToArray();
         Assert.Equal(82, profiles.Length);
-        Assert.Equal(75, profiles.Count(p => p.GetProperty("available").GetBoolean()));
+        Assert.All(profiles, p => Assert.True(p.GetProperty("available").GetBoolean()));
+        Assert.Equal(6, profiles.Count(p => p.GetProperty("orderSource").GetString() == "defaultXYZ"));
         Assert.Equal(profiles.Length, profiles.Select(p => p.GetProperty("template").GetString()).Distinct().Count());
         foreach (var profile in profiles)
         {
@@ -38,12 +39,6 @@ public sealed class RobotTcpTests
                 "rad" => [0.2, 0.3, 0.4],
                 _ => [20, 30, 40]
             };
-            if (!profile.GetProperty("available").GetBoolean())
-            {
-                var error = Assert.Throws<McpException>(() => Calculate(template, angles, 5));
-                Assert.Equal("ROBOT_TCP_PROFILE_UNAVAILABLE", error.Message);
-                continue;
-            }
             var result = Calculate(template, angles, 5);
             Assert.True(AssemblyTools.IsRigid(Matrix(result, "tcpInToolOwner")));
             Assert.True(AssemblyTools.IsRigid(Matrix(result, "tcpVisualWithOwnerAtConnector")));
@@ -96,6 +91,24 @@ public sealed class RobotTcpTests
 
         var inverse = Calculate("Elite_Cobot6Axes_Template", [0, Math.PI / 2, 0], 0);
         Compare([0, 0, -1, -10, 0, 1, 0, 20, 1, 0, 0, -30, 0, 0, 0, 1], Matrix(inverse, "tcpInToolOwner"));
+    }
+
+    [Fact]
+    public void SeparatesUndefinedOrderFromStepBrandToolBlock()
+    {
+        var heavy = Calculate("Estun_Robot6AxesHeavyDuty_Template", [90, 0, 90], 10, "XPositive");
+        Assert.Equal("defaultXYZ", heavy.GetProperty("orderSource").GetString());
+        Assert.Equal("Contradictory", heavy.GetProperty("mappingStatus").GetString());
+        Compare([0, -1, 0, 10, 0, 0, -1, 30, 1, 0, 0, 30, 0, 0, 0, 1], Matrix(heavy, "tcpInToolOwner"));
+        Compare(Matrix(heavy, "tcpInToolOwner"), Matrix(heavy, "tcpVisualWithOwnerAtConnector"));
+
+        var step = Calculate("STEPRobotTemplate", [90, 0, 90], 10);
+        Assert.Equal("profile", step.GetProperty("orderSource").GetString());
+        Assert.Equal("Contradictory", step.GetProperty("mappingStatus").GetString());
+        Compare([0, 0, 1, 30, 1, 0, 0, 10, 0, 1, 0, -30, 0, 0, 0, 1], Matrix(step, "tcpInToolOwner"));
+        Compare([0, 0, -1, 30, 0, 1, 0, 10, 1, 0, 0, -30, 0, 0, 0, 1], Matrix(step, "tcpVisualWithOwnerAtConnector"));
+        var error = Assert.Throws<McpException>(() => Calculate("UnknownRobotTemplate", [0, 0, 0], 0));
+        Assert.Equal("ROBOT_TCP_PROFILE_UNAVAILABLE", error.Message);
     }
 
     private static JsonElement Calculate(string template, double[] angles, double length, string? orientation = null) =>

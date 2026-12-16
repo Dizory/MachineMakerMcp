@@ -20,7 +20,7 @@ internal static partial class RobotTcpWorker
     internal sealed record PoseRules(int[] Position, (int Axis, int Field)[] Turns, double[] AdditionalRotation,
         int TemplateLengthAxis = 3, int DefaultLengthAxis = -3, int TurnedLengthAxis = -3,
         bool OrientationFirst = false, bool LengthBeforeRotation = false, bool ApplyAdditionalToVisual = true,
-        double[]? Pivot = null);
+        double[]? Pivot = null, string OrderSource = "profile");
 
     private static readonly NativeProfile[] Profiles = BuildProfiles().OrderBy(item => item.Template, StringComparer.Ordinal).ToArray();
 
@@ -31,6 +31,11 @@ internal static partial class RobotTcpWorker
         var abbArm = new PoseRules([1, 2, 3], [], [0, 0, 0], TemplateLengthAxis: 0, TurnedLengthAxis: -1, ApplyAdditionalToVisual: false, Pivot: [180, 0, -90]);
         var abbParallel = new PoseRules([2, 1, -3], [], [180, 0, 0], ApplyAdditionalToVisual: false, Pivot: [180, 0, -90]);
         var aim = new PoseRules([1, 2, 3], [(1, 1), (2, 2), (3, 3)], [0, 0, 0]);
+        // The six heavy variants have no ToolBlock order. Preserve field order,
+        // XYZ translation and the local -Z overhang even for turned tools.
+        var noOrder = new PoseRules([1, 2, 3], [(1, 1), (2, 2), (3, 3)], [0, 0, 0], TemplateLengthAxis: 0, OrderSource: "defaultXYZ");
+        // The STEP brand's ToolBlock maps its Rx field to Y and Ry to X.
+        var stepArm = new PoseRules([2, 1, -3], [(2, 1), (1, 2), (3, 3)], [180, 0, 90]);
         var aitron = new PoseRules([2, 1, -3], [(3, -1), (1, 2), (2, 3)], [180, 0, -270]);
         var annin = new PoseRules([-2, -1, -3], [(2, -1), (1, -2), (3, -3)], [180, 0, -90]);
         var aubo = new PoseRules([1, -2, -3], [(3, -3), (2, -2), (1, 1)], [180, 0, 0]);
@@ -83,8 +88,8 @@ internal static partial class RobotTcpWorker
             new("EpsonRobotTemplate", "Epson", "FixedZYX", ["Rx", "Ry", "Rz"], epson, MappingStatus: "Contradictory"),
             new("Estun_Robot6Axes_Template", "Estun", "FixedXYZ", ["A", "B", "C"], estun),
             new("Estun_Cobot6Axes_Template", "Estun", "FixedXYZ", ["A", "B", "C"], estun),
-            new("Estun_Robot6AxesHeavyDuty_Template", "Estun", "FixedXYZ", ["A", "B", "C"], null, MappingStatus: "Contradictory"),
-            new("Estun_Robot6AxesFlexibleHeavyDuty_Template", "Estun", "FixedXYZ", ["A", "B", "C"], null, MappingStatus: "Contradictory"),
+            new("Estun_Robot6AxesHeavyDuty_Template", "Estun", "FixedXYZ", ["A", "B", "C"], noOrder, MappingStatus: "Contradictory"),
+            new("Estun_Robot6AxesFlexibleHeavyDuty_Template", "Estun", "FixedXYZ", ["A", "B", "C"], noOrder, MappingStatus: "Contradictory"),
             new("EverRobotTemplate", "Ever", "EulerZYZ", ["Rz1", "Ry", "Rz2"], ever),
             new("EVSRobotTemplate", "EVS", "EulerXYZ", ["A", "B", "C"], evs),
             new("FairinoRobotTemplate", "Fairino", "FixedXYZ", ["Rx", "Ry", "Rz"], dobot),
@@ -93,8 +98,8 @@ internal static partial class RobotTcpWorker
             new("Fanuc_Palletizing_Template", "Fanuc", "FixedXYZ", ["W", "P", "R"], fanuc),
             new("Flexiv_Cobot7Axes_Template", "Flexiv", "Quaternion", ["RX", "RY", "RZ", "RW"], toshiba, MappingStatus: "Unmapped", Mode: NativeRotation.Quaternion),
             new("GSK_Robot6Axes_Template", "GSK", "FixedXYZ", ["W", "P", "R"], fanuc),
-            new("GSK_Robot6AxesHeavyDuty_Template", "GSK", "FixedXYZ", ["W", "P", "R"], null, MappingStatus: "Contradictory"),
-            new("GSK_Robot6AxesFlexibleHeavyDuty_Template", "GSK", "FixedXYZ", ["W", "P", "R"], null, MappingStatus: "Contradictory"),
+            new("GSK_Robot6AxesHeavyDuty_Template", "GSK", "FixedXYZ", ["W", "P", "R"], noOrder, MappingStatus: "Contradictory"),
+            new("GSK_Robot6AxesFlexibleHeavyDuty_Template", "GSK", "FixedXYZ", ["W", "P", "R"], noOrder, MappingStatus: "Contradictory"),
             new("HansRobotTemplate", "Hans", "EulerXYZ", ["Rx", "Ry", "Rz"], evs),
             new("Hanwha_Cobot6Axes_Template", "Hanwha", "EulerZYX", ["Rx", "Ry", "Rz"], estun),
             new("HiwinRobotTemplate", "Hiwin", "FixedXYZ", ["A", "B", "C"], hiwin, MappingStatus: "Contradictory"),
@@ -105,8 +110,8 @@ internal static partial class RobotTcpWorker
             new("JHYRobotTemplate", "JHY", "EulerZYX", ["A", "B", "C"], kukaArm),
             new("INOVANCE_Robot6Axes_Template", "INOVANCE", "EulerZYX", ["A", "B", "C"], kukaArm),
             new("INOVANCE_Scara4Axes_Template", "INOVANCE", "EulerZYX", ["A", "B", "C"], scara, MappingStatus: "Contradictory"),
-            new("INOVANCE_Robot6AxesHeavyDuty_Template", "INOVANCE", "EulerZYX", ["A", "B", "C"], null, MappingStatus: "Contradictory"),
-            new("INOVANCE_Robot6AxesFlexibleHeavyDuty_Template", "INOVANCE", "EulerZYX", ["A", "B", "C"], null, MappingStatus: "Contradictory"),
+            new("INOVANCE_Robot6AxesHeavyDuty_Template", "INOVANCE", "EulerZYX", ["A", "B", "C"], noOrder, MappingStatus: "Contradictory"),
+            new("INOVANCE_Robot6AxesFlexibleHeavyDuty_Template", "INOVANCE", "EulerZYX", ["A", "B", "C"], noOrder, MappingStatus: "Contradictory"),
             new("KawasakiRobotTemplate", "Kawasaki", "EulerZYZ", ["O", "A", "T"], ever, MappingStatus: "Contradictory"),
             new("KukaRobotTemplate", "Kuka", "EulerZYX", ["A", "B", "C"], kukaArm),
             new("Kuka_Cobot7Axes_Template", "Kuka", "EulerZYX", ["A", "B", "C"], kukaArm),
@@ -132,7 +137,7 @@ internal static partial class RobotTcpWorker
             new("Siasun_Robot6Axes_Template", "Siasun", "FixedXYZ", ["Rx", "Ry", "Rz"], fanuc),
             new("SiasunRobotTemplate", "Siasun", "FixedXYZ", ["Rx", "Ry", "Rz"], fanuc),
             new("StaubliRobotTemplate", "Staubli", "EulerXYZ", ["Rx", "Ry", "Rz"], evs),
-            new("STEPRobotTemplate", "STEP", "EulerXYZ", ["Rx", "Ry", "Rz"], null, MappingStatus: "Contradictory"),
+            new("STEPRobotTemplate", "STEP", "EulerXYZ", ["Rx", "Ry", "Rz"], stepArm, MappingStatus: "Contradictory"),
             new("SunLiFiaRobotTemplate", "SunLiFia", "FixedZXZ", ["A", "B", "C"], kukaArm, MappingStatus: "Contradictory"),
             new("TechmanRobotTemplate", "Techman", "FixedXYZ", ["Rx", "Ry", "Rz"], dobot),
             new("TormachRobotTemplate", "Tormach", "FixedXYZ", ["A", "B", "C"], fanuc),
