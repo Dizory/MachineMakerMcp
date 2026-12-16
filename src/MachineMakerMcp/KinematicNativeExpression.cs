@@ -46,6 +46,13 @@ internal sealed partial class KinematicExpression
         {
             case Op.Negate: return left.Scale(-Exact.One);
             case Op.Power when node.Number == 1: return left;
+            case Op.Power:
+                // Work in the finite Fourier basis. Normalizing at each step
+                // avoids expanding sin(x)^16 into 32768 separate products.
+                ExactForm? product = new(Exact.One, default, default, default, []);
+                for (int i = 0; i < (int)node.Number && product != null; i++)
+                    product = WaveProduct(product, left);
+                return product;
             case Op.Sin or Op.Cos when left.Constant.IsZero && left.Slope.IsZero && left.Terms.Length == 0:
                 return new(default, default, default, default,
                     [new(Exact.One, left.PiSlope, left.PiConstant, node.Operation == Op.Sin)]);
@@ -59,6 +66,7 @@ internal sealed partial class KinematicExpression
                     Op.Multiply when right.IsRationalConstant => left.Scale(right.Constant),
                     Op.Multiply when left.IsPiConstant => MultiplyByPi(right, left.PiConstant),
                     Op.Multiply when right.IsPiConstant => MultiplyByPi(left, right.PiConstant),
+                    Op.Multiply => WaveProduct(left, right),
                     Op.Divide when right.IsRationalConstant && !right.Constant.IsZero => left.Scale(Exact.One / right.Constant),
                     _ => null
                 };
@@ -70,12 +78,60 @@ internal sealed partial class KinematicExpression
                 ? new(default, default, form.Constant * multiplier, form.Slope * multiplier, []) : null;
     }
 
+    // Product-to-sum on exact rational multiples of pi. Keep the constant
+    // component until the last multiplication, even though final displacement
+    // is measured relative to the design position.
+    private static ExactForm? WaveProduct(ExactForm a, ExactForm b)
+    {
+        static bool Admissible(ExactForm p) => p.Slope.IsZero && p.PiSlope.IsZero && p.PiConstant.IsZero &&
+            p.Constant.Small && p.Terms.All(t => t.Amplitude.Small && t.PiSlope.Small && t.PhaseInPi.Small);
+        if (!Admissible(a) || !Admissible(b) || (long)a.Terms.Length * b.Terms.Length > 4096) return null;
+        var half = Exact.FromDouble(0.5);
+        var constant = a.Constant * b.Constant;
+        var coefficients = new Dictionary<(Exact Rate, Exact Phase), Exact>();
+        Exact Phase(HarmonicArgument t) => t.Sine ? t.PhaseInPi + -half : t.PhaseInPi;
+        void Add(Exact magnitude, Exact rate, Exact phase)
+        {
+            if (magnitude.IsZero) return;
+            if (rate.Numerator.Sign < 0) { rate = -rate; phase = -phase; }
+            phase = phase.ReducePhase(out bool negative);
+            if (negative) magnitude = -magnitude;
+            if (rate.IsZero)
+            {
+                if (phase.IsZero) { constant += magnitude; return; }
+                if (phase == half) return;
+            }
+            var key = (rate, phase);
+            coefficients[key] = coefficients.GetValueOrDefault(key) + magnitude;
+        }
+        foreach (var u in a.Terms) Add(u.Amplitude * b.Constant, u.PiSlope, Phase(u));
+        foreach (var v in b.Terms) Add(v.Amplitude * a.Constant, v.PiSlope, Phase(v));
+        foreach (var u in a.Terms)
+        foreach (var v in b.Terms)
+        {
+            var amplitude = u.Amplitude * v.Amplitude * half;
+            Add(amplitude, u.PiSlope + v.PiSlope, Phase(u) + Phase(v));
+            Add(amplitude, u.PiSlope + -v.PiSlope, Phase(u) + -Phase(v));
+        }
+        if (coefficients.Count > 128 || !constant.Small) return null;
+        return new(constant, default, default, default, coefficients.Where(x => !x.Value.IsZero)
+            .Select(x => new HarmonicArgument(x.Value, x.Key.Rate, x.Key.Phase, false)).ToArray());
+    }
+
     internal readonly record struct Exact
     {
         internal BigInteger Numerator { get; }
         private readonly BigInteger _denominator;
         internal BigInteger Denominator => IsZero ? BigInteger.One : _denominator;
         internal bool IsZero => Numerator.IsZero;
+        internal bool Small => Numerator.GetBitLength() <= 2048 && Denominator.GetBitLength() <= 2048;
+        internal Exact ReducePhase(out bool negative)
+        {
+            var turns = BigInteger.DivRem(Numerator, Denominator, out var remainder);
+            if (remainder.Sign < 0) { remainder += Denominator; turns--; }
+            negative = !turns.IsEven;
+            return new(remainder, Denominator);
+        }
         internal static Exact One => new(1, 1);
 
         private Exact(BigInteger numerator, BigInteger denominator)

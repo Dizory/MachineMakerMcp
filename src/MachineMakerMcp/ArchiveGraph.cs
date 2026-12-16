@@ -16,6 +16,8 @@ internal static partial class ArchiveGraph
     internal static JsonElement SchemeInput(JsonElement definition, out bool subAxial)
     {
         subAxial = false;
+        if (definition.ValueKind == JsonValueKind.Object && definition.TryGetProperty("robotClass", out _))
+            return RobotArchiveSchemeInput(definition);
         if (definition.ValueKind != JsonValueKind.Object || !definition.TryGetProperty("swiss", out var swiss) ||
             swiss.ValueKind != JsonValueKind.Object) return definition;
         if (swiss.TryGetProperty("axialSide", out var side))
@@ -44,8 +46,22 @@ internal static partial class ArchiveGraph
 
     internal static async Task<Built> Build(JsonElement definition, bool generateCh, CancellationToken token,
         bool includeScheme = false, JsonElement? archivePose = null, bool rotaryDriver = false, bool exactMotion = false,
-        bool splitSwissGraph = false, ArchiveClosureSetup? closedMotion = null)
+        bool splitSwissGraph = false, ArchiveClosureSetup? closedMotion = null, JsonElement? coupledDrives = null)
     {
+        var authorInput = definition;
+        KinematicCoupledDrive.Compilation? coupling = null;
+        if (coupledDrives is { } laws)
+        {
+            if (!includeScheme && !exactMotion || splitSwissGraph || closedMotion != null ||
+                definition.ValueKind != JsonValueKind.Object || !definition.TryGetProperty("nodes", out _) ||
+                definition.TryGetProperty("robotClass", out _) ||
+                definition.TryGetProperty("group", out var group) && group.ValueKind == JsonValueKind.String && group.GetString() == "Robot")
+                throw new McpException("MMM_COUPLED_DRIVES: use an explicit machine tree and includeScheme or exactMotion.");
+            // A fixed project uses the authored target frames and the exact law
+            // at the requested pose, even if a separate XML uses a bounded fit.
+            if (includeScheme) coupling = KinematicCoupledDrive.Expand(definition, laws, token);
+            if (!archivePose.HasValue && !exactMotion) definition = coupling!.Definition;
+        }
         var tree = KinematicTree.ForPreview(SchemeInput(definition, out var subAxial), out var xml);
         if (tree.Nodes.Length == 0 || tree.Nodes.Length > 512) throw new McpException("MMM_NODE_COUNT");
         if (closedMotion != null)
@@ -61,17 +77,19 @@ internal static partial class ArchiveGraph
             archivePose ??= JsonSerializer.SerializeToElement(new { });
         }
         if (archivePose.HasValue && (!(includeScheme || exactMotion) || archivePose.Value.ValueKind != JsonValueKind.Object ||
-            tree.NativeSwiss || tree.Group == "Robot" || closedMotion == null && !tree.Nodes.Any(n => n.Drive != null)))
+            tree.NativeSwiss || tree.Group == "Robot" || closedMotion == null && !coupledDrives.HasValue && !tree.Nodes.Any(n => n.Drive != null)))
             throw new McpException("MMM_FIXED_POSE: supply includeScheme and an explicit driven machine tree.");
-        var projection = archivePose.HasValue ? KinematicPoses.Solve(tree, archivePose).ToDictionary(p => p.Node.Id) : null;
+        var commands = archivePose.HasValue && coupledDrives is { } formula
+            ? new KinematicCoupledDrive.Evaluator(tree, formula, token).Evaluate(archivePose).Positions : archivePose;
+        var projection = commands.HasValue ? KinematicPoses.Solve(tree, commands).ToDictionary(p => p.Node.Id) : null;
         var authored = tree;
         bool linked = includeScheme && projection == null && !tree.NativeSwiss && tree.Group != "Robot" &&
             tree.Nodes.Any(n => n.Drive != null);
         if (splitSwissGraph && (tree.Group != "Swiss" || tree.NativeSwiss || projection != null ||
             tree.Nodes.Any(n => n.Drive != null) || rotaryDriver))
             throw SplitSwissError("expected independent Swiss axes without archivePose or adapters");
-        var recipe = new ArchiveSource(definition) { FixedPose = archivePose, ExactMotion = exactMotion, SplitSwissGraph = splitSwissGraph,
-            ClosedMotion = closedMotion };
+        var recipe = new ArchiveSource(authorInput) { FixedPose = archivePose, ExactMotion = exactMotion, SplitSwissGraph = splitSwissGraph,
+            ClosedMotion = closedMotion, CoupledDrives = coupledDrives };
         if (rotaryDriver && !linked)
             throw new McpException("MMM_ROTARY_DRIVER: use includeScheme and a driven tree without archivePose");
         if (linked)
@@ -88,7 +106,7 @@ internal static partial class ArchiveGraph
             "Swiss" when splitSwissGraph => new Swiss(),
             "Swiss" when !tree.NativeSwiss && (includeScheme || exactMotion) => new Lathe(),
             "Swiss" => NewSwiss(tree),
-            "Robot" => NewRobot(tree, parts),
+            "Robot" => NewRobot(tree, parts, definition),
             "Turning" or "MillTurn" => new Lathe(),
             "Milling" or "WireEDM" => new Mill(),
             _ => throw new McpException("MMM_GROUP")
@@ -210,11 +228,12 @@ internal static partial class ArchiveGraph
         if (graph.Descendants().Any(n => n.Ancestors().Take(62).Count() >= 62))
             throw new McpException("MMM_READER_DEPTH: the editor permits a graph depth of 64");
         string[] schemeOnly = definition.EnumerateObject().Select(p => p.Name)
-            .Where(s => s is not ("name" or "group" or "nodes" or "swiss" or "images")).ToArray();
+            .Where(s => s is not ("name" or "group" or "nodes" or "swiss" or "images" or "robotClass" or "deltaRodSpacingMm" or "deltaArmCount" or "deltaNativeFrames")).ToArray();
         if (projection != null) schemeOnly = [..schemeOnly, "nodes.motion"];
         if (includeScheme)
-            (recipe.Draft, recipe.CompiledScheme) = await OsdTools.CompileArchiveScheme(definition,
-                Guid.Parse(owner.GUID), generateCh, token);
+            (recipe.Draft, recipe.CompiledScheme) = owner is ArchivedDelta
+                ? await AssemblyArchive.WriteDeltaScheme(graph, graph, assets, generateCh, token)
+                : await OsdTools.CompileArchiveScheme(authorInput, Guid.Parse(owner.GUID), generateCh, token, coupledDrives, coupling);
         recipe.SchemeOnly = schemeOnly;
         return new(graph, assets, schemeOnly, xml.Root!.Element("SCType")) { Sources = { [0] = recipe } };
     }

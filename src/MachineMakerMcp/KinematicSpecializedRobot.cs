@@ -189,7 +189,7 @@ internal static partial class KinematicRobotLayout
         };
     }
 
-    internal static JsonElement DrivenFromArchive(JsonElement definition)
+    internal static JsonElement DrivenFromArchive(JsonElement definition, double[]? nativeHeavyRatios = null)
     {
         if (definition.ValueKind != JsonValueKind.Object || !definition.TryGetProperty("group", out var group) ||
             group.ValueKind != JsonValueKind.String || group.GetString() != "Robot")
@@ -263,7 +263,7 @@ internal static partial class KinematicRobotLayout
             // at that pivot without rotating the yoke or shifting the pivot.
             AddDrive("RestoreJ2AtJ3", yoke.Id, Offset(j3.Origin, yoke.Origin, j3.Id), j2, j2.Scale);
             Reparent(j3.Id, "RestoreJ2AtJ3");
-            AddDrive("CancelJ2AtLock", j3.Id, horizontalLock.Origin, j2, -j2.Scale);
+            AddDrive("CancelJ2AtLock", j3.Id, horizontalLock.Origin, j2, -j2.Scale, horizontalLock.Direction);
             Reparent(horizontalLock.Id, "CancelJ2AtLock");
             SetDrive(byId[horizontalLock.Id], j3, -j3.Scale);
             var visual = new Dictionary<string, (KinematicNode Source, double Ratio)[]>(StringComparer.Ordinal)
@@ -351,8 +351,8 @@ internal static partial class KinematicRobotLayout
             bool flexible = parsed["Joint2_2"].Parent == "Joint1";
             var source = flexible ? j2 : j3;
             double ratio = source.Scale * (flexible ? 1 : -1);
-            SetDrive(byId["Joint2_1"], source, ratio);
-            SetDrive(byId["Joint2_2"], source, -ratio);
+            SetDrive(byId["Joint2_1"], source, nativeHeavyRatios?[0] ?? ratio);
+            SetDrive(byId["Joint2_2"], source, nativeHeavyRatios?[1] ?? -ratio);
         }
 
         return JsonSerializer.SerializeToElement(result);

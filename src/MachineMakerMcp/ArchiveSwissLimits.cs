@@ -85,14 +85,18 @@ internal sealed partial class AssemblyArchive
             throw Error("SWISS_EDITOR_SOURCE");
         var owner = Resolve(Child(xml.Root, "Mechanisms")!.Elements().ElementAt(index), Objects(xml.Root!));
         if (Guid.Parse(RequiredGuid(Child(owner, "GUID"))) != expected) throw Error("SWISS_EDITOR_IDENTITY");
-        return source.PreviewTree();
+        var tree = source.PreviewTree();
+        if (ArchiveGraph.IsManualSplitSwiss(tree)) throw Error("SWISS_EDITOR_SOURCE");
+        return tree;
     }
 
-    private object WriteSwissLimitsPage(ArchiveSource source, CancellationToken token)
+    private object? WriteSwissLimitsPage(ArchiveSource source, CancellationToken token)
     {
+        var tree = source.PreviewTree();
+        if (ArchiveGraph.IsManualSplitSwiss(tree)) return null;
         var owner = Resolve(Child(xml.Root, "Mechanisms")!.Elements().Single(), Objects(xml.Root!));
         var guid = RequiredGuid(Child(owner, "GUID"));
-        var graph = ArchiveGraph.SwissLimitGraph(source.PreviewTree(),guid);
+        var graph = ArchiveGraph.SwissLimitGraph(tree,guid);
         var page = NewAssembly("Swiss B1 B2 Limits", "SwissTypeMachineBuilding", [graph]);
         var result = JsonNode.Parse(WriteNew(new(page, [], []), false, token))!;
         return new { path = (string)result["path"]!, sha256 = (string)result["sha256"]!,

@@ -27,7 +27,7 @@ public static partial class OsdTools
 
 internal static partial class KinematicMultiHead
 {
-    internal static object Generate(JsonElement definition, JsonElement head, CancellationToken token)
+    internal static object Generate(JsonElement definition, JsonElement head, CancellationToken token, bool generateBodies = true)
     {
         token.ThrowIfCancellationRequested();
         var tree = KinematicTree.Parse(definition);
@@ -126,7 +126,7 @@ internal static partial class KinematicMultiHead
         var generated = JsonSerializer.SerializeToElement(result);
         _ = KinematicTree.ForPreview(generated);
         token.ThrowIfCancellationRequested();
-        if (bodies.Count > 0) generated = PublishBodies(result, bodies, token);
+        if (generateBodies && bodies.Count > 0) generated = PublishBodies(result, bodies, token);
         return new
         {
             schema = "mm.multi-head/1", definition = generated, mount = mountId, branchRoot = id, added,

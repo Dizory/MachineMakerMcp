@@ -199,3 +199,37 @@
 две конкретные четырёхосевые реализации, `Scara4Axes` и `Palletizing`.
 Для пятиосевой конструкции документация подтверждает маршрут
 `outputFormat: "explicitTree"` с классом `Robot5Axes`.
+
+## Чтение и запись Generic Robot JSON
+
+Передайте локальный `path` и `sourceSha256` в `inspect_robot_spec`. Результат
+содержит `specification` и режим `outputFormat` для `create_robot_spec`. Для
+файла `robot.mcp.json` инструмент также возвращает готовое `draftArguments`.
+В штатном `generic-robot-spec` версии 1 из файла читаются геометрия осей или
+именованные размеры, флаги `inverted`, атрибуты TCP, ссылки `mesh` и `output`.
+Пути из содержимого передаются как поля формата. В относительных ссылках
+`mesh` за основу берётся каталог файла в том приложении, где его открывают.
+
+Именованные размеры для `Robot6Axes`, `Robot6AxesHeavyDuty` и
+`Robot6AxesFlexibleHeavyDuty` имеют ключи `A12X`, `A12Z`, `A23Z`, `A34Z`,
+`A35X`, `A14Y` и `A56X`. Для `Scara4Axes` используются `H1`, `L1`, `L2`
+и `H2`. В `inverted` флаги перечисляются в порядке суставов. При наличии
+непустого `joints` MM19 использует описание осей. Стандартная SCARA и SCARA
+с подвижной колонной используют один класс `Scara4Axes`. Выберите тип
+кинематики на механизме перед импортом JSON. В `.mmm` тип записывается
+явно в `CurrentKinematicType`.
+
+Для `Cobot6Axes` передайте `archiveClass: "Cobot6Axes"` вместе с геометрией
+шести независимых поворотных суставов в `generate_robot_layout`. Результат
+`archiveArguments` подходит для `create_mmm_mechanism` и `create_mma_project`.
+При чтении `.mmm` `reopen_mmm_mechanism` возвращает и явное дерево, и
+аргументы для сохранения класса `Cobot6Axes`.
+
+`reopen_mmm_mechanism` читает движение и геометрию `Robot6AxesHeavyDuty`,
+`Robot6AxesFlexibleHeavyDuty` и `Palletizing` из графа `.mmm` v2. Для
+паллетайзеров возвращаются проекции дополнительных осей, связанных с
+основными суставами, компенсаторами или ранее объявленными звеньями.
+Результат `draftArguments` находится в системе базы; её исходное
+размещение доступно в `basePlacement`. Для редактирования фирменных
+настроек исходного графа используйте `edit_mmm_mechanism`, для включения
+фирменного механизма в ячейку — `create_mma_project` с исходным `.mmm`.

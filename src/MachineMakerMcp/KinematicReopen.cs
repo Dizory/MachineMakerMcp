@@ -41,6 +41,7 @@ public static partial class OsdTools
             return new
             {
                 schema = "mm.reopen/1", schemeContentHash = digest, plan.XmlType, plan.Nodes, plan.Axes,
+                driveSourceEmbedded = DriveSourceComments(document).Any(),
                 assets.Report, draftArguments = new { definition, generateCh = rebuildCh, editorReady = true },
                 machineCoreVerified = false, editorVerified = false
             };
@@ -53,7 +54,8 @@ public static partial class OsdTools
     }
 
     private static async Task<DraftAssets> ReadDraftAssets(XDocument document, string path,
-        CancellationToken token, Dictionary<string,string>? expected = null, bool rebuildCh = false)
+        CancellationToken token, Dictionary<string,string>? expected = null, bool rebuildCh = false,
+        Dictionary<string,byte[]>? captureOsd = null)
     {
         if (document.Root?.Name != "SCCollection" ||
             document.Root.Elements("SCType").Where(e => e.Element("Schema") != null).ToArray() is not [var machine] ||
@@ -88,6 +90,8 @@ public static partial class OsdTools
                 throw new McpException("KINEMATIC_EDITOR_IMAGE_LINK");
             string key = KinematicCollisions.Id(link.Parent!);
             var osd = await Open(reference, ".osd");
+            if (captureOsd != null && !captureOsd.TryAdd(reference.Replace('\\','/'), osd.Data))
+                throw new McpException("KINEMATIC_DRIVE_SOURCE_IMAGE: " + key);
             var info = OsdExchange.Read(osd.Data, token, out _);
             if (info.metadataOnly) empty++;
             if (!images.TryAdd(key, new { path = osd.Path, sha256 = osd.Hash, allowEmptyAxis = info.metadataOnly }))

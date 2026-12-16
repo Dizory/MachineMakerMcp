@@ -68,7 +68,7 @@ internal sealed partial class AssemblyArchive
         internal void StartProjection()
         {
             if (originalSource == null) { ProjectionIssue = "noVerifiedSource"; return; }
-            if (originalSource.FixedPose != null || originalSource.RotaryDrivers.Length != 0)
+            if (originalSource.FixedPose != null || originalSource.RotaryDrivers.Length != 0 || originalSource.CoupledDrives != null)
             { ProjectionIssue = "projectedDrive"; return; }
             var json = JsonNode.Parse(originalSource.Encode("",""))!.AsObject();
             if (json["definition"]?["nodes"] is not JsonArray)

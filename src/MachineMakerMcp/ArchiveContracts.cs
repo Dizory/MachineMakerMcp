@@ -127,7 +127,13 @@ internal static partial class ArchiveGraph
     }
 
     [DataContract(Name = "NodeParameterName", Namespace = Model)]
-    private enum PartKey { [EnumMember] NodeSCTypeId }
+    private enum PartKey
+    {
+        [EnumMember] NodeSCTypeId,
+        [EnumMember] IsClonable,
+        [EnumMember] IsDeltaAttachPoint,
+        [EnumMember] IsVisModelNotNecessary
+    }
 
     [DataContract(Name = "ConnectionPlaceParameterName", Namespace = Connectors)]
     private enum SocketKey { [EnumMember] ConnectorSCTypeId, [EnumMember] ExternalToolNumber }
