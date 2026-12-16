@@ -15,9 +15,15 @@ try {
     if ($Push -and (git ls-remote $repo refs/heads/main).Split()[0] -ne $commit) {
         throw 'Push the tested source to main first.'
     }
+    & "$PSScriptRoot/Build-StepGeometry.ps1"
     dotnet restore --locked-mode
     dotnet test tests/MachineMakerMcp.Tests -c Release --no-restore
     dotnet publish src/MachineMakerMcp -c Release --no-restore -o $publish -p:DebugType=None
+    foreach ($asset in 'mm-step-geometry.exe','STEP-NOTICES.txt') {
+        if ((Get-FileHash "$publish/$asset").Hash -ne (Get-FileHash "$root/artifacts/step-module/$asset").Hash) {
+            throw "STEP component mismatch. $asset"
+        }
+    }
     $version = dotnet "$publish/MachineMakerMcp.dll" --self-test
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version.' }
     if (Get-ChildItem $publish -Recurse -File | Where-Object Name -Match '^(MachineCore|OSDMaker|CHMaker|UnityPlayer)|\.(osd|ch|xml|pdb)$') {

@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Xml;
 using ModelContextProtocol;
 
@@ -10,7 +9,8 @@ internal static class SwissHulls
     // Bound the errors in RᵀR and det(R) while retaining the original matrix for CH verification.
     private const double OsdRotationTolerance = 3e-6;
 
-    internal sealed record Result(string Model, string SourceOsdSha256, string Sha256, ChStream.Summary Geometry);
+    internal sealed record Result(string Model, string SourceOsdSha256, string Sha256, ChStream.Summary Geometry,
+        string? Approximation = null, string? FallbackReason = null);
 
     internal static string NodePath(string stem) => stem switch
     {
@@ -69,14 +69,16 @@ internal static class SwissHulls
         foreach (string stem in stems)
         {
             byte[] osd = placed[stem];
-            var matrix = ValidateOsd(osd, token);
-            byte[] ch = await DraftProcess.Run(true, new ChWorker.Job(osd, preset), TimeSpan.FromSeconds(60), token,
-                (text, _, _) => Task.FromResult(JsonSerializer.Deserialize<byte[]>(text)
-                    ?? throw new McpException(ChWorker.GenerationError)), keepWorkspace: false);
-            var geometry = Verify(ch, matrix, token, preset);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(60));
+            ChWorker.Output built;
+            try { built = await Task.Run(() => ChWorker.Generate(osd, preset, timeout.Token), timeout.Token); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { throw new McpException("CH_TIMEOUT"); }
+            token.ThrowIfCancellationRequested();
+            byte[] ch = built.Data;
             string hash = OsdTools.Hash(ch);
             output.Write(stem + ".ch", ch, hash);
-            results.Add(new($"Images/{stem}.ch", OsdTools.Hash(osd), hash, geometry));
+            results.Add(new($"Images/{stem}.ch", OsdTools.Hash(osd), hash, built.Geometry, built.Approximation, built.FallbackReason));
         }
         return results.ToArray();
     }

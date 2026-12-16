@@ -181,7 +181,7 @@ public static class StepTools
     }
 
     [McpServerTool(Name = "convert_step_to_osd", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Преобразовать доверенный STEP Part 21 до 64 МиБ в OSD через штатный OSDMaker MachineMaker 19 или 20. " +
+     Description("Преобразовать STEP в OSD внутри MCP. Для FACETED_BREP есть встроенный разбор плоских граней, для других поддерживаемых BREP нужен комплектный модуль геометрии. " +
         "Передайте SHA-256 из inspect_step_source. Создаёт отдельный каталог с манифестом и до 256 OSD. " +
         "Проверьте complete, масштаб и локальные координаты. Для create_kinematic_draft используйте models[].image. " +
         "Оси и связи задаются отдельно. SprutCAM не запускается.")]
@@ -192,7 +192,7 @@ public static class StepTools
         ImportSource(path, sourceSha256, true, cancellationToken);
 
     [McpServerTool(Name = "import_step_assembly", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Экспериментальный импорт только девяти контрольных STEP на проверенных сборках 19 и 20. " +
+     Description("Автономный импорт контрольных STEP, поддержанных встроенным разбором граней. " +
         "Поддерживаются Pair, Twin CD и Twin DC в мм, см и м. Манифест и OSD временные до конца сеанса. " +
         "Единицы неизвестны. Для проверки " +
         "передайте manifestPath и layout.manifestSha256 в inspect_machine_layout.")]
@@ -217,7 +217,7 @@ public static class StepTools
                     throw new McpException("STEP_STRUCTURE_FORMAT");
             }
             else if (!StepWorker.Supports(sourceSha256, input.Length)) throw new McpException("STEP_FIXTURE_REQUIRED");
-            return await Import(input, sourceSha256, Installation(), general, cancellationToken);
+            return await Import(input, sourceSha256, "builtin", general, cancellationToken);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception
             or InvalidDataException or JsonException or ArgumentException)
@@ -225,19 +225,6 @@ public static class StepTools
         finally { Gate.Release(); }
     }
 
-    private static string Installation()
-    {
-        var basePath = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
-        foreach (var version in new[] { "19", "20" })
-        {
-            string path = Path.Combine(basePath, "Sprut Technology", "SprutCAM", "Version " + version, "MachineMaker");
-            if (Path.IsPathFullyQualified(MachineTools.Root) &&
-                Path.TrimEndingDirectorySeparator(Path.GetFullPath(MachineTools.Root))
-                    .Equals(path, StringComparison.OrdinalIgnoreCase))
-                return version;
-        }
-        throw new McpException("STEP_INSTALLATION_REQUIRED");
-    }
 
     private static async Task ConvertInChild(string job, string scratch, string version, string digest, bool general,
                                              CancellationToken token)
@@ -261,17 +248,22 @@ public static class StepTools
         {
             child.StandardInput.Close();
             var output = child.StandardOutput.BaseStream.CopyToAsync(Stream.Null, token);
-            var errors = child.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
+            var errors = child.StandardError.ReadToEndAsync(token);
             await child.WaitForExitAsync(token);
             await Task.WhenAll(output, errors);
-            if (child.ExitCode == 2) throw new McpException("STEP_INSTALLATION_REQUIRED");
+            if (child.ExitCode == 2)
+            {
+                string reason = (await errors).Trim();
+                throw new McpException(reason.StartsWith("STEP_", StringComparison.Ordinal) && reason.Length <= 65
+                    ? reason : "STEP_STANDALONE_UNSUPPORTED");
+            }
             if (child.ExitCode != 0) throw new McpException("STEP_WORKER_FAILED");
         }
         finally
         {
             if (!child.HasExited)
             {
-                try { child.Kill(); }
+                try { child.Kill(entireProcessTree: true); }
                 catch (InvalidOperationException) when (child.HasExited) { }
                 await child.WaitForExitAsync(CancellationToken.None);
             }
@@ -305,7 +297,7 @@ public static class StepTools
             byte[] bytes = await LocalSnapshot.Read(candidate, "STEP_OUTPUT", token);
             var rebuilt = StepWorker.BuildManifest(job, version, digest, general);
             if (!bytes.AsSpan().SequenceEqual(rebuilt)) throw new McpException("STEP_OUTPUT_INVALID");
-            var (nodes, diagnostics, images, occurrences) = AssemblyTools.CheckStepManifest(bytes);
+            var (nodes, diagnostics, images, occurrences) = AssemblyTools.CheckStepManifest(bytes, confirmed: general);
             token.ThrowIfCancellationRequested();
 
             // Only verified images and the exact manifest leave staging. Never return logs, STEP or the raw tree.
@@ -335,7 +327,7 @@ public static class StepTools
             var summary = general ? JsonSerializer.Serialize(new
             {
                 schema = "mm.step-osd/1", sourceSha256 = digest, manifestPath = path, manifestSha256 = pin,
-                units = "unknown", nodeCount = nodes, modelCount = images.Count, diagnosticCount = diagnostics,
+                units = "mm", frame = "assembly-root", converter = "built-in", nodeCount = nodes, modelCount = images.Count, diagnosticCount = diagnostics,
                 complete = diagnostics == 0, models
             }) : JsonSerializer.Serialize(new
             {
@@ -456,7 +448,7 @@ public static class StepTools
     }
 
     [McpServerTool(Name = "create_swiss_facet_draft", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Записать временный черновик Swiss Type A (X2 - Y) через MachineCore. Только эталон " +
+     Description("Записать временный черновик Swiss Type A (X2 - Y) внутри MCP. Только эталон " +
         "pair-distinct.step. Задайте жёсткую позу сборки в X1 при равных углах и назначьте все три " +
         "вхождения, хотя бы одно на каждую ветвь. В setup можно добавить holderPositionsMm с тройками " +
         "lathe7 и axial11 в локальных координатах соответствующих блоков, по умолчанию обе [1,2,3] мм. " +
@@ -522,7 +514,7 @@ public static class StepTools
         "должны точно сохраняться в XML, иначе SWISS_DIMENSION_PRECISION. " +
         "initialDeg и designDeg от 0 до 90° включительно. Каждый угол должен точно сохраняться в Single и XML. " +
         "Подходит шаг 0.0625°. При потере точности SWISS_ANGLE_PRECISION. Гнёзда №7 и №11 из контрольного примера. " +
-        "Схема проверяется повторным чтением в MachineCore. Без проверки редактора, движений в CAM и CH.")]
+        "MCP проверяет структуру записанной схемы. Без проверки редактора, движений в CAM и CH.")]
     public static async Task<string> CreateSwissStepDraft(
         [Description(ConfirmedPath)] string path, [Description(ConfirmedPin)] string manifestSha256,
         [Description(SwissSetup)] JsonElement setup, [Description(SwissPose)] JsonElement assemblyToX1,
@@ -538,7 +530,7 @@ public static class StepTools
         "Укажите две детали fixed и две rotating. На каждой половине две детали объединяются в один OSD " +
         "с общей локальной матрицей, без отдельных дочерних узлов. В images четыре вхождения и два пути. " +
         "Углы и размеры должны точно сохраняться, как в create_swiss_step_draft. " +
-        "Проверка через MachineCore, без проверки в редакторе и CAM, без движений и CH.")]
+        "Проверка структуры средствами MCP, без проверки в редакторе и CAM, без движений и CH.")]
     public static async Task<string> CreateSwissGroupedDraft(
         [Description(ConfirmedPath)] string path, [Description(ConfirmedPin)] string manifestSha256,
         [Description(SwissSetup)] JsonElement setup, [Description(SwissPose)] JsonElement assemblyToX1,

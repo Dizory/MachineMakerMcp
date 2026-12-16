@@ -542,7 +542,7 @@ public static class AssemblyTools
     }
 
     [McpServerTool(Name = "inspect_assembly", ReadOnly = true),
-     Description("Проверить сборку из mm.assembly/1, ссылки, SHA-256 и сетки OSD через MachineCore. В ответе смотреть complete и статусы каждой модели. CH и движения не проверяются.")]
+     Description("Проверить сборку из mm.assembly/1, ссылки, SHA-256 и сетки OSD средствами MCP. В ответе смотреть complete и статусы каждой модели. CH и движения не проверяются.")]
     public static async Task<string> InspectAssembly(
         [Description("Полный локальный путь к файлу *.mm.json рядом с OSD")] string path,
         CancellationToken cancellationToken)

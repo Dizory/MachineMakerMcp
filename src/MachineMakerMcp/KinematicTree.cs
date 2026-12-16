@@ -37,7 +37,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
         var inputOrder = new List<KinematicNode>();
         foreach (var item in nodes.EnumerateArray())
         {
-            var node = ParseNode(item, $"definition.nodes[{inputOrder.Count}]", dimensions);
+            var node = ParseNode(item, $"definition.nodes[{inputOrder.Count}]", dimensions, group == "Robot");
             if (!byId.TryAdd(node.Id, node))
                 throw Error(node.Id, "duplicate node ID");
             if (node.Address is not null && !addresses.Add(node.Address))
@@ -173,7 +173,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
         return ordered.ToArray();
     }
 
-    private static KinematicNode ParseNode(JsonElement input, string context, IReadOnlyDictionary<string,double> dimensions)
+    private static KinematicNode ParseNode(JsonElement input, string context, IReadOnlyDictionary<string,double> dimensions, bool robot)
     {
         var fields = Fields(input, context, "id", "parent", "kind", "origin", "direction",
             "address", "min", "max", "home", "design", "control", "channel", "number", "image",
@@ -266,7 +266,12 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             throw Error(context + ".home", "outside [min, max]");
         // DesignTimeValue locates CAD geometry. It need not be a reachable operating pose.
         double scale = Real(fields["scale"], context + ".scale", 1);
-        if (scale is not (1 or -1)) throw Error(context + ".scale", "expected 1 or -1");
+        if (robot && kind == "rotary" && stations == null && drive == null)
+        {
+            if ((float)scale == 0 || !float.IsFinite((float)scale))
+                throw Error(context + ".scale", "expected a nonzero robot joint ratio within the MachineCore range");
+        }
+        else if (scale is not (1 or -1)) throw Error(context + ".scale", "expected 1 or -1");
         string? parameterId = axis && drive == null ? ReadText(fields["parameterId"], context + ".parameterId", id + "Pos") : null;
         if (parameterId != null) CheckId(parameterId, context + ".parameterId");
         bool external = Flag("externalSpindle");

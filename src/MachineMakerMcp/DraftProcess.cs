@@ -6,7 +6,7 @@ using ModelContextProtocol;
 
 namespace MachineMakerMcp;
 
-// MachineCore uses process-wide services. Keep only a validated result in the private workspace.
+// Keep assembly jobs and their transient files in isolated workspaces.
 internal static class DraftProcess
 {
     internal static async Task<TResult> Run<T, TResult>(bool swiss, T request, TimeSpan timeout,
@@ -14,13 +14,8 @@ internal static class DraftProcess
         bool keepWorkspace = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        bool hull = request is ChWorker.Job;
-        bool editor = request is KinematicEditor.Job;
-        bool millingGeometry = request is MillingGeometryWorker.Job;
-        bool conveyor = request is ConveyorWorker.Job;
-        bool robot = request is RobotTcpWorker.Job;
-        string prefix = robot ? "ROBOT_TCP" : conveyor ? "CONVEYOR" : millingGeometry ? "MILLING_GEOMETRY" : editor ? "KINEMATIC_EDITOR" : hull ? "CH" : swiss ? "SWISS" : "MILLING";
-        string mode = robot ? "--robot-tcp-worker" : conveyor ? "--conveyor-worker" : millingGeometry ? "--milling-geometry-worker" : editor ? "--kinematic-editor-worker" : hull ? "--ch-worker" : !swiss ? "--milling-worker" :
+        string prefix = swiss ? "SWISS" : "MILLING";
+        string mode = !swiss ? "--milling-worker" :
             request is SwissControlPair.SkeletonJob ? "--swiss-skeleton-worker" :
             request is SwissOsdDraft.Job ? "--swiss-osd-worker" :
             request is SwissFacetDraft.Job ? "--swiss-facet-worker" : "--swiss-worker";
@@ -30,14 +25,6 @@ internal static class DraftProcess
             !Path.GetFileNameWithoutExtension(dotnet).Equals("dotnet", StringComparison.OrdinalIgnoreCase) ||
             !Path.IsPathFullyQualified(dll) || !File.Exists(dll))
             throw new McpException(prefix + "_HOST_REQUIRED");
-        string? cam = Environment.GetEnvironmentVariable("MM_CAM_EXE");
-        if (!robot && (string.IsNullOrEmpty(cam) || !Path.IsPathFullyQualified(cam) ||
-            Path.GetFullPath(cam).StartsWith(@"\\", StringComparison.Ordinal) ||
-            !Path.GetFileName(cam).Equals("sc.exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(cam)))
-            throw new McpException("CAM_PATH_REQUIRED");
-        if (!Path.IsPathFullyQualified(MachineTools.Root) ||
-            Path.GetFullPath(MachineTools.Root).StartsWith(@"\\", StringComparison.Ordinal))
-            throw new McpException(prefix + "_INSTALLATION_REQUIRED");
 
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(timeout);
@@ -68,17 +55,6 @@ internal static class DraftProcess
                 await worker.WaitForExitAsync(token);
                 string text = await output;
                 string error = (await errors).Trim();
-                if (worker.ExitCode != 0 && robot)
-                    throw new McpException(RobotTcpWorker.ErrorCode(error));
-                if (worker.ExitCode != 0 && conveyor)
-                    throw new McpException(ConveyorWorker.ErrorCode(error));
-                if (worker.ExitCode != 0 && millingGeometry)
-                    throw new McpException(MillingGeometryWorker.ErrorCode(error));
-                if (worker.ExitCode != 0 && editor)
-                    throw new McpException(KinematicEditor.ErrorCode(error));
-                if (worker.ExitCode != 0 && hull)
-                    throw new McpException(error is ChWorker.InstallationError or ChWorker.InputError
-                        ? error : ChWorker.GenerationError);
                 if (worker.ExitCode != 0 && swiss)
                     throw new McpException(SwissLinearLimits.IsWorkerError(error) ||
                         error is "SWISS_DRAFT_PROFILE" or SwissWorker.PrecisionError or

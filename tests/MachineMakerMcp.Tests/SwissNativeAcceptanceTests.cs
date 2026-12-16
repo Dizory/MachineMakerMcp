@@ -1,12 +1,13 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml.Linq;
 
 namespace MachineMakerMcp.Tests;
 
 [Collection(nameof(SwissNativeServer))]
 public sealed class SwissNativeAcceptanceTests
 {
-    [SwissNativeFact]
+    [Fact]
     public Task AuditedSplitHeadMatchesCamLandmarksAndHandsOffTheControlPair() =>
         SwissNativeServer.Run(async Call =>
         {
@@ -15,7 +16,9 @@ public sealed class SwissNativeAcceptanceTests
             var assembly = await Call("assemble_swiss_osd_package", prepared["assemblyArguments"]!);
             Assert.True((bool)assembly["axisComparison"]!["matches"]!);
             Assert.Equal(9, (int)assembly["axisComparison"]!["actualCount"]!);
-            Assert.False(assembly.AsObject().ContainsKey("controlChPairUnavailable"));
+            Assert.False((bool)assembly["machineCoreVerified"]!);
+            Assert.True((bool)assembly["xmlReadbackVerified"]!);
+            Assert.False(assembly.AsObject().ContainsKey("controlChPairUnavailable"), assembly["controlChPairUnavailable"]?.ToJsonString());
 
             var audit = await Call("audit_machine_files", assembly["headAuditArguments"]!);
             Assert.True((bool)audit["complete"]!);
@@ -25,11 +28,20 @@ public sealed class SwissNativeAcceptanceTests
             Assert.Equal(27, (int)audit["xmlAxisComparison"]!["comparedFields"]!);
             var links = audit["links"]!.AsArray().ToDictionary(link => (string)link!["parentId"]!);
             Assert.All(links.Values, link => Assert.True((bool)link!["ch"]!["matchesOsdSibling"]!));
-            Assert.Equal("4666d716d631f3ce11bfe82b12a51311ed957d13286e7c36fabf05e585335a95",
-                (string?)links["AxisX1"]!["osd"]!["sha256"]);
-            Assert.Equal("00c89bbec620afd5a7412ddf79a2a606e0b1721e4599b670e3bceeb5c4a36c99",
-                (string?)links["AxisB"]!["osd"]!["sha256"]);
-
+            Assert.Equal(10, links.Count);
+            string directory = (string)assembly["directory"]!;
+            var imageLinks = XDocument.Load((string)assembly["xmlPath"]!).Descendants("ImageFile")
+                .Where(link => link.Attribute("CHFileName") != null).ToArray();
+            Assert.Equal(10, imageLinks.Length);
+            Assert.All(imageLinks, link =>
+            {
+                string osdPath = Path.Combine(directory, ((string)link.Attribute("DefaultValue")!).Replace('\\', Path.DirectorySeparatorChar));
+                string chPath = Path.Combine(directory, ((string)link.Attribute("CHFileName")!).Replace('\\', Path.DirectorySeparatorChar));
+                Assert.Equal(Path.ChangeExtension(osdPath, ".ch"), chPath);
+                var image = OsdExchange.Read(File.ReadAllBytes(osdPath), default, out _);
+                Assert.True(image.surfaceVertices >= 3);
+                Assert.Equal(1, SwissHulls.Verify(File.ReadAllBytes(chPath), image.matrixRowMajor, default).Hulls);
+            });
             // Distances measured in three SprutCAM 20 simulation scene frames (mm).
             // Keep the labels in order. Swapping V and W would mask a reversed B rotation.
             Assert.Collection(audit["swissHeads"]!.AsArray(),
@@ -37,6 +49,7 @@ public sealed class SwissNativeAcceptanceTests
                 pose => CheckPose(pose!, 45.25, 31.294391, 31.193271, 49.269461),
                 pose => CheckPose(pose!, 90, 41.234088, 26.004807, 52.194348));
 
+            Assert.NotNull(assembly["controlChPairArguments"]);
             var pair = await Call("check_ch_pair", assembly["controlChPairArguments"]!);
             Assert.Equal((string)audit["sourceSha256"]!, (string?)pair["sourceSha256"]);
             Assert.Equal("AxisX1", (string?)pair["firstBody"]!["nodeId"]);

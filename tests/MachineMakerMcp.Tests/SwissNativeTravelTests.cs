@@ -6,8 +6,8 @@ namespace MachineMakerMcp.Tests;
 [Collection(nameof(SwissNativeServer))]
 public sealed class SwissNativeTravelTests
 {
-    [SwissNativeFact]
-    public Task RoundTripsLinearTravelThroughMachineCoreAndAuditsTheFinalXml() =>
+    [Fact]
+    public Task RoundTripsLinearTravelAndAuditsTheFinalXml() =>
         SwissNativeServer.Run(async Call =>
         {
             var example = await Call("prepare_swiss_control_example",
@@ -35,8 +35,9 @@ public sealed class SwissNativeTravelTests
             var hulls = result["generatedCh"]!.AsArray();
             Assert.Equal(10, hulls.Count);
             Assert.All(hulls, ch => Assert.Equal(1, (int)ch!["geometry"]!["mode"]!));
-            Assert.Equal(640, hulls.Sum(ch => (int)ch!["geometry"]!["hulls"]!));
-            Assert.True((bool)result["skeleton"]!["machineCoreVerified"]!);
+            Assert.All(hulls, ch => Assert.Equal(1, (int)ch!["geometry"]!["hulls"]!));
+            Assert.True((bool)result["skeleton"]!["xmlReadbackVerified"]!);
+            Assert.False((bool)result["skeleton"]!["machineCoreVerified"]!);
             Assert.False((bool)result["machineCoreVerified"]!);
             Assert.True((bool)result["axisComparison"]!["matches"]!);
             Assert.Equal(9, (int)result["axisComparison"]!["actualCount"]!);
@@ -49,7 +50,15 @@ public sealed class SwissNativeTravelTests
             var heads = audit["swissHeads"]!.AsArray();
             Assert.Equal(new double[] { 0, 37.5, 90 }, heads.Select(h => (double)h!["angleDeg"]!));
             foreach (var head in heads)
+            {
                 Assert.Equal(0.5, (double)head!["surfaceSeparation"]!["gapMm"]!, 8);
+                var axisParameters = head["xmlAxisParameters"]!.AsArray().ToDictionary(a => (string)a!["axis"]!);
+                foreach (var (axis, range) in limits)
+                {
+                    Assert.Equal(range.Min, (double)axisParameters[axis]!["min"]!);
+                    Assert.Equal(range.Max, (double)axisParameters[axis]!["max"]!);
+                }
+            }
 
             var preview = example["previewArguments"]!;
             var pose = result["basePose"]!.DeepClone();

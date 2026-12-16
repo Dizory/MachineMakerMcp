@@ -149,11 +149,16 @@ internal static partial class StepPart21
                 target.AddDefinition(id, formation, context);
                 return true;
             }
-            if (!type.SequenceEqual("NEXT_ASSEMBLY_USAGE_OCCURRENCE"u8) ||
-                !TextField() || !Take(',') || !TextField(optional: true) || !Take(',') ||
+            if (!type.SequenceEqual("NEXT_ASSEMBLY_USAGE_OCCURRENCE"u8) || !Take('\'')) return false;
+            int start = pos;
+            if (!Quoted((byte)'\'')) return false;
+            var raw = data[start..(pos-1)];
+            string? name = raw.Length is > 0 and <= 256 && !raw.ContainsAnyExceptInRange((byte)32, (byte)126)
+                ? System.Text.Encoding.ASCII.GetString(raw).Replace("''", "'") : null;
+            if (!Take(',') || !TextField(optional: true) || !Take(',') ||
                 !Reference(out int parent) || !Take(',') || !Reference(out int child) ||
                 !Take(',') || !TextField(optional: true) || !Take(')')) return false;
-            target.AddUsage(id, parent, child);
+            target.AddUsage(id, parent, child, name);
             return true;
         }
 

@@ -223,13 +223,8 @@ internal static partial class KinematicStandard
     {
         try
         {
-            string? cam = Environment.GetEnvironmentVariable("MM_CAM_EXE");
-            if (string.IsNullOrWhiteSpace(cam) || !Path.IsPathFullyQualified(cam) ||
-                Path.GetFullPath(cam).StartsWith(@"\\", StringComparison.Ordinal) || !File.Exists(cam) ||
-                !Path.GetFileName(cam).Equals("sc.exe", StringComparison.OrdinalIgnoreCase) ||
-                Directory.GetParent(cam)?.Parent is not { } root)
-                throw new McpException("KINEMATIC_STANDARD_CAM_REQUIRED");
-            string path = Path.Combine(root.FullName, "Supplement", "Machines", file);
+            string library = MachineLibrary.PathToTemplates();
+            string path = Path.Combine(library, file);
             using var stream = File.OpenRead(path);
             if (stream.Length is < 1 or > MaxBytes) throw new McpException(Invalid);
             var bytes = new byte[(int)stream.Length];

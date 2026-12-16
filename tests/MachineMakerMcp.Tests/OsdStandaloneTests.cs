@@ -84,7 +84,8 @@ public sealed class OsdStandaloneTests
                 CallTool(client, token, method, args, error);
 
             var status = await Call("machine_status", new { });
-            Assert.False(status.GetProperty("readerAvailable").GetBoolean());
+            Assert.True(status.GetProperty("readerAvailable").GetBoolean());
+            Assert.Equal("built-in", status.GetProperty("reader").GetString());
             byte[] tetra = Tetrahedron();
             const string digest = "17184c06def304ae57bf65e7c88dfc8070157448e8fa8e22a859aa9301df0733";
             Assert.Equal(digest, OsdTools.Hash(tetra));
@@ -101,6 +102,12 @@ public sealed class OsdStandaloneTests
                 foreach (double value in new double[] {1,2,3, 0,0,1, 5, 6,2,3, 1,7,3}) file.Write(value);
             }
             const string snapsDigest = "f0bfa45f3e60d7e44fb7fe05251507ca8b73e8272b906a7b47ee5b62624708eb";
+            var mesh = await Call("inspect_osd", new { path = allSnaps });
+            Assert.Equal(12, mesh.GetProperty("vertices").GetInt32());
+            Assert.Equal(12, mesh.GetProperty("normals").GetInt32());
+            Assert.Equal(1, mesh.GetProperty("groups").GetInt32());
+            Assert.Equal(0, mesh.GetProperty("lines").GetInt32());
+            Assert.Equal(3, mesh.GetProperty("snaps").GetInt32());
             var local = await Call("inspect_osd_snaps", new { path = allSnaps, snapCount = 1 });
             Assert.Equal(snapsDigest, local.GetProperty("sourceSha256").GetString());
             Assert.Equal(1, local.GetProperty("nextSnap").GetInt32());
@@ -475,7 +482,8 @@ public sealed class OsdStandaloneTests
                 const string inspect = "inspect_osd_package";
                 await using var reopened = await StartClient(server, folder.FullName, token);
                 var status = await CallTool(reopened, token, "machine_status", new { });
-                Assert.False(status.GetProperty("readerAvailable").GetBoolean());
+                Assert.True(status.GetProperty("readerAvailable").GetBoolean());
+                Assert.Equal("built-in", status.GetProperty("reader").GetString());
                 string[] planKeys = ["poses", "basePoses", "assemblyPoses"];
 
                 static (string Path, string? Hash, DateTime? LastWrite)[] Snapshot(string directory) =>

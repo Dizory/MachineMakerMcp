@@ -26,7 +26,7 @@ public static partial class OsdTools
         return current;
     }
 
-    private sealed class TemplateChanges(XElement machine, XElement schema, XElement state)
+    private sealed class TemplateChanges(XElement machine, XElement schema, XElement state, Guid guid)
     {
         private static string Id(XElement e) => KinematicCollisions.Id(e);
         private static string? Value(XElement e) => (string?)e.Attribute("DefaultValue");
@@ -40,6 +40,9 @@ public static partial class OsdTools
         private readonly Dictionary<XElement, XElement> driveParameters = [];
         internal List<object> Drives { get; } = [];
         internal Dictionary<string, double[]> BakedFrames { get; } = new(StringComparer.Ordinal);
+        internal Dictionary<string, KinematicImage> MountedImages { get; } = new(StringComparer.Ordinal);
+        internal Dictionary<string, double[]> MountedFrames { get; } = new(StringComparer.Ordinal);
+        private bool mounted;
         internal Dictionary<string, string> ReusedImages { get; } = new(StringComparer.Ordinal);
         internal bool ExternalCoordination { get; private set; }
 
@@ -79,8 +82,10 @@ public static partial class OsdTools
                 if (edit.ValueKind != JsonValueKind.Object || !edit.TryGetProperty("op", out var action))
                     throw Error("op required");
                 string op = KinematicTree.ReadText(action, "edits.op");
+                if (mounted && op != "mount") throw Error("place mount operations last in edits");
                 string[] keys = op switch
                 {
+                    "mount" => ["op", "parent", "branch"],
                     "add" => ["op", "parent", "nodes", "group"],
                     "move" => ["op", "id", "parent"],
                     "axis" => ["op", "id", "channel", "direction", "scale", "rapidFeed"],
@@ -126,6 +131,12 @@ public static partial class OsdTools
                 }
                 if (TemplateXmlType(machine) != "AbstractMachine")
                     throw Error("structural edits require an explicit AbstractMachine tree");
+                if (op == "mount")
+                {
+                    Mount(Parent(Text("parent")), f["branch"]);
+                    mounted = true;
+                    continue;
+                }
                 if (op == "add")
                 {
                     var parent = Parent(Text("parent"));
@@ -339,8 +350,26 @@ public static partial class OsdTools
             var definition = JsonSerializer.SerializeToElement(new { name = "Branch", group, nodes = branchNodes });
             var tree = KinematicTree.Parse(definition);
             if (tree.Nodes.Any(n => n.Image != null)) throw Error("bind files with edits.image and images");
+            Insert(parent, tree, definition, false);
+        }
+
+        private void Mount(XElement parent, JsonElement definition)
+        {
+            // Machine-wide settings belong to the receiving machine. Reject them here
+            // instead of silently dropping a selector, a reference or a collision rule.
+            KinematicTree.Fields(definition, "edits.mount.branch", "name", "group", "nodes", "equipment");
+            var tree = KinematicTree.Parse(definition);
+            if (tree.Nodes.Length is < 2 or > 513) throw Error("mount requires Base and 1 to 512 branch nodes");
+            var root = definition.GetProperty("nodes").EnumerateArray().Single(n => n.GetProperty("id").GetString() == "Base");
+            KinematicTree.Fields(root, "edits.mount.Base", "id", "kind", "parent");
+            Insert(parent, tree, definition, true);
+        }
+
+        private void Insert(XElement parent, KinematicTree tree, JsonElement definition, bool mount)
+        {
             var reports = new Dictionary<string, KinematicHarmonicApproximation>();
-            var root = KinematicXml.Build(tree, definition, "Branch", Guid.Empty, approximations: reports)
+            var expanded = KinematicDriveExport.Expand(tree, reports);
+            var root = KinematicXml.Build(expanded, definition, "Branch", guid, previewOnly: true)
                 .Root!.Element("SCType")!;
             var laws = DescribeDrives(tree, reports);
             Drives.AddRange(laws);
@@ -349,6 +378,13 @@ public static partial class OsdTools
             var ids = schema.Descendants().Where(IsBranchElement).Select(Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var e in branch.Descendants().Where(IsBranchElement))
                 if (!ids.Add(Id(e)) || removed.Contains(Id(e))) throw Error("duplicate or retired node " + Id(e));
+            if (mount)
+            {
+                foreach (var node in tree.Nodes)
+                    if (node.Image != null) MountedImages.Add(node.Id, node.Image);
+                foreach (var (key, matrix) in KinematicDriveExport.ImageTransforms(tree, expanded))
+                    MountedFrames.Add(key, matrix);
+            }
             var parameters = state.Elements().Select(Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var addresses = state.Elements().SelectMany(e => e.Elements("Address")).Select(Value)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);

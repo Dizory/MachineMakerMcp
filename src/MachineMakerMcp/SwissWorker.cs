@@ -30,7 +30,8 @@ internal static class SwissWorker
     internal const string DimensionPrecisionError = "SWISS_DIMENSION_PRECISION";
     internal const string HolderPrecisionError = "SWISS_HOLDER_PRECISION";
 
-    // Tool1 coordinates pass through Single text without the B-center zero threshold.
+    // Keep the precision accepted by the legacy tool profiles. Tool1 coordinates
+    // use Single text without the B-center zero threshold.
     internal static double HolderXmlValue(double value) => float.IsFinite((float)value)
         ? double.Parse(((float)value).ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture)
         : double.NaN;
@@ -83,7 +84,7 @@ internal static class SwissWorker
         var input = new StepSession.VerifiedImport(job.SourceSha256, job.Manifest, doc, job.Contents);
         var local = SwissTools.BuildStepLocalPlan(job.Setup, job.AssemblyToX1, job.Bindings,
             StepSession.SwissParts(input, token));
-        // Only the pinned facet profile has been tested with custom tool locations.
+        // The STEP profile is pinned to the original holder locations.
         if (job.Setup.TryGetProperty("holderPositionsMm", out _)) throw new McpException("SWISS_DRAFT_PROFILE");
         var parts = local.Placements;
         double initial = job.Setup.GetProperty("initialDeg").GetDouble();
@@ -125,17 +126,27 @@ internal static class SwissWorker
             (result.ReadBack.X1ToBaseAtReadback is { } matrix && !AssemblyTools.IsRigid(matrix)) ||
             (result.ReadBack.HomeCoreSha256 != null && !SwissHomeFrame.Confirmed(result.ReadBack)) ||
             !string.Equals(Path.GetDirectoryName(Path.GetFullPath(result.Directory)), workspace,
-                StringComparison.OrdinalIgnoreCase) || result.ReadBack.EditorVersion is not ("19.0.0.5" or "20.0.1.7"))
+                StringComparison.OrdinalIgnoreCase) || !ReadbackSource(result.ReadBack))
             throw new McpException("SWISS_READBACK_FAILED");
         return result;
+
+        static bool ReadbackSource(SwissNative.ReadBack data) => data.Source switch
+        {
+            SwissNative.BuiltIn => data.EditorVersion == null && data.HomeCoreSha256 == null &&
+                (data.KinematicChains == null && data.X1ToBaseAtReadback == null || SwissHomeFrame.Confirmed(data)),
+            null => data.EditorVersion is "19.0.0.5" or "20.0.1.7",
+            _ => false
+        };
     }
 
     private static async Task<Receipt> VerifyReceipt(string text, string workspace, Plan plan, CancellationToken token)
     {
         var result = ParseReceipt(text, workspace);
+        if (result.ReadBack.Source != SwissNative.BuiltIn)
+            throw new McpException("SWISS_READBACK_FAILED");
         var inventory = await SwissOutput.Verify(result.Directory, result.Id, result.Guid, result.ReadBack.EditorVersion,
             plan.Initial, plan.Design, plan.Center, plan.Thickness, plan.Images, token, plan.Setup.Holders,
-            plan.IncludeSpindles, plan.NodeRoles, plan.ChStems);
+            plan.IncludeSpindles, plan.NodeRoles, plan.ChStems, builtIn: true);
         if (inventory.Schema != result.Inventory.Schema || !inventory.Files.SequenceEqual(result.Inventory.Files))
             throw new McpException("SWISS_READBACK_FAILED");
         return result;
@@ -195,7 +206,8 @@ internal static class SwissWorker
                 {
                     x1Turn = result.ReadBack.TurnBlockEnabled, bTools1 = result.ReadBack.AxialBlockEnabled
                 },
-                editorVersionStatus = "written", editorVerified = false, camVerified = false,
+                source = SwissNative.BuiltIn, xmlReadbackVerified = true, machineCoreVerified = false,
+                editorVersionStatus = "unavailable", editorVerified = false, camVerified = false,
                 motionChecked = false, chChecked = false, inventory
             }, JsonSerializerOptions.Web)!.AsObject();
             if (job is SwissOsdDraft.Job)
@@ -282,13 +294,11 @@ internal static class SwissWorker
                 FileAccess.Write, FileShare.None);
             file.Write(data);
         }
-        var readBack = await SwissNative.Save(folder, id, guid, plan.Initial, plan.Design,
-            plan.Center, plan.Thickness, plan.Setup, includeChains: mode is "--swiss-osd-worker" or "--swiss-skeleton-worker",
-            includeSpindles: plan.IncludeSpindles, nodeRoles: plan.NodeRoles ?? [], readY2: plan.ReadY2,
-            linearLimits: plan.LinearLimits, chStems: plan.ChStems, toolChange: plan.ToolChange);
+        var readBack = await SwissNative.Save(folder, id, guid, plan,
+            includeChains: mode is "--swiss-osd-worker" or "--swiss-skeleton-worker");
         var inventory = await SwissOutput.Verify(folder, id, guid, readBack.EditorVersion, plan.Initial, plan.Design,
             plan.Center, plan.Thickness, plan.Images, CancellationToken.None, plan.Setup.Holders,
-            plan.IncludeSpindles, plan.NodeRoles, plan.ChStems);
+            plan.IncludeSpindles, plan.NodeRoles, plan.ChStems, builtIn: true);
         Console.WriteLine(JsonSerializer.Serialize(new Receipt(folder, id, guid, readBack, inventory)));
     }
 }

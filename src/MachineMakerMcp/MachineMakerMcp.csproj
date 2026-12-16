@@ -3,13 +3,16 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
-    <Version>0.17.0</Version>
+    <Version>0.18.0</Version>
     <UseAppHost>false</UseAppHost>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
   <ItemGroup>
+    <None Include="../../artifacts/step-module/mm-step-geometry.exe;../../artifacts/step-module/STEP-NOTICES.txt"
+          Condition="Exists('../../artifacts/step-module/mm-step-geometry.exe')"
+          Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="MachineMakerMcp.Tests" />
     <!-- Explicitly approved files only. See knowledge/NOTICE.md. -->
     <EmbeddedResource Include="knowledge/assembly.exchange.json" LogicalName="knowledge.assembly.exchange.json" />

@@ -176,38 +176,55 @@ internal static class KinematicStandardProperties
         if (properties.ValueKind != JsonValueKind.Array || properties.GetArrayLength() > catalog.Count)
             throw new McpException(Error);
         var known = catalog.ToDictionary(p => p.Path, StringComparer.Ordinal);
-        var requests = new Dictionary<string, string>(StringComparer.Ordinal);
+        var paths = new List<string>();
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        var formulas = new Dictionary<string, KinematicPropertyFormula>(StringComparer.Ordinal);
         foreach (var request in properties.EnumerateArray())
         {
             var fields = KinematicTree.Fields(request, "properties", "path", "value");
             string path = KinematicTree.ReadText(fields["path"], "properties.path");
-            if (!known.TryGetValue(path, out var property) || requests.ContainsKey(path))
+            if (!known.TryGetValue(path, out var property) || values.ContainsKey(path) || formulas.ContainsKey(path))
                 throw new McpException(Error);
+            paths.Add(path);
             var value = fields["value"];
-            requests.Add(path, value.ValueKind == JsonValueKind.Object
-                ? KinematicPropertyFormula.Format(property, value, ReadNumericReference)
-                : Format(property, value));
+            if (value.ValueKind == JsonValueKind.Object)
+                formulas.Add(path, KinematicPropertyFormula.Parse(property, value));
+            else
+                values.Add(path, Format(property, value));
         }
 
-        if (requests.Count == 0) return;
+        if (paths.Count == 0) return;
+        foreach (string path in KinematicPropertyDependencies.Order(formulas))
+            values.Add(path, formulas[path].Format(ReadNumericReference));
+
         var updated = new XElement(machine);
-        foreach (var (path, value) in requests)
+        foreach (string path in paths)
         {
             var parent = FindMember(updated, path, create: true)!;
-            parent.SetAttributeValue("DefaultValue", value);
+            parent.SetAttributeValue("DefaultValue", values[path]);
         }
         machine.ReplaceNodes(updated.Nodes());
 
-        double? ReadNumericReference(string reference)
+        double? ReadNumericReference(string reference, bool readUpdated)
         {
             if (!known.TryGetValue(reference, out var property) || property.Kind is not ("integer" or "number"))
                 return null;
+            if (readUpdated && values.TryGetValue(reference, out string? prepared))
+                return NumericValue(DefaultValue(property.Kind, prepared, null));
+
             var member = FindMember(machine, reference, create: false);
             var value = member?.Attribute("DefaultValue") is { } literal
                 ? DefaultValue(property.Kind, literal.Value, null)
                 : property.DefaultValue;
-            return value switch { int integer => integer, double number when double.IsFinite(number) => number, _ => null };
+            return NumericValue(value);
         }
+
+        static double? NumericValue(object? value) => value switch
+        {
+            int integer => integer,
+            double number when double.IsFinite(number) => number,
+            _ => null
+        };
     }
 
     private static XElement? FindMember(XElement parent, string path, bool create)
@@ -309,12 +326,7 @@ internal static class KinematicStandardProperties
     {
         try
         {
-            string? cam = Environment.GetEnvironmentVariable("MM_CAM_EXE");
-            if (string.IsNullOrWhiteSpace(cam) || !Path.IsPathFullyQualified(cam) ||
-                Path.GetFullPath(cam).StartsWith(@"\\", StringComparison.Ordinal) || !File.Exists(cam) ||
-                !Path.GetFileName(cam).Equals("sc.exe", StringComparison.OrdinalIgnoreCase) ||
-                Directory.GetParent(cam)?.Parent is not { } root)
-                throw new McpException("KINEMATIC_STANDARD_CAM_REQUIRED");
+            string library = MachineLibrary.PathToTemplates();
             if (stock.Parent is not { } collection || collection.Name != "SCCollection")
                 throw new McpException(ResourceError);
             var machineTypes = Read("MachineTypes.xml");
@@ -324,7 +336,7 @@ internal static class KinematicStandardProperties
 
             XElement Read(string name)
             {
-                using var stream = File.OpenRead(Path.Combine(root.FullName, "Supplement", "Machines", name));
+                using var stream = File.OpenRead(Path.Combine(library, name));
                 if (stream.Length is < 1 or > MaxResourceBytes) throw new McpException(ResourceError);
                 var bytes = new byte[(int)stream.Length];
                 stream.ReadExactly(bytes);

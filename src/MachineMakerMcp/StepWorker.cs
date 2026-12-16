@@ -1,14 +1,12 @@
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Microsoft.Win32.SafeHandles;
 using ModelContextProtocol;
 
 namespace MachineMakerMcp;
 
-// OSDMaker keeps global state. Process exactly one private job before exiting.
+// Each conversion writes into a new private export folder.
 internal static class StepWorker
 {
     internal const string Pair = "ba441a7c8096fdaf5e0a82a1860688ba11be547af091eb50131e10b2ef5db2e0";
@@ -26,8 +24,6 @@ internal static class StepWorker
     private const long TotalImageLimit = 256L * 1024 * 1024;
     private const int FileLimit = 4 * 1024 * 1024;
     private const int LogLimit = 65_536;
-    private const uint SearchUserDirectories = 0x400;
-    private const uint SearchSystem32 = 0x800;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly HashSet<string> LogNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -76,14 +72,7 @@ internal static class StepWorker
 
     internal static int Run(string version, string sourceSha256, bool general = false)
     {
-        string? pin = version switch
-        {
-            "19" => "e08f4e42c557abc2c617a7528f4bf90f1253f0b0491643ff55a94725a7750464",
-            "20" => "6900fe005708f90c386913ada85b12996ca0535198179a02aa8deb219fe21a00",
-            _ => null
-        };
-        if (pin == null || !OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
-            return 2;
+        if (version != "builtin") return 2;
 
         try
         {
@@ -93,8 +82,7 @@ internal static class StepWorker
                 return 1;
 
             string output = Path.Combine(job, "export");
-            if (!ConvertStep(version, pin, input, output))
-                return 2;
+            StepStandalone.Export(Read(input, GeneralSourceLimit), output);
 
             VerifySource(job, sourceSha256, general);
             byte[] manifest = BuildManifest(job, version, sourceSha256, general);
@@ -102,10 +90,12 @@ internal static class StepWorker
             file.Write(manifest);
             return 0;
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
+        catch (McpException error)
         {
-            return 1;
+            if (Regex.IsMatch(error.Message, @"\ASTEP_[A-Z0-9_]{1,60}\z")) Console.Error.WriteLine(error.Message);
+            return 2;
         }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return 1; }
     }
 
     private static string VerifySource(string job, string expectedDigest, bool general)
@@ -121,144 +111,11 @@ internal static class StepWorker
         return path;
     }
 
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate void Start(int tolerance);
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
-    private delegate int Load([MarshalAs(UnmanagedType.LPWStr)] string path);
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
-    private delegate int Export([MarshalAs(UnmanagedType.LPWStr)] string directory,
-        [MarshalAs(UnmanagedType.LPWStr)] string id, byte simplified);
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate void Stop();
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct FileStandardInfo
-    {
-        public long AllocationSize, EndOfFile;
-        public uint NumberOfLinks;
-        public byte DeletePending, Directory;
-    }
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll")]
-    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass,
-        out FileStandardInfo info, int size);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll")]
-    private static extern bool SetDefaultDllDirectories(uint paths);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern nint AddDllDirectory(string path);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll")]
-    private static extern bool RemoveDllDirectory(nint cookie);
-
-    private static FileStream LockConverter(string dll, string pin)
-    {
-        var stream = File.OpenRead(dll);
-        try
-        {
-            // FileStandardInfo = 1. Keep this same handle open while the converter runs.
-            if (!GetFileInformationByHandleEx(stream.SafeFileHandle, 1, out var info, Marshal.SizeOf<FileStandardInfo>()) ||
-                info.NumberOfLinks != 1 || info.Directory != 0 || info.DeletePending != 0 ||
-                info.EndOfFile is <= 0 or > 32 * 1024 * 1024 ||
-                (File.GetAttributes(stream.SafeFileHandle) & FileAttributes.ReparsePoint) != 0 ||
-                Convert.ToHexStringLower(SHA256.HashData(stream)) != pin)
-                throw new InvalidDataException();
-            return stream;
-        }
-        catch
-        {
-            stream.Dispose();
-            throw;
-        }
-    }
-
-    private static bool ConvertStep(string version, string pin, string input, string output)
-    {
-        FileStream locked;
-        string dll;
-        try
-        {
-            string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
-            dll = LocalSnapshot.LocalPath(Path.Combine(programData, "Sprut Technology", "SprutCAM",
-                "Version " + version, "MachineMaker", "OSDMaker", "bin", "OSDMaker.dll"), "STEP_PATH");
-            locked = LockConverter(dll, pin);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or McpException)
-        {
-            return false;
-        }
-
-        using (locked)
-        {
-            string bin = Path.GetDirectoryName(dll)!;
-            Environment.SetEnvironmentVariable("PATH", bin + Path.PathSeparator + Environment.SystemDirectory);
-            // Constrain unqualified loads made later by the native converter as well.
-            if (!SetDefaultDllDirectories(SearchUserDirectories | SearchSystem32))
-                return false;
-            nint cookie = AddDllDirectory(bin);
-            if (cookie == 0)
-                return false;
-            try
-            {
-                nint module;
-                try
-                {
-                    module = NativeLibrary.Load(dll, typeof(StepWorker).Assembly,
-                        DllImportSearchPath.UseDllDirectoryForDependencies | DllImportSearchPath.System32);
-                }
-                catch (Exception ex) when (ex is DllNotFoundException or BadImageFormatException)
-                {
-                    return false;
-                }
-
-                try
-                {
-                    T Bind<T>(string name) where T : Delegate =>
-                        Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(module, name));
-                    var start = Bind<Start>("Initialize");
-                    var load = Bind<Load>("Load");
-                    var export = Bind<Export>("ConvertToExplorer");
-                    var stop = Bind<Stop>("Finalize");
-                    Directory.CreateDirectory(output);
-                    start(0);
-                    try
-                    {
-                        // Load requires the private STEP snapshot's read handle to be closed.
-                        if (load(input) == 0 || export(output, "", 0) == 0)
-                            throw new InvalidDataException();
-                    }
-                    finally
-                    {
-                        stop();
-                    }
-                    return true;
-                }
-                catch (EntryPointNotFoundException)
-                {
-                    return false;
-                }
-                finally
-                {
-                    NativeLibrary.Free(module);
-                }
-            }
-            finally
-            {
-                RemoveDllDirectory(cookie);
-            }
-        }
-    }
 
     internal static byte[] BuildManifest(string job, string version, string sourceSha256, bool general = false)
     {
+        bool millimeters = general && version == "builtin";
+        if (version == "builtin") general = true;
         var (modelCount, nodeCount) = general ? (256, 4096) : Shape(version, sourceSha256);
         // Both callers verify the private source before rebuilding the manifest.
         string source = LocalSnapshot.LocalPath(Path.Combine(job, "pair.step"), "STEP_PATH");
@@ -343,7 +200,7 @@ internal static class StepWorker
             ch = "not_requested"
         }).ToArray();
         byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(
-            new { schema = "mm.assembly/1", units = "unknown", nodes, models = assets, diagnostics });
+            new { schema = "mm.assembly/1", units = millimeters ? "mm" : "unknown", nodes, models = assets, diagnostics });
         if (manifest.Length > FileLimit)
             throw new InvalidDataException();
         return manifest;

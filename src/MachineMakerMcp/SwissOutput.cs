@@ -12,11 +12,11 @@ internal static class SwissOutput
     internal const string Version = "mm.swiss-files/1";
     private const string Error = "SWISS_OUTPUT_INVALID";
 
-    internal static async Task<MillingInventory> Verify(string folder, string id, string guid, string editorVersion,
+    internal static async Task<MillingInventory> Verify(string folder, string id, string guid, string? editorVersion,
         double initial, double design, double[] centerInX1Mm, double thicknessMm,
         IReadOnlyDictionary<string, byte[]> images, CancellationToken token, SwissTools.HolderPositions? holders = null,
         bool includeSpindles = false, string[]? nodeRoles = null, string[]? chStems = null,
-        SwissHulls.Result[]? hulls = null)
+        SwissHulls.Result[]? hulls = null, bool builtIn = false)
     {
         token.ThrowIfCancellationRequested();
         holders ??= SwissTools.HolderPositions.Default;
@@ -27,7 +27,7 @@ internal static class SwissOutput
         if (id is null || !Regex.IsMatch(id, @"\AMM_[0-9a-f]{32}\z") ||
             !Guid.TryParseExact(guid, "B", out var value) || value == Guid.Empty ||
             (guid.Length != 38 || guid[0] != '{' || guid[^1] != '}') ||
-            string.IsNullOrWhiteSpace(editorVersion) ||
+            (builtIn ? editorVersion != null : string.IsNullOrWhiteSpace(editorVersion)) ||
             !InRange(initial) || !InRange(design) || centerInX1Mm is not { Length: 3 } ||
             !centerInX1Mm.All(double.IsFinite) || !double.IsFinite(thicknessMm) || thicknessMm <= 0 ||
             holders.Lathe7 is not { Length: 3 } || !holders.Lathe7.All(double.IsFinite) ||
@@ -59,13 +59,19 @@ internal static class SwissOutput
                     isXml ? MillingInventory.SmallLimit : MillingInventory.ImageLimit);
                 if (isXml)
                     VerifyXml(saved, id, guid, editorVersion, initial, design, centerInX1Mm, thicknessMm, holders,
-                        includeSpindles, roles, stems.Length, chStems);
+                        includeSpindles, roles, stems.Length, chStems, builtIn);
                 else if (generated.TryGetValue(path, out var hull))
                 {
                     if (OsdTools.Hash(saved) != hull.Sha256 || OsdTools.Hash(images[path[7..^3]]) != hull.SourceOsdSha256)
                         throw new InvalidDataException(Error);
                 }
-                else VerifyImage(images[path[7..^4]], saved, token);
+                else
+                {
+                    var expected = images[path[7..^4]];
+                    if (builtIn && !expected.AsSpan().SequenceEqual(saved))
+                        throw new InvalidDataException(Error);
+                    VerifyImage(expected, saved, token);
+                }
                 entries[i] = new(path, saved.Length, Convert.ToHexStringLower(SHA256.HashData(saved)));
             }
             CheckFileSet(folder, xml, imageFiles, token);
@@ -107,9 +113,9 @@ internal static class SwissOutput
         Check(folder, [xml], true);
     }
 
-    private static void VerifyXml(byte[] bytes, string id, string guid, string editorVersion,
+    private static void VerifyXml(byte[] bytes, string id, string guid, string? editorVersion,
         double initial, double design, double[] centerInX1Mm, double thicknessMm, SwissTools.HolderPositions holders,
-        bool includeSpindles, string[] nodeRoles, int imageCount, string[]? chStems)
+        bool includeSpindles, string[] nodeRoles, int imageCount, string[]? chStems, bool builtIn)
     {
         using var buffer = new MemoryStream(bytes, writable: false);
         using var reader = XmlReader.Create(buffer, new XmlReaderSettings
@@ -130,7 +136,7 @@ internal static class SwissOutput
                 sibling.GetAttribute("ID") != "SchemeContentHash"))
                 throw new InvalidDataException(Error);
         }
-        if (root.SelectNodes("SCType[@ID='SchemeContentHash']")!.Count != 1 ||
+        if (root.SelectNodes("SCType[@ID='SchemeContentHash']")!.Count != (builtIn ? 0 : 1) ||
             machine.GetAttribute("ID") != id || machine.GetAttribute("Caption") != id ||
             machine.GetAttribute("Enabled") != "True" ||
             Default(machine, "GUID") != guid || Default(machine, "Name") != id)
@@ -190,7 +196,12 @@ internal static class SwissOutput
         // The serializer omits DesignTimeValue at its default of zero.
         if (design != 0 || joint.SelectSingleNode("DesignTimeValue") != null)
             Number(joint, "DesignTimeValue", design);
-        EditorBuild.VerifyXml(machine, editorVersion);
+        if (builtIn)
+        {
+            if (machine.SelectNodes($"./*[@ID='{EditorBuild.Node}' or local-name()='{EditorBuild.Node}']")!.Count != 0)
+                throw new InvalidDataException(Error);
+        }
+        else EditorBuild.VerifyXml(machine, editorVersion);
     }
 
     private static XmlElement Single(XmlElement parent, string path)

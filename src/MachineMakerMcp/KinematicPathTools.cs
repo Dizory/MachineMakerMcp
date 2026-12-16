@@ -23,7 +23,8 @@ public static partial class OsdTools
         [Description("Допуск вдоль оси проекции, мм.")] double toleranceMm = 0.001,
         [Description("Проверить участки между соседними позами. Все координаты изменяются линейно и одновременно, " +
             "включая явно развёрнутые углы и индексы револьвера. Движение по кратчайшей дуге не предполагается.")] bool continuous = false,
-        CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
+        CancellationToken cancellationToken = default,
+        [Description(RobotInputContract)] JsonElement? robotInput = null) => Run(cancellationToken, async () =>
     {
         if (samples.ValueKind != JsonValueKind.Array || samples.GetArrayLength() is < 1 or > 256 ||
             firstBody is null || secondBody is null || string.IsNullOrWhiteSpace(firstBody.NodeId) ||
@@ -37,6 +38,7 @@ public static partial class OsdTools
         if (continuous && samples.GetArrayLength() < 2)
             throw new McpException("KINEMATIC_PATH_SEGMENT_REQUIRED");
         var tree = KinematicTree.ForCollision(definition, out var xml, out var normalization, out var usesXmlApproximation);
+        var mapper = new RobotCommands(tree, xml, robotInput);
         var byId = tree.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
         KinematicNode Find(KinematicPathBody body) =>
             byId.TryGetValue(body.NodeId, out var node) && node.Image != null
@@ -55,7 +57,7 @@ public static partial class OsdTools
             cancellationToken.ThrowIfCancellationRequested();
             if (sample.ValueKind != JsonValueKind.Object)
                 throw new McpException($"KINEMATIC_PATH_SAMPLE: {frames.Count}");
-            var pose = KinematicPoses.Solve(tree, sample).ToDictionary(frame => frame.Node.Id, StringComparer.Ordinal);
+            var pose = KinematicPoses.Solve(tree, mapper.Convert(sample, path: true)).ToDictionary(frame => frame.Node.Id, StringComparer.Ordinal);
             frames.Add(new(PathToBase(pose[firstNode.Id], firstAttachment), PathToBase(pose[secondNode.Id], secondAttachment)));
             if (continuous)
                 waypoints.Add(pose.Values.Where(p => p.Position.HasValue).ToDictionary(p => p.Node.Id, p => p.Position!.Value));
@@ -86,7 +88,7 @@ public static partial class OsdTools
         return new
         {
             schema = "mm.kinematic-path/1", tree.Name, units = "mm", angleUnits = "deg", toleranceMm,
-            usesXmlApproximation,
+            usesXmlApproximation, robotJointConversion = mapper.Report,
             firstBody = new { firstBody.NodeId, osdSha256 = firstNode.Image!.Sha256, firstBody.DraftOsdSha256, firstBody.ChSha256, hullCount = a.Length },
             secondBody = new { secondBody.NodeId, osdSha256 = secondNode.Image!.Sha256, secondBody.DraftOsdSha256, secondBody.ChSha256, hullCount = b.Length },
             excludedByDefinition = IsCollisionExcluded(

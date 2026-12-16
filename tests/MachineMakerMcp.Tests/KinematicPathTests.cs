@@ -6,6 +6,47 @@ namespace MachineMakerMcp.Tests;
 public sealed class KinematicPathTests
 {
     [Fact]
+    public async Task BothChecksFollowTheCoupledRobotAcrossTheSegment()
+    {
+        double[][] points = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]];
+        int[][] faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+        var triangles = faces.Select((face, i) =>
+            new StepFacets.Triangle(51 + i, face, face.Select(index => points[index]).ToArray())).ToArray();
+        byte[] osd = StepFacetImage.Encode(new([81, 82], 12, 100, triangles), default);
+        byte[] ch = CreateCh(points, faces);
+        var dir = Directory.CreateTempSubdirectory("mm-robot-contact-");
+        try
+        {
+            string path = Path.Combine(dir.FullName, "body.osd"), chPath = Path.Combine(dir.FullName, "body.ch");
+            File.WriteAllBytes(path, osd);
+            File.WriteAllBytes(chPath, ch);
+            var image = new { path, sha256 = OsdTools.Hash(osd) };
+            var nodes = new List<object> { new { id = "Base", kind = "base" } };
+            for (int i = 1; i <= 3; i++)
+                nodes.Add(new { id = "Joint" + i, parent = i == 1 ? "Base" : "Joint" + (i - 1),
+                    kind = "rotary", address = "A" + i, min = -180, max = 180, direction = new[] { 0, 0, 1 } });
+            nodes.Add(new { id = "Moving", parent = "Joint3", kind = "fixed", origin = new[] { 10, 0, 0 }, image });
+            nodes.Add(new { id = "Fixed", parent = "Base", kind = "fixed", origin = new[] { 10, 0, 0 }, image });
+            var definition = JsonSerializer.SerializeToElement(new { name = "Palletizer", group = "Robot", nodes });
+            var input = JsonSerializer.SerializeToElement(new { model = "Palletizing" });
+            // J3 = -90 + J2. The arms line up only at the midpoint (J2 = 45).
+            var samples = JsonSerializer.SerializeToElement(new[] { new { A2 = 30, A3 = -90 }, new { A2 = 60, A3 = -90 } });
+            string hash = OsdTools.Hash(ch);
+            KinematicPathBody a = new("Moving", chPath, hash), b = new("Fixed", chPath, hash);
+            using var pair = JsonDocument.Parse(await OsdTools.CheckKinematicPath(definition, a, b, samples,
+                continuous: true, robotInput: input));
+            Assert.All(pair.RootElement.GetProperty("samples").EnumerateArray(),
+                sample => Assert.Equal("separated", sample.GetProperty("status").GetString()));
+            Assert.Equal("overlap", pair.RootElement.GetProperty("sweep").GetProperty("segments")[0].GetProperty("status").GetString());
+            using var scan = JsonDocument.Parse(await OsdTools.CheckKinematicCollisions(definition, [a,b], samples,
+                continuous: true, robotInput: input));
+            Assert.Equal("overlap", scan.RootElement.GetProperty("status").GetString());
+            Assert.Equal(1, scan.RootElement.GetProperty("robotJointConversion").GetProperty("coefficients").GetProperty("j23").GetDouble());
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
     public async Task AllPairsScanReportsInteriorContactDescendantExclusionAndMissingHull()
     {
         double[][] points = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]];
