@@ -45,8 +45,12 @@ public sealed class ArchiveChannelsTests
                 {
                     path = Path.Combine(folder.Path, "body.osd"), sha256 = hash
                 });
-            using var created = JsonDocument.Parse(await OsdTools.CreateMmaProject(default, JsonSerializer.SerializeToElement(definition)));
+            using var created = JsonDocument.Parse(await OsdTools.CreateMmaProject(default, JsonSerializer.SerializeToElement(definition),
+                includeScheme: true));
             path = created.RootElement.GetProperty("path").GetString()!;
+            var scheme = System.Xml.Linq.XElement.Load(created.RootElement.GetProperty("scheme").GetProperty("path").GetString()!);
+            Assert.Equal("True", (string?)Assert.Single(scheme.Descendants("InverseAutoLCS")).Attribute("DefaultValue"));
+            Assert.Contains(scheme.Descendants("SCType"), e => (string?)e.Attribute("Type") == "TrevisanSubMachine");
             var schemeOnly = created.RootElement.GetProperty("schemeOnly").EnumerateArray().Select(e => e.GetString()).ToArray();
             Assert.Contains("submachines[0].inverseAutoLcs", schemeOnly);
             Assert.Contains("submachines[1]", schemeOnly);

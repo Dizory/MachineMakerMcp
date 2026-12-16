@@ -19,7 +19,7 @@ internal static class OsdMeshWriter
         double MinAngle, double MaxAngle, bool Sharp);
 
     internal static byte[] Encode(OsdMesh mesh, double[] matrixRowMajor, string signature, double[] color,
-        CancellationToken token)
+        CancellationToken token, double[][]? triangleColors = null, bool writeWire = true)
     {
         token.ThrowIfCancellationRequested();
         ReadOnlySpan<byte> title = signature switch
@@ -38,6 +38,11 @@ internal static class OsdMeshWriter
             throw new McpException("OSD_MESH_EMPTY: Expected vertices and triangles.");
         if (vertices.Length > 3 * OsdMesh.Limit || triangles.Length > OsdMesh.Limit)
             throw new McpException("OSD_MESH_LIMIT: Expected at most 300000 vertices and 100000 triangles.");
+
+        if (triangleColors != null && (triangleColors.Length != triangles.Length ||
+            triangleColors.Any(rgb => rgb is not { Length: 3 } ||
+                rgb.Any(value => !double.IsFinite(value) || value is < 0 or > 1))))
+            throw new McpException("OSD_TRIANGLE_COLORS: Expected one RGB triple per triangle.");
 
         var points = new Vector3[vertices.Length];
         for (int i = 0; i < vertices.Length; i++)
@@ -78,6 +83,7 @@ internal static class OsdMeshWriter
             if (length == 0 || source.Dot(normal) <= 0)
                 throw new McpException("OSD_MESH_PRECISION: Float32 collapses or reverses a triangle.");
             normals[i] = new Point(normal.X / length, normal.Y / length, normal.Z / length);
+            if (!writeWire) continue;
             double sourceLength = Math.Sqrt(source.Dot(source));
             var faceNormal = new Point(source.X / sourceLength, source.Y / sourceLength, source.Z / sourceLength);
             AddEdge(a, b, faceNormal);
@@ -110,6 +116,11 @@ internal static class OsdMeshWriter
         for (int i = 0; i < triangles.Length; i++)
         {
             token.ThrowIfCancellationRequested();
+            if (triangleColors != null)
+            {
+                writer.Write(Color);
+                foreach (double component in triangleColors[i]) writer.Write((float)component);
+            }
             Point normal = normals[i];
             WriteVector(writer, Normal, new Vector3((float)normal.X, (float)normal.Y, (float)normal.Z));
             foreach (int index in triangles[i]) WriteVector(writer, Vertex, points[index]);

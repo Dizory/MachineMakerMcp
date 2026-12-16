@@ -1,0 +1,199 @@
+using System.Buffers.Binary;
+using System.Text.Json;
+
+namespace MachineMakerMcp.Tests;
+
+public class OsdSurfaceReplacementTests
+{
+    [Fact]
+    public async Task ReplacesChangedScSurfaceWithoutMovingSourceWireOrSnap()
+    {
+        double[] pose = [0, -1, 0, 10, 1, 0, 0, 20, 0, 0, 1, 30, 0, 0, 0, 1];
+        var originalMesh = new OsdMesh([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]]);
+        byte[] source = OsdMeshWriter.Encode(originalMesh, pose, "The CAM", [0.25, 0.5, 0.75], default);
+        int wireStart = 299;
+        while (source[wireStart] != 1) wireStart = MachineTools.NextRecord(source, wireStart);
+        wireStart++;
+        byte[] snap = new byte[49];
+        snap[0] = 8;
+        BinaryPrimitives.WriteDoubleLittleEndian(snap.AsSpan(1), 0.5);
+        source = [.. source, .. snap];
+
+        var edited = new OsdMesh([[10, 20, 30], [10, 22, 30], [9, 20, 33]], [[0, 1, 2]]);
+        byte[] sc = OsdScContainer.Encode(edited, default);
+        string directory = Directory.CreateTempSubdirectory("osd-replacement-").FullName;
+        string? published = null;
+        try
+        {
+            string target = Path.Combine(directory, "source.osd");
+            string replacement = Path.Combine(directory, "edit.sc");
+            await File.WriteAllBytesAsync(target, source);
+            await File.WriteAllBytesAsync(replacement, sc);
+            using var json = JsonDocument.Parse(await OsdTools.ReplaceSurface(target, OsdTools.Hash(source),
+                replacement, OsdTools.Hash(sc), "osd-placed", "mm"));
+            published = json.RootElement.GetProperty("path").GetString()!;
+            byte[] result = await File.ReadAllBytesAsync(published);
+            var info = OsdExchange.Read(result, default, out _);
+            Assert.Equal(pose, info.matrixRowMajor);
+            Assert.Equal(1, info.snapCount);
+            Assert.True(OsdTools.SameSurface(edited, OsdMesh.Decode(result, true, default), default));
+            int resultWire = 299;
+            while (result[resultWire] != 0) resultWire = MachineTools.NextRecord(result, resultWire);
+            Assert.True(source.AsSpan(wireStart).SequenceEqual(result.AsSpan(resultWire, source.Length - wireStart)));
+            int color = resultWire + source.Length - wireStart + 5;
+            Assert.Equal(4, result[color]);
+            Assert.Equal(source.AsSpan(305, 12).ToArray(), result.AsSpan(color + 1, 12).ToArray());
+            Assert.Equal(3, BinaryPrimitives.ReadDoubleLittleEndian(result.AsSpan(146)));
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+            if (published != null)
+            {
+                File.Delete(published);
+                Directory.Delete(Path.GetDirectoryName(published)!);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ReplacesSurfaceFromSelectedFacetedStepOccurrence()
+    {
+        double[] pose = [0, -1, 0, 10, 1, 0, 0, 20, 0, 0, 1, 30, 0, 0, 0, 1];
+        var originalMesh = new OsdMesh([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]]);
+        byte[] source = OsdMeshWriter.Encode(originalMesh, pose, "The CAM", [0.25, 0.5, 0.75], default);
+        byte[] step = System.Text.Encoding.UTF8.GetBytes(FacetedAssembly);
+        string directory = Directory.CreateTempSubdirectory("osd-step-replacement-").FullName;
+        string? published = null;
+        try
+        {
+            string target = Path.Combine(directory, "source.osd");
+            string replacement = Path.Combine(directory, "replacement.step");
+            await File.WriteAllBytesAsync(target, source);
+            await File.WriteAllBytesAsync(replacement, step);
+
+            using var json = JsonDocument.Parse(await OsdTools.ReplaceSurface(target, OsdTools.Hash(source),
+                replacement, OsdTools.Hash(step), "osd-placed", "mm", stepPartIndex: 1));
+            published = json.RootElement.GetProperty("path").GetString()!;
+            byte[] result = await File.ReadAllBytesAsync(published);
+            var info = OsdExchange.Read(result, default, out _);
+            Assert.Equal(pose, info.matrixRowMajor);
+            var placed = OsdMesh.Decode(result, true, default);
+            Assert.Equal(4, placed.Triangles.Length);
+            var points = placed.Vertices.OrderBy(p => p[0]).ThenBy(p => p[1]).ThenBy(p => p[2]).ToArray();
+            Assert.Collection(points,
+                p => Assert.Equal(new double[] { 13, 25, 38 }, p),
+                p => Assert.Equal(new double[] { 13, 25, 39 }, p),
+                p => Assert.Equal(new double[] { 13, 26, 38 }, p),
+                p => Assert.Equal(new double[] { 14, 25, 38 }, p));
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+            if (published != null)
+            {
+                File.Delete(published);
+                Directory.Delete(Path.GetDirectoryName(published)!);
+            }
+        }
+    }
+    private const string FacetedAssembly = """
+        ISO-10303-21;
+        HEADER;
+        FILE_DESCRIPTION(('Synthetic tetrahedron assembly'),'2;1');
+        FILE_NAME('fixture.step','2026-01-01T00:00:00',(''),(''),'','','');
+        FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+        ENDSEC;
+        DATA;
+        #1=APPLICATION_CONTEXT('automotive design');
+        #2=APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#1);
+        #3=PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');
+        #4=PRODUCT_CONTEXT('',#1,'mechanical');
+        #5=PRODUCT('Root','Root','',(#4));
+        #6=PRODUCT('Group','Group','',(#4));
+        #7=PRODUCT('Tetrahedron','Tetrahedron','',(#4));
+        #8=PRODUCT_DEFINITION_FORMATION('','',#5);
+        #9=PRODUCT_DEFINITION_FORMATION('','',#6);
+        #10=PRODUCT_DEFINITION_FORMATION('','',#7);
+        #11=PRODUCT_DEFINITION('design','',#8,#3);
+        #12=PRODUCT_DEFINITION('design','',#9,#3);
+        #13=PRODUCT_DEFINITION('design','',#10,#3);
+        #14=PRODUCT_DEFINITION_SHAPE('','',#11);
+        #15=PRODUCT_DEFINITION_SHAPE('','',#12);
+        #16=PRODUCT_DEFINITION_SHAPE('','',#13);
+        #17=SHAPE_DEFINITION_REPRESENTATION(#14,#30);
+        #18=SHAPE_DEFINITION_REPRESENTATION(#15,#31);
+        #19=SHAPE_DEFINITION_REPRESENTATION(#16,#32);
+        #20=NEXT_ASSEMBLY_USAGE_OCCURRENCE('Group B','Group B','',#11,#12,$);
+        #21=NEXT_ASSEMBLY_USAGE_OCCURRENCE('Group A','Group A','',#11,#12,$);
+        #22=NEXT_ASSEMBLY_USAGE_OCCURRENCE('Part','Part','',#12,#13,$);
+        #30=SHAPE_REPRESENTATION('',(#60,#61,#62),#54);
+        #31=SHAPE_REPRESENTATION('',(#60,#63),#54);
+        #32=FACETED_BREP_SHAPE_REPRESENTATION('',(#60,#100),#54);
+        #40=PRODUCT_DEFINITION_SHAPE('','',#20);
+        #41=PRODUCT_DEFINITION_SHAPE('','',#21);
+        #42=PRODUCT_DEFINITION_SHAPE('','',#22);
+        #43=ITEM_DEFINED_TRANSFORMATION('','',#60,#62);
+        #44=ITEM_DEFINED_TRANSFORMATION('','',#60,#61);
+        #45=ITEM_DEFINED_TRANSFORMATION('','',#60,#63);
+        #46=(REPRESENTATION_RELATIONSHIP('','',#31,#30)
+             REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#43) SHAPE_REPRESENTATION_RELATIONSHIP());
+        #47=(REPRESENTATION_RELATIONSHIP('','',#31,#30)
+             REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#44) SHAPE_REPRESENTATION_RELATIONSHIP());
+        #48=(REPRESENTATION_RELATIONSHIP('','',#32,#31)
+             REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#45) SHAPE_REPRESENTATION_RELATIONSHIP());
+        #49=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#46,#40);
+        #55=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#47,#41);
+        #56=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#48,#42);
+        #50=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+        #51=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));
+        #52=(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT());
+        #53=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-6),#50,'distance_accuracy_value','');
+        #54=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#53))
+             GLOBAL_UNIT_ASSIGNED_CONTEXT((#50,#51,#52)) REPRESENTATION_CONTEXT('','3D'));
+        #60=AXIS2_PLACEMENT_3D('',#64,#68,#69);
+        #61=AXIS2_PLACEMENT_3D('',#65,#68,#69);
+        #62=AXIS2_PLACEMENT_3D('',#66,#68,#70);
+        #63=AXIS2_PLACEMENT_3D('',#67,#68,#69);
+        #64=CARTESIAN_POINT('',(0.,0.,0.));
+        #65=CARTESIAN_POINT('',(1.E1,20.,30.));
+        #66=CARTESIAN_POINT('',(-12.,8.000000123,41.));
+        #67=CARTESIAN_POINT('',(2.,3.,5.));
+        #68=DIRECTION('',(0.,0.,1.));
+        #69=DIRECTION('',(1.,0.,0.));
+        #70=DIRECTION('',(0.,1.,0.));
+        #71=DIRECTION('',(0.,0.,-1.));
+        #72=DIRECTION('',(0.,-1.,0.));
+        #73=DIRECTION('',(-1.,0.,0.));
+        #74=DIRECTION('',(0.5773502691896258,0.5773502691896258,0.5773502691896258));
+        #75=DIRECTION('',(-0.7071067811865475,0.7071067811865475,0.));
+        #90=CARTESIAN_POINT('',(1.,2.,3.));
+        #91=CARTESIAN_POINT('',(2.,2.,3.));
+        #92=CARTESIAN_POINT('',(1.,3.,3.));
+        #93=CARTESIAN_POINT('',(1.,2.,4.));
+        #100=FACETED_BREP('Tetrahedron',#101);
+        #101=CLOSED_SHELL('',(#113,#110,#112,#111));
+        #110=FACE_SURFACE('',(#120),#130,.T.);
+        #111=FACE_SURFACE('',(#121),#131,.T.);
+        #112=FACE_SURFACE('',(#122),#132,.T.);
+        #113=FACE_SURFACE('',(#123),#133,.T.);
+        #120=FACE_OUTER_BOUND('',#140,.T.);
+        #121=FACE_OUTER_BOUND('',#141,.T.);
+        #122=FACE_OUTER_BOUND('',#142,.T.);
+        #123=FACE_OUTER_BOUND('',#143,.T.);
+        #130=PLANE('',#150);
+        #131=PLANE('',#151);
+        #132=PLANE('',#152);
+        #133=PLANE('',#153);
+        #140=POLY_LOOP('',(#90,#92,#91));
+        #141=POLY_LOOP('',(#90,#91,#93));
+        #142=POLY_LOOP('',(#90,#93,#92));
+        #143=POLY_LOOP('',(#91,#92,#93));
+        #150=AXIS2_PLACEMENT_3D('',#90,#71,#70);
+        #151=AXIS2_PLACEMENT_3D('',#90,#72,#69);
+        #152=AXIS2_PLACEMENT_3D('',#90,#73,#68);
+        #153=AXIS2_PLACEMENT_3D('',#91,#74,#75);
+        ENDSEC;
+        END-ISO-10303-21;
+        """;
+}

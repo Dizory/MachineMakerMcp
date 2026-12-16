@@ -57,6 +57,7 @@ internal static partial class KinematicStandard
         }).ToArray(),
         autonomousLayouts = Resources.Keys.Concat(MillingLayouts).Concat(Robots.Keys).Concat(RobotTcpWorker.ProfileIds)
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(id => AutonomousPrefix + id).ToArray(),
+        autonomousSettingsProfiles = new { schema = AutonomousSettingsSchema, input = "parentProfile", output = "settingsProfile" },
         standaloneRoutes = new
         {
             milling = new { tool = "generate_milling_geometry", layoutIds = MillingLayouts },
@@ -82,16 +83,16 @@ internal static partial class KinematicStandard
     internal static bool IsMillingLayout(string id) => MillingLayouts.Contains(id, StringComparer.Ordinal);
 
     internal static object Inspect(string id, bool expand = false, int offset = 0, int limit = 100,
-        string? name = null, JsonElement? setup = null, JsonElement? properties = null)
+        string? name = null, JsonElement? setup = null, JsonElement? properties = null, JsonElement? parentProfile = null)
     {
         if (IsAutonomous(id))
         {
             if (expand || offset != 0)
                 throw new McpException("Autonomous layouts already return an explicit definition.");
-            return InspectAutonomous(id, name, setup, properties);
+            return InspectAutonomous(id, name, setup, properties, parentProfile);
         }
-        if (name != null || setup.HasValue || properties.HasValue)
-            throw new McpException("name, setup and properties require an Autonomous/ identifier.");
+        if (name != null || setup.HasValue || properties.HasValue || parentProfile.HasValue)
+            throw new McpException("name, setup, properties and parentProfile require an Autonomous/ identifier.");
         if (KinematicBuiltin.IsId(id))
         {
             if (expand) throw new McpException("KINEMATIC_STANDARD_EXPAND: builtin layout already returns definition");
@@ -331,13 +332,14 @@ public static partial class OsdTools
         [Description("Число полей на странице от 1 до 500 при expand=true.")] int limit = 100,
         [Description("Имя экземпляра для Autonomous/ ID.")] string? name = null,
         [Description("Настройки generate_robot_layout или generate_split_swiss_layout для Autonomous/ ID.")] JsonElement? setup = null,
-        [Description("Переопределения полей machineSettings автономного профиля.")] JsonElement? properties = null)
+        [Description("Переопределения полей machineSettings автономного профиля.")] JsonElement? properties = null,
+        [Description("Снимок settingsProfile из предыдущего ответа для того же Autonomous/ ID.")] JsonElement? parentProfile = null)
     {
         if (offset < 0 || limit is < 1 or > 500) throw new McpException("KINEMATIC_TEMPLATE_PAGE");
-        if (id == null && (expand || name != null || setup.HasValue || properties.HasValue))
+        if (id == null && (expand || name != null || setup.HasValue || properties.HasValue || parentProfile.HasValue))
             throw new McpException("KINEMATIC_STANDARD_ID");
         return JsonSerializer.Serialize(id == null ? KinematicStandard.List() :
-            KinematicStandard.Inspect(id, expand, offset, limit, name, setup, properties), JsonSerializerOptions.Web);
+            KinematicStandard.Inspect(id, expand, offset, limit, name, setup, properties, parentProfile), JsonSerializerOptions.Web);
     }
 
     internal static void ApplyStandardAxes(XElement machine, XElement state, JsonElement axes) =>

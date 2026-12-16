@@ -116,7 +116,9 @@ internal sealed partial class AssemblyArchive
             throw Error(mechanism ? "NOT_MECHANISM" : "NOT_ASSEMBLY");
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var refs = new HashSet<string>(StringComparer.Ordinal);
-        int nodes = 0;
+        // A short XML document can repeat the same ancestor in many display paths.
+        // Bound both individual concatenations and the total size retained by the field index.
+        int nodes = 0, remainingPathChars = 96 * MiB;
         void Walk(XElement element, string path, string? type)
         {
             if (++nodes > 500000) throw Error("NODE_LIMIT");
@@ -127,12 +129,18 @@ internal sealed partial class AssemblyArchive
             if (!element.HasElements)
             {
                 if (element.Value.Length <= 2048)
+                {
+                    if ((remainingPathChars -= path.Length) < 0) throw Error("FIELD_PATH_LIMIT");
                     fields.Add(new("f" + nodes, path, type, Kind(element), element));
+                }
                 return;
             }
             int ordinal = 0;
             foreach (var child in element.Elements())
+            {
+                if (path.Length + child.Name.LocalName.Length + 9 > 8192) throw Error("FIELD_PATH_LIMIT");
                 Walk(child, path + "/" + child.Name.LocalName + "[" + ordinal++ + "]", type);
+            }
         }
         Walk(xml.Root, xml.Root.Name.LocalName, null);
         if (!refs.IsSubsetOf(ids)) throw Error("MISSING_REFERENCE");
@@ -173,6 +181,8 @@ internal sealed partial class AssemblyArchive
         motionSettings = mechanism ? null : DescribeArchiveMotion(xml.Root!),
         definitionEntries = Enumerable.Range(0, mechanism ? 1 : Math.Min(65, Child(xml.Root, "Mechanisms")!.Elements().Count()))
             .Where(i => files.ContainsKey(ArchiveSource.Entry(i))).ToArray(),
+        schemeEntries = Enumerable.Range(0, mechanism ? 1 : Math.Min(65, Child(xml.Root, "Mechanisms")!.Elements().Count()))
+            .Where(i => files.ContainsKey(ArchiveSource.SchemeEntry(i))).ToArray(),
         editorWarnings = xml.Root!.DescendantsAndSelf().Any(e => TypeName(e) == "SwissType2FBMachine")
             ? new[] { "MM19_SWISS_RESETS_AXIS_PARAMETERS" } : Array.Empty<string>(),
         mode = xml.Root!.Elements().FirstOrDefault(e => e.Name.LocalName == "Mode")?.Value,

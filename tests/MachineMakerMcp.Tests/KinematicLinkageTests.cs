@@ -40,7 +40,10 @@ public sealed class KinematicLinkageTests
         var frames = KinematicPoses.Solve(expanded, positions).ToDictionary(p => p.Node.Id);
         Assert.InRange(Math.Abs(solved - frames["Link"].World[7]), 0, 0.1);
         Assert.Equal(-17, frames["Nose"].World[11], 6);
-        var draft = JsonSerializer.Deserialize<JsonElement>(await OsdTools.CreateKinematicDraft(compiled, editorReady: true));
+        var mechanism = JsonSerializer.Deserialize<JsonElement>(await OsdTools.CreateMmmMechanism(compiled, default,
+            includeScheme: true, archivePose: positions));
+        var draft = mechanism.GetProperty("scheme");
+        Assert.False(mechanism.GetProperty("fixedPoses")[0].GetProperty("editorMotion").GetBoolean());
         Assert.False(draft.GetProperty("requiresExternalCoordination").GetBoolean());
         var xml = XDocument.Load(draft.GetProperty("path").GetString()!);
         Assert.Equal(["X","Z"], xml.Descendants("Address").Select(e => (string)e.Attribute("DefaultValue")!).Order());

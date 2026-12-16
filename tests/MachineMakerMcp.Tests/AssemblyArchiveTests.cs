@@ -24,6 +24,14 @@ public sealed class AssemblyArchiveTests : IDisposable
         </AssemblyData>
         """;
 
+    [Fact]
+    public async Task CapsDisplayPathsBeforeIndexing()
+    {
+        string path = Sample(xml: Xml.Replace("UnknownProperty", new string('A', 8192)));
+        var error = await Assert.ThrowsAsync<McpException>(() => AssemblyArchive.Load(path, default));
+        Assert.Contains("FIELD_PATH_LIMIT", error.Message);
+    }
+
     private string Sample(int version = 2, string? extra = null, string? xml = null)
     {
         string path = Path.Combine(root.FullName, Guid.NewGuid()+".mma");

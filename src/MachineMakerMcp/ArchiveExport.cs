@@ -57,8 +57,8 @@ internal sealed partial class AssemblyArchive
         var basePose = BaseFrame(result, Objects(result));
         basePose.ReplaceWith(Pose(basePose.Name, ArchiveGraph.Identity()));
         var assets = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
-        RemapAssets(result, files, assets, "part-");
         var snapshot = CopySource(index);
+        RemapAssets(result, files, assets, "part-", snapshot);
         var output = new ArchiveGraph.Built(result, assets, snapshot?.SchemeOnly ?? []);
         if (snapshot != null) output.Sources[0] = snapshot;
         return WriteNew(output, true, token, version);

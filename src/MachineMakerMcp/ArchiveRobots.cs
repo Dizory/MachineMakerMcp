@@ -12,9 +12,6 @@ internal static partial class ArchiveGraph
             parts.Skip(1).Where((part, i) => !string.Equals(part.Parent, parts[i].Id, StringComparison.OrdinalIgnoreCase) ||
                 part.Kind is not ("fixed" or "rotary" or "linear")).Any())
             throw new McpException("MMM_ROBOT_CHAIN: expected one serial chain of fixed and moving nodes.");
-        if (parts.Skip(1).Any(part => part.Kind == "fixed" && part.Image != null))
-            throw new McpException("MMM_ROBOT_FIXED_IMAGE: use the XML scheme to retain visual models on fixed spacer nodes.");
-
         string topology = string.Concat(parts.Where(p => p.IsMotion).Select(p => p.Kind == "rotary" ? 'R' : 'P'));
         Robot robot = topology switch
         {
@@ -29,7 +26,8 @@ internal static partial class ArchiveGraph
         return robot;
     }
 
-    private static void CompleteRobot(Unit owner, KinematicTree tree, Dictionary<string, Part> nodes)
+    private static void CompleteRobot(Unit owner, KinematicTree tree, Dictionary<string, Part> nodes,
+        Dictionary<string, byte[]> assets, bool generateCh, ref long remaining, CancellationToken token)
     {
         if (owner is not Robot) return;
 
@@ -37,12 +35,15 @@ internal static partial class ArchiveGraph
         Part mounting = nodes[chain[0].Id];
         double[] spacer = Identity();
         double[] mountingInverse = Identity();
+        var fixedImages = new List<(Image Visual, double[] Frame)>();
         foreach (var node in chain.Skip(1))
         {
             var part = nodes[node.Id];
             if (node.Kind == "fixed")
             {
                 spacer = KinematicPoses.Multiply(spacer, part.Location.Values);
+                if (part.VisualModel.FileName.Length != 0)
+                    fixedImages.Add((part.VisualModel, KinematicPoses.Multiply(mountingInverse, spacer)));
                 var fixedLink = part.ConnectionPlaces[0].Connection!;
                 fixedLink.Parent.Owner.ConnectionPlaces.Remove(fixedLink.Parent);
                 // Move authored holder sockets with their complete frame. The fixed
@@ -67,12 +68,48 @@ internal static partial class ArchiveGraph
                 mounting.ConnectionPlaces.Add(incoming.Parent);
                 part.Location = new(KinematicPoses.Multiply(spacer, part.Location.Values));
             }
+            MergeRobotImages(mounting, fixedImages, assets, generateCh, ref remaining, token);
             mounting = part;
             mountingInverse = KinematicXml.InverseBasis(node);
             spacer = Identity();
         }
+        MergeRobotImages(mounting, fixedImages, assets, generateCh, ref remaining, token);
         // MM19 finds its end-effector socket by index on the last moving link.
         mounting.ConnectionPlaces.Insert(1, new(mounting, "Flange") { Location = new(KinematicPoses.Multiply(mountingInverse, spacer)) });
+    }
+
+    private static void MergeRobotImages(Part mounting, List<(Image Visual, double[] Frame)> fixedImages,
+        Dictionary<string, byte[]> assets, bool generateCh, ref long remaining, CancellationToken token)
+    {
+        if (fixedImages.Count == 0) return;
+        if (mounting.VisualModel.FileName.Length != 0)
+            fixedImages.Insert(0, (mounting.VisualModel, Identity()));
+
+        string stem = Path.GetFileNameWithoutExtension(fixedImages[0].Visual.FileName.Replace('\\', '/'));
+        var models = new List<byte[]>(fixedImages.Count);
+        foreach (var (visual, frame) in fixedImages)
+        {
+            byte[] source = assets[visual.FileName];
+            assets.Remove(visual.FileName);
+            assets.Add("Images\\robot-source-" + Path.GetFileName(visual.FileName.Replace('\\', '/')), source);
+            if (assets.Remove(visual.CHFileName, out var previousHull))
+                remaining += previousHull.Length;
+            models.Add(OsdRigid.Apply(source, frame, token));
+        }
+
+        byte[] image = models.Count == 1 ? models[0] : OsdGrouping.Combine(models.ToArray(), null, token).Bytes;
+        var summary = OsdExchange.Read(image, token, out _);
+        var merged = new Image { FileName = "Images\\robot-" + stem + ".osd", Location = new(summary.matrixRowMajor) };
+        if ((remaining -= image.Length) < 0) throw new McpException("MMM_SIZE");
+        assets.Add(merged.FileName, image);
+        if (generateCh && !summary.metadataOnly)
+        {
+            byte[] hull = ChWorker.Generate(image, 2, token).Data;
+            if ((remaining -= hull.Length) < 0) throw new McpException("MMM_SIZE");
+            assets.Add(merged.CHFileName = "Images\\robot-" + stem + ".ch", hull);
+        }
+        mounting.VisualModel = merged;
+        fixedImages.Clear();
     }
 
     private static Type[] AdditionalRobotTypes() => [typeof(ArchivedCobot7), typeof(ArchivedScara4)];

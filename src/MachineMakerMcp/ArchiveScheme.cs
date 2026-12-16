@@ -1,0 +1,127 @@
+using System.ComponentModel;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using ModelContextProtocol;
+using ModelContextProtocol.Server;
+
+namespace MachineMakerMcp;
+
+public static partial class OsdTools
+{
+    internal static async Task<(JsonElement Draft, byte[] Xml)> CompileArchiveScheme(JsonElement definition,
+        Guid id, bool generateCh, CancellationToken token)
+    {
+        if (definition.TryGetProperty("template", out _)) throw new McpException("MMM_SCHEME_TEMPLATE");
+        var input = ArchiveGraph.SchemeInput(definition, out var subAxial);
+        if (subAxial || definition.TryGetProperty("swiss", out _) && definition.TryGetProperty("submachines", out _))
+            throw new McpException("MMM_SCHEME_SWISS: use an explicit tree for custom channels or a secondary axial block.");
+        var plan = await PrepareKinematics(input, "MM_" + id.ToString("N"), id, generateCh, token, editorReady: true);
+        var draft = JsonSerializer.SerializeToElement(await WriteKinematicDraft(input, generateCh, true,
+            generateCh ? 2 : 1, true, 1, token, prepared: (id, plan)), JsonSerializerOptions.Web);
+        var xml = await Snapshot(draft.GetProperty("path").GetString()!, draft.GetProperty("sourceSha256").GetString(),
+            token, ".xml", limit: LinksXmlLimit);
+        return (draft, xml);
+    }
+
+    [McpServerTool(Name = "preview_archive_kinematics", ReadOnly = true, Destructive = false, Idempotent = true),
+     Description("Рассчитать позы механизма из сохранённого в .mma/.mmm исходного дерева MCP. poses — массив наборов координат по адресам, например [{A:0},{A:30}]. index с нуля. Расчёт в системе механизма, без внешнего размещения и запуска CAM.")]
+    public static async Task<string> PreviewArchiveKinematics(string path, string sourceSha256, JsonElement poses,
+        CancellationToken cancellationToken, int index = 0)
+    {
+        var data = await AssemblyArchive.Load(path, cancellationToken, Path.GetExtension(path).Equals(".mmm", StringComparison.OrdinalIgnoreCase));
+        return data.PreviewSource(sourceSha256, index, poses, cancellationToken);
+    }
+
+    [McpServerTool(Name = "export_archive_scheme", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("Собрать XML и ZIP с OSD из исходного дерева одного механизма .mma/.mmm MCP. index с нуля. Применяется локальная система механизма. Внешнее размещение в сборке и другие механизмы в ZIP не входят.")]
+    public static async Task<string> ExportArchiveScheme(string path, string sourceSha256, CancellationToken cancellationToken,
+        int index = 0, bool generateCh = false)
+    {
+        var data = await AssemblyArchive.Load(path, cancellationToken, Path.GetExtension(path).Equals(".mmm", StringComparison.OrdinalIgnoreCase));
+        return await data.ExportSource(sourceSha256, index, generateCh, cancellationToken);
+    }
+
+    [McpServerTool(Name = "rebuild_archive_mechanism", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("Заново создать один механизм из .mma/.mmm MCP в том же формате вместе с XML и ZIP. axes — изменения по адресам, например {B1:{max:70},B2:{min:0,max:90}}. Доступны min, max, home, design, control, increment, hasBrake. Для сложного привода archivePose меняет фиксированную позу. Остальные механизмы сборки и внешнее размещение не переносятся. index с нуля.")]
+    public static async Task<string> RebuildArchiveMechanism(string path, string sourceSha256, CancellationToken cancellationToken,
+        JsonElement? axes = null, JsonElement? archivePose = null, int index = 0, bool? generateCh = null)
+    {
+        var data = await AssemblyArchive.Load(path, cancellationToken, Path.GetExtension(path).Equals(".mmm", StringComparison.OrdinalIgnoreCase));
+        return await data.RebuildSource(sourceSha256, index, axes, archivePose, generateCh, cancellationToken);
+    }
+}
+
+internal sealed partial class AssemblyArchive
+{
+    internal string PreviewSource(string sha, int index, JsonElement poses, CancellationToken token)
+    {
+        var source = SourceFor(sha, index, out _);
+        var tree = source.PreviewTree();
+        if (poses.ValueKind != JsonValueKind.Array || poses.GetArrayLength() is < 1 or > 1024 ||
+            (long)poses.GetArrayLength() * tree.Nodes.Length > 10000) throw Error("POSE_COUNT");
+        var frames = new List<object>();
+        foreach (var pose in poses.EnumerateArray())
+        {
+            token.ThrowIfCancellationRequested();
+            if (pose.ValueKind != JsonValueKind.Object) throw Error("POSE_FORMAT");
+            frames.Add(KinematicPoses.Preview(tree, pose));
+        }
+        return JsonSerializer.Serialize(new { scope = "authoredMechanism", sourceSha256 = digest, index,
+            source.FixedPose, frames, camVerified = false }, Json);
+    }
+
+    private JsonElement ExtractSource(ArchiveSource source, StepImageDirectory folder, CancellationToken token) =>
+        source.Extract(files.Where(p => Asset(Key(p.Key)) &&
+            p.Key.EndsWith(".osd", StringComparison.OrdinalIgnoreCase)).Select(p => p.Value), folder, token);
+
+    internal async Task<string> RebuildSource(string sha, int index, JsonElement? axes, JsonElement? archivePose,
+        bool? generateCh, CancellationToken token)
+    {
+        var source = SourceFor(sha, index, out _);
+        var folder = StepImageDirectory.CreateKinematicDraft();
+        try
+        {
+            var input = ExtractSource(source, folder, token);
+            if (axes.HasValue)
+            {
+                var tree = KinematicTree.ForPreview(ArchiveGraph.SchemeInput(input, out _));
+                var addresses = tree.Nodes.Where(n => n.Address != null).Select(n => n.Address!).ToArray();
+                var edits = KinematicTree.Fields(axes.Value, "axes", addresses);
+                var draft = JsonNode.Parse(input.GetRawText())!.AsObject();
+                foreach (var (address, edit) in edits.Where(pair => pair.Value.ValueKind != JsonValueKind.Undefined))
+                {
+                    var fields = KinematicTree.Fields(edit, "axes." + address, "min", "max", "home", "design",
+                        "control", "increment", "hasBrake");
+                    var node = tree.NativeSwiss ? draft["swiss"]?["axes"]?[address] :
+                        draft["nodes"]!.AsArray().SingleOrDefault(n => n?["address"]?.GetValue<string>() == address);
+                    if (node == null) throw Error("AXIS_TARGET");
+                    foreach (var (key, value) in fields.Where(pair => pair.Value.ValueKind != JsonValueKind.Undefined))
+                        node[key] = JsonNode.Parse(value.GetRawText());
+                }
+                input = JsonSerializer.SerializeToElement(draft);
+            }
+            bool hulls = generateCh ?? files.Keys.Any(k => Asset(Key(k)) && k.EndsWith(".ch", StringComparison.OrdinalIgnoreCase));
+            var pose = archivePose ?? source.FixedPose;
+            return mechanism
+                ? await OsdTools.CreateMmmMechanism(input, token, hulls, true, pose)
+                : await OsdTools.CreateMmaProject(token, input, generateCh: hulls, includeScheme: true, archivePose: pose);
+        }
+        finally { folder.Cleanup(); }
+    }
+
+    internal async Task<string> ExportSource(string sha, int index, bool generateCh, CancellationToken token)
+    {
+        var source = SourceFor(sha, index, out _);
+        var owner = mechanism ? xml.Root! : Resolve(Child(xml.Root, "Mechanisms")!.Elements().ElementAt(index), Objects(xml.Root!));
+        if (!Guid.TryParse(Child(owner, "GUID")?.Value, out var guid) || guid == Guid.Empty) throw Error("MECHANISM_GUID");
+        var folder = StepImageDirectory.CreateKinematicDraft();
+        try
+        {
+            var definition = ExtractSource(source, folder, token);
+            // Rebuild using validated, locally extracted images. Never follow links from untrusted XML.
+            var result = await OsdTools.CompileArchiveScheme(definition, guid, generateCh, token);
+            return result.Draft.GetRawText();
+        }
+        finally { folder.Cleanup(); }
+    }
+}
