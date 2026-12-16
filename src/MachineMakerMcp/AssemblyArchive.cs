@@ -169,6 +169,12 @@ internal sealed partial class AssemblyArchive
     {
         name = Child(xml.Root!, mechanism ? "Caption" : "Name")?.Value,
         mechanismType = mechanism ? TypeName(xml.Root!) : null,
+        channelData = mechanism ? null : DescribeArchiveChannels(xml.Root!),
+        motionSettings = mechanism ? null : DescribeArchiveMotion(xml.Root!),
+        definitionEntries = Enumerable.Range(0, mechanism ? 1 : Math.Min(65, Child(xml.Root, "Mechanisms")!.Elements().Count()))
+            .Where(i => files.ContainsKey(ArchiveSource.Entry(i))).ToArray(),
+        editorWarnings = xml.Root!.DescendantsAndSelf().Any(e => TypeName(e) == "SwissType2FBMachine")
+            ? new[] { "MM19_SWISS_RESETS_AXIS_PARAMETERS" } : Array.Empty<string>(),
         mode = xml.Root!.Elements().FirstOrDefault(e => e.Name.LocalName == "Mode")?.Value,
         mechanisms = mechanism ? 1 : xml.Root.Elements().First(e => e.Name.LocalName == "Mechanisms").Elements().Count(),
         serializerVersion = version, handedness = version == 1 ? "left" : "right"

@@ -58,11 +58,14 @@ internal sealed partial class AssemblyArchive
 
     internal static string WriteNew(ArchiveGraph.Built built, bool mechanism, CancellationToken token, int version = 2)
     {
-        var (root, assets, schemeOnly) = built;
+        var (root, assets, schemeOnly, _) = built;
         var parts = mechanism ? [root] : Child(root, "Mechanisms")!.Elements().ToArray();
         string title = Child(root, mechanism ? "Caption" : "Name")?.Value ?? "";
         string? guid = Child(root, mechanism ? "GUID" : "Guid")?.Value;
-        int axes = root.Descendants().Count(e => e.Name.LocalName == "AxisParameters" && Child(e, "Address") != null);
+        var index = Objects(root);
+        // A cloned node mirrors its source command and is outside the native Nodes list.
+        int axes = parts.SelectMany(part => Child(part, "Nodes")?.Elements() ?? [])
+            .Count(node => Child(ArchiveAxis(Resolve(node, index), index), "Address") != null);
         var robot = Child(parts[0], "RobotType")?.Value;
         var brand = robot ?? (TypeName(parts[0]) == "SwissType2FBMachine" ? "Swiss type Machine" : Child(parts[0], "Caption")?.Value);
         const string supportedVersion = "19.0.0.5";
@@ -96,6 +99,13 @@ internal sealed partial class AssemblyArchive
                     version = 1
                 })
         };
+        if (built.Sources.Count != 0)
+        {
+            string descriptionHash = Hash(files["mechanismDescription_v2.xml"]);
+            string modelHash = ArchiveSource.ModelSet(files);
+            foreach (var (ordinal, snapshot) in built.Sources)
+                files[ArchiveSource.Entry(ordinal)] = snapshot.Encode(descriptionHash, modelHash);
+        }
         files[PreviewEntry] = ArchivePreview.Render(root, files, token, out int previewBoundsOnly);
         if (files.Count > 8192 || files.Values.Any(b => b.Length > 128 * MiB) || files.Values.Sum(x => (long)x.Length) > ArchiveLimit)
             throw Error("SIZE");
@@ -183,6 +193,8 @@ internal sealed partial class AssemblyArchive
         var parts = new List<XElement>();
         var assets = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         string[] schemeOnly = [];
+        ArchiveGraph.Built? primary = null;
+        var snapshots = new Dictionary<int, ArchiveSource>();
         long budget = 480L * MiB;
         var guids = new HashSet<Guid>();
         void Insert(XElement graph, Dictionary<string, byte[]> files, double[]? placement)
@@ -206,7 +218,7 @@ internal sealed partial class AssemblyArchive
         }
         if (definition is { } input)
         {
-            var built = await ArchiveGraph.Build(input, generateCh, token);
+            var built = primary = await ArchiveGraph.Build(input, generateCh, token);
             schemeOnly = built.SchemeOnly;
             name ??= Child(built.Root, "Caption")!.Value;
             budget -= built.Assets.Values.Sum(x => (long)x.Length);
@@ -225,6 +237,7 @@ internal sealed partial class AssemblyArchive
                 if ((budget -= data.files.Values.Sum(x => (long)x.Length)) < 0) throw Error("SIZE");
                 double[]? placement = obj["placement"].ValueKind == JsonValueKind.Undefined ? null :
                     obj["placement"].Deserialize<double[]>() ?? throw Error("PLACEMENT");
+                if (data.CopySource(0) is { } snapshot) snapshots[parts.Count] = snapshot;
                 Insert(data.xml.Root!, data.files, placement);
             }
         }
@@ -240,8 +253,16 @@ internal sealed partial class AssemblyArchive
             _ => "RobotCellBuilding"
         };
         var root = NewAssembly(name, mode, parts);
-        if (definition is { } source) schemeOnly = ApplyArchiveSettings(root, source, schemeOnly);
-        return WriteNew(new(root, assets, schemeOnly), false, token);
+        if (definition is { } source)
+        {
+            schemeOnly = ApplyArchiveSettings(root, source, schemeOnly);
+            schemeOnly = ApplyArchiveChannels(root, source, schemeOnly);
+            schemeOnly = ApplyArchiveMotion(root, primary!.Scheme!, source, schemeOnly);
+            schemeOnly = ApplyArchiveDecorations(root, primary.Scheme!, source, schemeOnly);
+            snapshots[0] = primary.Sources[0];
+            snapshots[0].SchemeOnly = schemeOnly;
+        }
+        return WriteNew(new(root, assets, schemeOnly) { Sources = snapshots }, false, token);
     }
 
     private static XElement NewAssembly(string name, string mode, List<XElement> parts)

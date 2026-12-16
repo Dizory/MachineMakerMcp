@@ -1,0 +1,205 @@
+using System.ComponentModel;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using ModelContextProtocol;
+using ModelContextProtocol.Server;
+
+namespace MachineMakerMcp;
+
+public static partial class OsdTools
+{
+    [McpServerTool(Name = "reopen_archive_definition", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("Восстановить исходное definition из .mma/.mmm MCP по SHA-256 и индексу механизма с нуля. Возвращает исходные параметры и OSD в новой папке. Изменённый граф отклоняется. Для внешних архивов используйте inspect_mma_project или reopen_mmm_mechanism.")]
+    public static async Task<string> ReopenArchiveDefinition(string path, string sourceSha256, CancellationToken cancellationToken,
+        int index = 0)
+    {
+        bool mechanism = string.Equals(Path.GetExtension(path), ".mmm", StringComparison.OrdinalIgnoreCase);
+        return (await AssemblyArchive.Load(path, cancellationToken, mechanism)).RestoreDefinition(sourceSha256, index, cancellationToken);
+    }
+}
+
+// This is an authoring snapshot, separate from the editor's runtime data contract.
+// Bind by content so remapping an asset to Images\m1-0001.osd cannot break a reference.
+internal sealed class ArchiveSource
+{
+    private const int Limit = 16 * 1024 * 1024;
+    internal static string Entry(int index) => $"MCP/definition-{index:D4}.json";
+    private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+    private static McpException Error(string code = "INVALID") => new("MMA_SOURCE_" + code);
+    private readonly JsonObject definition;
+    private readonly Dictionary<string, JsonObject> images = new(StringComparer.Ordinal);
+    private readonly JsonObject bindings = [];
+    internal string[] SchemeOnly { get; set; } = [];
+    internal string? ToolChangeMode => definition["toolChange"] is JsonObject change &&
+        change["mode"] is JsonValue mode && mode.TryGetValue<string>(out var value) &&
+        value is "Auto" or "Anyway" or "DoNotUse" ? value : null;
+
+    internal ArchiveSource(JsonElement input) : this(JsonNode.Parse(input.GetRawText())!.AsObject(), true) { }
+
+    private ArchiveSource(JsonObject input, bool writing)
+    {
+        definition = input;
+        if (input["nodes"] is JsonArray nodes)
+            foreach (var node in nodes)
+                if (node?["image"] is JsonObject image) Add(node["id"]!.GetValue<string>(), image);
+        if (input["images"] is JsonObject swiss)
+            foreach (var (id, value) in swiss) Add(id, value!.AsObject());
+        if (images.Count > 512 || input.ContainsKey("template")) throw Error();
+        Check(input);
+
+        void Add(string id, JsonObject image)
+        {
+            if (writing) image.Remove("path");
+            if (!images.TryAdd(id, image)) throw Error();
+        }
+
+        // Do not embed local file references or accept them from an untrusted ZIP.
+        static void Check(JsonNode? value)
+        {
+            if (value is JsonObject map)
+                foreach (var (key, child) in map)
+                {
+                    if (key == "path" && child is JsonValue prop && prop.TryGetValue<string>(out string? path) &&
+                        Path.IsPathRooted(path)) throw Error("PATH");
+                    Check(child);
+                }
+            if (value is JsonArray array) foreach (var child in array) Check(child);
+        }
+    }
+
+    internal void Bind(string id, byte[] original, byte[] archived, CancellationToken token)
+    {
+        var binding = new JsonObject { ["assetSha256"] = Digest(archived) };
+        if (!ReferenceEquals(original, archived))
+            binding["matrix"] = JsonSerializer.SerializeToNode(OsdExchange.Read(original, token, out _).matrixRowMajor);
+        bindings.Add(id, binding);
+    }
+
+    internal void BindClone(string id, string donor)
+    {
+        if (images.ContainsKey(id)) bindings.Add(id, bindings[donor]!.DeepClone());
+    }
+
+    internal static string ModelSet(Dictionary<string, byte[]> files) =>
+        Digest(JsonSerializer.SerializeToUtf8Bytes(files.Where(pair => pair.Key.EndsWith(".osd", StringComparison.OrdinalIgnoreCase))
+            .Select(pair => new { name = pair.Key.Replace('\\', '/'), sha256 = Digest(pair.Value) })
+            .OrderBy(item => item.name, StringComparer.Ordinal)));
+
+    internal byte[] Encode(string descriptionSha256, string modelSetSha256)
+    {
+        if (images.Count != bindings.Count || images.Keys.Any(k => !bindings.ContainsKey(k))) throw Error("BINDING");
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "mm.definition/1", descriptionSha256, modelSetSha256, definition, bindings, schemeOnly = SchemeOnly
+        });
+        return bytes.Length <= Limit ? bytes : throw Error("SIZE");
+    }
+
+    internal static ArchiveSource Decode(byte[] data, byte[] description, Dictionary<string, byte[]> files)
+    {
+        if (data.Length > Limit) throw Error("SIZE");
+        var envelope = JsonNode.Parse(data, documentOptions: new() { AllowDuplicateProperties = false })!.AsObject();
+        if (envelope["schema"]?.GetValue<string>() != "mm.definition/1") throw Error("VERSION");
+        if (envelope["descriptionSha256"]?.GetValue<string>() != Digest(description)) throw Error("STALE");
+        if (envelope["modelSetSha256"] is { } expected && expected.GetValue<string>() != ModelSet(files))
+            throw Error("ASSET_CHANGED");
+        var source = new ArchiveSource(envelope["definition"]!.AsObject(), false)
+        {
+            SchemeOnly = envelope["schemeOnly"]!.Deserialize<string[]>() ?? throw Error()
+        };
+        var bindings = envelope["bindings"]!.AsObject();
+        if (bindings.Count != source.images.Count) throw Error("BINDING");
+        foreach (var (id, image) in source.images)
+        {
+            if (image.ContainsKey("path") || bindings[id] is not JsonObject record) throw Error("BINDING");
+            source.bindings[id] = record.DeepClone();
+        }
+        return source;
+    }
+
+    internal JsonElement Extract(IEnumerable<byte[]> models, StepImageDirectory folder, CancellationToken token)
+    {
+        var assets = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (byte[] bytes in models)
+        {
+            token.ThrowIfCancellationRequested();
+            assets.TryAdd(Digest(bytes), bytes);
+        }
+        long budget = 480L * 1024 * 1024;
+        int sequence = 0;
+        var written = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (id, image) in images)
+        {
+            token.ThrowIfCancellationRequested();
+            var binding = bindings[id]!.AsObject();
+            if (!assets.TryGetValue(binding["assetSha256"]!.GetValue<string>(), out var data)) throw Error("ASSET_CHANGED");
+            string expected = image["sha256"]!.GetValue<string>().ToLowerInvariant();
+            if (!written.TryGetValue(expected, out string? file))
+            {
+                if ((budget -= data.Length) < 0) throw Error("SIZE");
+                if (binding["matrix"] is JsonArray matrix)
+                {
+                    if (matrix.Count != 16) throw Error("MATRIX");
+                    data = OsdRigid.SetPose(data, matrix.Deserialize<double[]>()!, token);
+                }
+                var osd = OsdExchange.Read(data, token, out _);
+                if (osd.metadataOnly && image["allowEmptyAxis"]?.GetValue<bool>() != true) throw Error("EMPTY_OSD");
+                if (Digest(data) != expected) throw Error("ASSET_DIGEST");
+                file = $"part-{++sequence:D4}.osd";
+                folder.Write(file, data, expected);
+                written.Add(expected, file);
+            }
+            image["path"] = Path.Combine(folder.Path, file);
+        }
+        return JsonSerializer.SerializeToElement(definition);
+    }
+}
+
+internal sealed partial class AssemblyArchive
+{
+    private ArchiveSource? CopySource(int index)
+    {
+        // Optional MCP metadata must never block use of a native graph edited elsewhere.
+        if (version != 2) return null;
+        try { return ReadSource(index); }
+        catch (McpException) { return null; }
+    }
+
+    private ArchiveSource? ReadSource(int index)
+    {
+        if (!files.TryGetValue(ArchiveSource.Entry(index), out var bytes)) return null;
+        try { return ArchiveSource.Decode(bytes, files[description], files); }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or NullReferenceException or ArgumentException)
+        { throw Error("SOURCE_INVALID"); }
+    }
+
+    internal string RestoreDefinition(string sha, int index, CancellationToken token)
+    {
+        if (!digest.Equals(sha, StringComparison.OrdinalIgnoreCase)) throw Error("DIGEST_MISMATCH");
+        int count = mechanism ? 1 : Child(xml.Root, "Mechanisms")!.Elements().Count();
+        if (index < 0 || index >= count) throw Error("MECHANISM_INDEX");
+        var source = ReadSource(index) ?? throw Error("SOURCE_MISSING");
+        var folder = StepImageDirectory.CreateKinematicDraft();
+        try
+        {
+            var definition = source.Extract(files.Where(p => Asset(Key(p.Key)) &&
+                p.Key.EndsWith(".osd", StringComparison.OrdinalIgnoreCase)).Select(p => p.Value), folder, token);
+            var draft = ArchiveGraph.SchemeInput(definition, out var subAxial);
+            _ = KinematicTree.ForPreview(draft);
+            var assemblyOnly = new List<string>();
+            if (definition.TryGetProperty("swiss", out _) && definition.TryGetProperty("submachines", out _))
+                assemblyOnly.Add("submachines");
+            if (subAxial) assemblyOnly.Add("swiss.axialSide");
+            return JsonSerializer.Serialize(new
+            {
+                sourceSha256 = digest, index, mechanisms = count, scope = "mechanismDefinition",
+                definition, source.SchemeOnly, draftArguments = subAxial ? null : new { definition = draft },
+                assemblyOnly
+            }, Json);
+        }
+        catch (Exception e) when (e is InvalidOperationException or JsonException or NullReferenceException or InvalidDataException)
+        { folder.Cleanup(); throw Error("SOURCE_INVALID"); }
+        catch { folder.Cleanup(); throw; }
+    }
+}

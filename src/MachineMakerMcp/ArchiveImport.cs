@@ -82,8 +82,10 @@ internal sealed partial class AssemblyArchive
         };
         var ids = Objects(root);
         var parts = Child(root, "Nodes")!.Elements().Select(n => Resolve(n, ids)).ToArray();
-        if (parts.Length is 0 or > 512 || parts.Distinct().Count() != parts.Length ||
-            Child(root, "m_ClonedNodes")?.HasElements == true) throw Error("TREE_NODES");
+        if (parts.Length is 0 or > 512 || parts.Distinct().Count() != parts.Length) throw Error("TREE_NODES");
+        var nativeDrives = ArchiveGraph.ReadNativeArchiveDrives(root, parts, e => Resolve(e, ids));
+        parts = [..parts, ..nativeDrives.Keys];
+        if (parts.Length > 512) throw Error("TREE_NODES");
         var keys = new Dictionary<XElement, string>();
         var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var names = new Dictionary<string, string>();
@@ -245,6 +247,7 @@ internal sealed partial class AssemblyArchive
                     nodes.Add(connector);
                 }
             }
+            ArchiveGraph.RestoreNativeArchiveDrives(nodes, keys, nativeDrives);
             var definition = JsonSerializer.SerializeToElement(new { name = Child(root, "Caption")?.Value, group, nodes });
             _ = KinematicTree.ForPreview(definition);
             if (fileNumber == 0) folder.Cleanup();

@@ -315,6 +315,9 @@ public static partial class OsdTools
             }
             else if (!generateCh && !string.IsNullOrWhiteSpace((string?)link.Attribute("CHFileName")))
                 throw new McpException("KINEMATIC_TEMPLATE_REQUIRES_CH");
+            else if (generateCh && (string?)link.Attribute("CHFileName") is { Length: > 0 } previousHull &&
+                RelativeModel(previousHull, ".ch") == null)
+                throw new McpException("KINEMATIC_EDITOR_IMAGE_LINK");
             link.SetAttributeValue("CHFileName", null);
             link.SetAttributeValue("DefaultValue", $@"Images\{key}.osd");
         }

@@ -87,7 +87,7 @@ public static partial class OsdTools
     private static async Task<object> WriteKinematicDraft(JsonElement definition, bool generateCh, bool createArchive,
         int chPreset, bool editorReady, int chMaxHulls, CancellationToken cancellationToken,
         StepImageDirectory? destination = null, List<StepImageDirectory>? created = null,
-        (Guid Id, KinematicPlan Plan)? prepared = null)
+        (Guid Id, KinematicPlan Plan)? prepared = null, IReadOnlyDictionary<string, string>? additionalArchiveFiles = null)
     {
         if (chPreset is not (1 or 2) || chMaxHulls is < 1 or > 64 || !generateCh && (chPreset != 1 || chMaxHulls != 1))
             throw new McpException("KINEMATIC_CH_PRESET");
@@ -100,6 +100,7 @@ public static partial class OsdTools
         var collisionPairs = KinematicCollisions.Inspect(doc);
         var folder = destination ?? StepImageDirectory.CreateKinematicDraft();
         StepImageDirectory? images = null;
+        StepImageDirectory? linkedProjectDirectory = null;
         try
         {
             var files = new List<object>();
@@ -151,6 +152,7 @@ public static partial class OsdTools
             var xml = editorReady ? KinematicEditor.SerializeForEditor(doc) : KinematicEditor.Bytes(doc);
             int? restoredNodes = null;
             DraftAssets? restoredAssets = null;
+            object? linkedEditorRoundTrip = null;
             string filename = id + ".xml", sha256 = Hash(xml);
             folder.Write(filename, xml, sha256);
             foreach (var hull in hulls) assets.Add(hull.Model, hull.Sha256);
@@ -160,14 +162,20 @@ public static partial class OsdTools
                 var saved = await Snapshot(savedPath, sha256, cancellationToken, ".xml", limit: LinksXmlLimit);
                 restoredNodes = KinematicEditor.Check(definition, guid, doc, saved, editorReady: true);
                 restoredAssets = await ReadDraftAssets(LoadDraftXml(saved), savedPath, cancellationToken, assets);
+                if (HasLinkedEditorMetadata(doc))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    (linkedEditorRoundTrip, linkedProjectDirectory) = WriteLinkedEditorProject(savedPath, saved, sha256, assets);
+                }
             }
             KinematicArchive.Result? archive = null;
             if (createArchive)
             {
-
+                if (additionalArchiveFiles != null)
+                    foreach (var (file, hash) in additionalArchiveFiles) assets.Add(file, hash);
                 archive = await KinematicArchive.Create(folder.Path, id, sha256, assets, cancellationToken);
             }
-            return new
+            var draft = new
             {
                 format = "mm.kinematic-draft/1", id, plan.Name, plan.Group, folder = folder.Path,
                 plan.XmlType, plan.XmlGroup, collisionPairs, collisionsChecked = false,
@@ -187,9 +195,14 @@ public static partial class OsdTools
                     contentHashVerified = true, visualFilesLoaded = restoredAssets!.Images.Count > 0, assets = restoredAssets.Report } : null,
                 camVerified = false, motionChecked = false
             };
+            if (linkedEditorRoundTrip == null) return draft;
+            var result = JsonSerializer.SerializeToNode(draft, JsonSerializerOptions.Web)!.AsObject();
+            result["linkedEditorRoundTrip"] = JsonSerializer.SerializeToNode(linkedEditorRoundTrip, JsonSerializerOptions.Web);
+            return result;
         }
         catch
         {
+            linkedProjectDirectory?.Cleanup();
             images?.Cleanup();
             folder.Cleanup();
             throw;

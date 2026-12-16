@@ -57,12 +57,29 @@ internal sealed partial class AssemblyArchive
         ["simulation.resolution"] = "SimulationResolution"
     };
 
+    private static readonly (string Key, string Member)[] ArchiveCouplings =
+    [
+        ("parallelJoints23", "IsFanucParallelJoints23"),
+        ("connectedJoints34", "IsConnected34Joints"),
+        ("connectedJoints46", "IsConnected46Joints"),
+        ("connectedJoints56", "IsConnected56Joints")
+    ];
+
     private static string[] ApplyArchiveSettings(XElement root, JsonElement definition, string[] schemeOnly)
     {
-        var remaining = schemeOnly.Where(path => path is not ("floorCS" or "machineSettings")).ToList();
+        var remaining = schemeOnly.Where(path => path is not ("floorCS" or "machineSettings" or "assembly")).ToList();
+        var settings = root.Element(AssemblyNs + "AssemblySettings")!;
+        bool settingsChanged = false;
+        if (definition.TryGetProperty("assembly", out var assembly))
+        {
+            foreach (var (key, member) in ArchiveCouplings)
+                if (assembly.TryGetProperty(key, out var value))
+                    settings.SetElementValue(SettingsNs + member, value.GetBoolean());
+            settingsChanged = true;
+        }
         if (definition.TryGetProperty("machineSettings", out var input))
         {
-            var settings = root.Element(AssemblyNs + "AssemblySettings")!;
+            settingsChanged = true;
             var robot = input.TryGetProperty("robot", out var robotGroup) ? robotGroup : default;
             bool hasWcsAxis = robot.ValueKind == JsonValueKind.Object && robot.TryGetProperty("wcsAxis", out _);
             bool mappedWcs = false;
@@ -110,13 +127,39 @@ internal sealed partial class AssemblyArchive
                     else remaining.Add("machineSettings." + path);
                 }
             }
-            settings.ReplaceNodes(settings.Elements().OrderBy(e => e.Name.LocalName, StringComparer.Ordinal).ToArray());
+            if (root.Element(AssemblyNs + "Mode")?.Value == "RobotCellBuilding" &&
+                input.TryGetProperty("indexed5Axis", out var compensation))
+                ApplyIndexedRobotCompensation(settings, compensation);
+
         }
+
+        if (settingsChanged) SortArchiveSettings(settings);
 
         if (definition.TryGetProperty("floorCS", out var floor))
             ApplyArchiveFloor(root, floor, remaining);
         return remaining.ToArray();
     }
+
+    private static void ApplyIndexedRobotCompensation(XElement settings, JsonElement compensation)
+    {
+        bool hasWorkpiece = compensation.TryGetProperty("workpieceZero", out _);
+        bool hasAxes = compensation.TryGetProperty("coordinateAxes", out _);
+        // MM19's robot machine-scheme importer enables both components for
+        // legacy profiles whose compensation group contains only the tool tip.
+        if (!hasWorkpiece && !hasAxes && compensation.TryGetProperty("toolTip", out _))
+        {
+            settings.SetElementValue(SettingsNs + "IsWorkpieceZeroCompensated", true);
+            settings.SetElementValue(SettingsNs + "IsCoordinateAxesCompensated", true);
+        }
+        else if (!hasWorkpiece && !hasAxes) return;
+
+        settings.SetElementValue(SettingsNs + "SnapBaseToPositioner",
+            (bool?)settings.Element(SettingsNs + "IsWorkpieceZeroCompensated") == true &&
+            (bool?)settings.Element(SettingsNs + "IsCoordinateAxesCompensated") == true);
+    }
+
+    private static void SortArchiveSettings(XElement settings) =>
+        settings.ReplaceNodes(settings.Elements().OrderBy(e => e.Name.LocalName, StringComparer.Ordinal).ToArray());
 
     private static void ApplyArchiveCoolants(XElement container, JsonElement coolants)
     {

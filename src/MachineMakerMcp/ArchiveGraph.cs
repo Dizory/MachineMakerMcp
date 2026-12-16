@@ -1,5 +1,6 @@
 using System.Runtime.Serialization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using ModelContextProtocol;
 
@@ -7,14 +8,36 @@ namespace MachineMakerMcp;
 
 internal static partial class ArchiveGraph
 {
-    internal sealed record Built(XElement Root, Dictionary<string, byte[]> Assets, string[] SchemeOnly);
+    internal sealed record Built(XElement Root, Dictionary<string, byte[]> Assets, string[] SchemeOnly, XElement? Scheme = null)
+    {
+        internal Dictionary<int, ArchiveSource> Sources { get; init; } = [];
+    }
+
+    internal static JsonElement SchemeInput(JsonElement definition, out bool subAxial)
+    {
+        subAxial = false;
+        if (definition.ValueKind != JsonValueKind.Object || !definition.TryGetProperty("swiss", out var swiss) ||
+            swiss.ValueKind != JsonValueKind.Object) return definition;
+        if (swiss.TryGetProperty("axialSide", out var side))
+            subAxial = KinematicTree.ReadText(side, "swiss.axialSide") switch
+            {
+                "main" => false, "sub" => true,
+                _ => throw new McpException("MMM_SWISS_AXIAL_SIDE: expected main or sub")
+            };
+        else if (!definition.TryGetProperty("submachines", out _)) return definition;
+        // The two-channel SC template inherits its own channels and a single axial block.
+        var source = JsonNode.Parse(definition.GetRawText(), documentOptions: new() { AllowDuplicateProperties = false })!.AsObject();
+        source.Remove("submachines");
+        source["swiss"]!.AsObject().Remove("axialSide");
+        return JsonSerializer.SerializeToElement(source);
+    }
 
     internal static async Task<Built> Build(JsonElement definition, bool generateCh, CancellationToken token)
     {
-        var tree = KinematicTree.ForPreview(definition, out var xml);
+        var tree = KinematicTree.ForPreview(SchemeInput(definition, out var subAxial), out var xml);
         if (tree.Nodes.Length == 0 || tree.Nodes.Length > 512) throw new McpException("MMM_NODE_COUNT");
-        if (tree.Nodes.Any(n => n.Drive != null))
-            throw new McpException("MMM_DRIVE_REQUIRES_SCHEME: preserve the drive in create_kinematic_draft");
+        var nativeDrives = NativeArchiveDrives(tree);
+        var recipe = new ArchiveSource(definition);
         var parts = tree.Nodes.Where(n => n.Kind is not ("tool" or "workpiece")).ToArray();
         Unit owner = (tree.NativeSwiss ? "Swiss" : tree.Group) switch
         {
@@ -91,18 +114,20 @@ internal static partial class ArchiveGraph
                     _ => new Rigid(parentPlace, incoming)
                 };
             }
-            if (n.IsMotion)
+            if (n.IsMotion && !nativeDrives.ContainsKey(n.Id))
             {
                 if ((n.Channel < 1 && owner is not Swiss) || new[] { n.Min, n.Max, n.Design, n.Home }.Any(x => !float.IsFinite((float)x)))
                     throw new McpException("MMM_AXIS_RANGE: " + n.Id);
                 part.AxisParameters = new(n, ++axis);
                 owner.JointsDirections.Add(part, new(n.Direction));
             }
-            if (n.Image is not { } image) continue;
+            if (nativeDrives.ContainsKey(n.Id) || n.Image is not { } image) continue;
             if (remaining <= 0) throw new McpException("MMM_SIZE");
             var bytes = await OsdTools.Snapshot(image.Path, image.Sha256, token, limit: (int)Math.Min(remaining, 128 * 1024 * 1024));
+            var original = bytes;
             if (!tree.NativeSwiss && transforms.TryGetValue(n.Id, out var transform))
                 bytes = OsdRigid.Apply(bytes, transform, token);
+            recipe.Bind(n.Id, original, bytes, token);
             var summary = OsdExchange.Read(bytes, token, out _);
             if (!AssemblyTools.IsRigid(summary.matrixRowMajor)) throw new McpException("MMM_IMAGE_MATRIX: " + n.Id);
             if (summary.metadataOnly && !image.AllowEmptyAxis) throw new McpException("MMM_EMPTY_OSD: " + n.Id);
@@ -117,7 +142,9 @@ internal static partial class ArchiveGraph
                 assets.Add(part.VisualModel.CHFileName = key + ".ch", hull);
             }
         }
-        if (owner is Swiss) CompleteSwiss(owner, tree, nodes, xml);
+        ApplyNativeArchiveDrives(owner, nodes, nativeDrives);
+        foreach (var (id, donor) in nativeDrives) recipe.BindClone(id, donor.Id);
+        if (owner is Swiss) CompleteSwiss(owner, tree, nodes, xml, subAxial);
         if (tree.Group == "Robot") CompleteRobot(owner, tree, nodes);
         using var buffer = new MemoryStream();
         new DataContractSerializer(typeof(Unit), AdditionalRobotTypes()).WriteObject(buffer, owner);
@@ -127,6 +154,7 @@ internal static partial class ArchiveGraph
             throw new McpException("MMM_READER_DEPTH: the editor permits a graph depth of 64");
         string[] schemeOnly = definition.EnumerateObject().Select(p => p.Name)
             .Where(s => s is not ("name" or "group" or "nodes" or "swiss" or "images")).ToArray();
-        return new(graph, assets, schemeOnly);
+        recipe.SchemeOnly = schemeOnly;
+        return new(graph, assets, schemeOnly, xml.Root!.Element("SCType")) { Sources = { [0] = recipe } };
     }
 }
