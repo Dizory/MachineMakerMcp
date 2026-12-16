@@ -40,16 +40,22 @@ internal static class KinematicRobotBaseCalibration
             x[2], y[2], z[2], origin[2],
             0, 0, 0, 1
         ];
-        double cosY = double.Hypot(world[0], world[4]);
-        const double degrees = 180 / Math.PI;
-        double[] rotation =
-        [
-            Math.Atan2(cosY > 1e-12 ? world[9] : -world[6], cosY > 1e-12 ? world[10] : world[5]) * degrees,
-            Math.Atan2(-world[8], cosY) * degrees,
-            cosY > 1e-12 ? Math.Atan2(world[4], world[0]) * degrees : 0
-        ];
+        var rotation = FixedXyzAngles(world);
         double dot = x[0] * inPlane[0] + x[1] * inPlane[1] + x[2] * inPlane[2];
-        return new("mm.robot-base-calibration/1", new(origin, rotation), world, Math.Atan2(sine, dot) * degrees);
+        return new("mm.robot-base-calibration/1", new(origin, rotation), world, Math.Atan2(sine, dot) * DegreesPerRadian);
+    }
+
+    private const double DegreesPerRadian = 180 / Math.PI;
+
+    internal static double[] FixedXyzAngles(double[] world)
+    {
+        double cosY = double.Hypot(world[0], world[4]);
+        return
+        [
+            Math.Atan2(cosY > 1e-12 ? world[9] : -world[6], cosY > 1e-12 ? world[10] : world[5]) * DegreesPerRadian,
+            Math.Atan2(-world[8], cosY) * DegreesPerRadian,
+            cosY > 1e-12 ? Math.Atan2(world[4], world[0]) * DegreesPerRadian : 0
+        ];
     }
 
     private static double[] Point(JsonElement input, string key)

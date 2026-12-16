@@ -26,7 +26,8 @@ internal static class ChWorker
             byte[] data = ChStandaloneStream.Write(hulls, matrix, preset, token);
             var geometry = SwissHulls.Verify(data, matrix, token, preset);
             string? fallback = parts.Select(p => p.FallbackReason).FirstOrDefault(r => r != null);
-            string approximation = parts.Length > 1 ? "convexParts" : fallback == null ? "convexHull" : "orientedBoundingBox";
+            string approximation = parts.Length > 1 ? "convexParts" :
+                fallback is null or ChPartition.PartitionUnavailable ? "convexHull" : "orientedBoundingBox";
             return new(data, geometry, approximation, fallback);
         }
         catch (InvalidDataException) { throw new McpException(GenerationError); }

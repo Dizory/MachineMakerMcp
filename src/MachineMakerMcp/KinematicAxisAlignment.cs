@@ -39,7 +39,7 @@ internal static class KinematicAxisAlignment
         var axis = tree.Nodes.SingleOrDefault(node => node.Id == id);
         if (axis == null || !axis.IsMotion || axis.Drive != null || tree.Equipment.IsInactive(id))
             throw Error("axisId must identify an active independent linear or rotary axis");
-        _ = KinematicTree.ForPreview(input);
+        _ = KinematicTree.ForPreview(input, out var originalXml);
         var before = DesignFrames(tree);
         var parent = before[axis.Parent!];
         var parentInverse = MillingGeometryKinematics.Inverse(parent);
@@ -53,7 +53,6 @@ internal static class KinematicAxisAlignment
             .ToDictionary(node => node["id"]!.GetValue<string>(), StringComparer.Ordinal);
         bool rotaryBasisChanges = axis.Kind == "rotary" &&
             axis.Direction.Where((value, i) => Math.Abs(value - localDirection[i]) > MatrixTolerance).Any();
-        CheckAxisReferences(definition, id, moved || rotaryBasisChanges);
         var compensatedOrigins = new List<string>();
         if (moved) ChangeOrigin(axis, localOrigin, shift.Select(value => -value).ToArray());
         editable[id]["direction"] = JsonSerializer.SerializeToNode(localDirection);
@@ -69,18 +68,61 @@ internal static class KinematicAxisAlignment
         var alignedInput = JsonSerializer.SerializeToElement(definition);
         var compiled = KinematicTree.ForPreview(alignedInput);
         var after = DesignFrames(compiled);
-        if ((moved || rotaryBasisChanges) && definition["drawingDimensions"] is JsonArray dimensions)
+        var compensatedLatheConnectors = new List<string>();
+        string? originG54Frame = null;
+        if (moved || rotaryBasisChanges)
         {
             var alignedAxis = compiled.Nodes.Single(node => node.Id == id);
             var oldFrame = KinematicPoses.Multiply(before[id], KinematicXml.Basis(axis));
             var newFrame = KinematicPoses.Multiply(after[id], KinematicXml.Basis(alignedAxis));
             var localCompensation = KinematicPoses.Multiply(MillingGeometryKinematics.Inverse(newFrame), oldFrame);
-            foreach (var dimension in dimensions)
-            foreach (string endpoint in new[] { "first", "second" })
+            if (definition["drawingDimensions"] is JsonArray dimensions)
+                foreach (var dimension in dimensions)
+                foreach (string endpoint in new[] { "first", "second" })
+                {
+                    if (dimension?[endpoint] is not JsonObject point || point["node"]?.GetValue<string>() != id) continue;
+                    var local = point["local"]!.Deserialize<double[]>()!;
+                    point["local"] = JsonSerializer.SerializeToNode(Apply(localCompensation, local, point: true));
+                }
+            if (definition["latheConnectors"] is JsonArray connectors)
+                foreach (var connector in connectors.OfType<JsonObject>())
+                {
+                    if (!NamesAxis(connector["owner"]?.GetValue<string>(), id)) continue;
+                    // Mounted entries refer to a real equipment child, whose world frame is
+                    // already preserved by the same compensation as the other descendants.
+                    if (connector.ContainsKey("selector")) continue;
+                    var rotation = connector["rotation"]?.Deserialize<double[]>() ?? [0, 0, 0];
+                    var translation = connector["origin"]?.Deserialize<double[]>() ?? [0, 0, 0];
+                    var local = KinematicPoses.JointMatrix(axis with
+                        { Kind = "fixed", Rotation = rotation, Origin = translation }, 0, false);
+                    var compensated = KinematicPoses.Multiply(localCompensation, local);
+                    connector["origin"] = JsonSerializer.SerializeToNode(Translation(compensated));
+                    connector["rotation"] = JsonSerializer.SerializeToNode(KinematicSolveBake.Euler(compensated));
+                    compensatedLatheConnectors.Add(connector["id"]!.GetValue<string>());
+                }
+            if (definition["submachines"] is JsonArray channels)
             {
-                if (dimension?[endpoint] is not JsonObject point || point["node"]?.GetValue<string>() != id) continue;
-                var local = point["local"]!.Deserialize<double[]>()!;
-                point["local"] = JsonSerializer.SerializeToNode(Apply(localCompensation, local, point: true));
+                var references = channels.OfType<JsonObject>()
+                    .Where(channel => NamesAxis(channel["originG54BaseNode"]?.GetValue<string>(), id)).ToArray();
+                if (references.Length > 0)
+                {
+                    // The fixed node is authored in the tree basis, before the exporter's
+                    // conversion to the parent rotary joint's native basis.
+                    var frame = KinematicPoses.Multiply(KinematicXml.Basis(alignedAxis), localCompensation);
+                    var used = editable.Keys.Concat(originalXml.Descendants("SCType").Select(KinematicCollisions.Id))
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    int suffix = 0;
+                    do originG54Frame = "AlignmentG54" + ++suffix; while (!used.Add(originG54Frame));
+                    definition["nodes"]!.AsArray().Add(JsonSerializer.SerializeToNode(new
+                    {
+                        id = originG54Frame, parent = id, kind = "fixed",
+                        origin = Translation(frame), rotation = KinematicSolveBake.Euler(frame)
+                    }));
+                    foreach (var channel in references) channel["originG54BaseNode"] = originG54Frame;
+                    var checkedTree = KinematicTree.ForPreview(JsonSerializer.SerializeToElement(definition));
+                    if (Residual(oldFrame, DesignFrames(checkedTree)[originG54Frame]) > MatrixTolerance)
+                        throw Error("channel origin frame compensation exceeds numeric tolerance");
+                }
             }
         }
 
@@ -127,7 +169,7 @@ internal static class KinematicAxisAlignment
                 localOrigin = moved ? localOrigin : axis.Origin,
                 localDirection, supportDistanceMm = separation,
                 preservedDescendantCount = subtree.Count - 1, maxFrameResidual, rewrittenImages = rewritten,
-                compensatedOrigins,
+                compensatedOrigins, compensatedLatheConnectors, originG54Frame,
                 preservedDrivenAxes = tree.Nodes.Where(node => node.Drive != null && subtree.Contains(node.Id))
                     .Select(node => node.Id).ToArray(),
                 draftArguments = new { definition = result }
@@ -152,19 +194,10 @@ internal static class KinematicAxisAlignment
         }
     }
 
-    private static void CheckAxisReferences(JsonObject input, string id, bool moved)
-    {
-        if (!moved) return;
-        if (input["latheConnectors"] is JsonArray connectors && connectors.Any(item =>
-            NamesAxis(item?["owner"]?.GetValue<string>(), id)))
-            throw Error("changing the frame of an axis with an owned lathe connector is unsupported");
-        if (input["submachines"] is JsonArray channels && channels.Any(item =>
-            NamesAxis(item?["originG54BaseNode"]?.GetValue<string>(), id)))
-            throw Error("changing an axis used as a channel origin frame is unsupported");
-    }
+    private static double[] Translation(double[] matrix) => [matrix[3], matrix[7], matrix[11]];
 
     private static bool NamesAxis(string? value, string id) =>
-        value?.Split('/').Last().Equals(id, StringComparison.OrdinalIgnoreCase) == true;
+        value?.Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault()?.Equals(id, StringComparison.OrdinalIgnoreCase) == true;
 
     private static Dictionary<string, double[]> DesignFrames(KinematicTree tree)
     {

@@ -10,6 +10,8 @@ namespace MachineMakerMcp;
 // No sampling, vertex-only triangle assignment or artificial thickness.
 internal static class ChPartition
 {
+    internal const string PartitionUnavailable = "partitionUnavailable";
+
     private sealed record Cell(List<Vector[]> Faces, Hull Result, double Volume, int Axes);
     private sealed record Split(Cell Left, Cell Right, double Gain);
     internal static Hull[] Build(OsdMesh mesh, int limit, int maximum, CancellationToken token)
@@ -22,11 +24,11 @@ internal static class ChPartition
             token.ThrowIfCancellationRequested();
             faces.Add([points[t[0]], points[t[1]], points[t[2]]]);
         }
-        Cell[]? roots = SeparateComponents(points, mesh.Triangles, faces, maximum, Make, token);
+        Cell[]? roots = ClosedComponents(points, mesh.Triangles, faces, maximum, Make, token);
         if (roots == null)
         {
-            var original = ChStandaloneHull.Build(mesh.Vertices, limit, token);
-            roots = [new(faces, original, Volume(original), 0)];
+            var whole = ChStandaloneHull.Build(mesh.Vertices, limit, token);
+            return [whole with { FallbackReason = whole.FallbackReason ?? PartitionUnavailable }];
         }
         // Prefer cuts that remove the largest absolute volume of free space.
         // A bore needs a first cut through its centre before either half can shrink.
@@ -66,7 +68,21 @@ internal static class ChPartition
                 int mask = cell.Axes | (1 << axis);
                 if (coords.Length < 2) continue;
                 double center = (coords[0] + coords[^1]) / 2;
-                var candidates = new[] { center, coords[coords.Length/2], coords[coords.Length/4], coords[coords.Length*3/4] };
+                // A cut on a planar wall can remove a whole recess with one split.
+                // Rank walls by projected area before applying the shared work budget.
+                var walls = new Dictionary<double, double>();
+                foreach (var face in cell.Faces)
+                {
+                    double level = Coord(face[0], axis);
+                    if (level <= coords[0] || level >= coords[^1] || !face.All(p => Coord(p, axis) == level))
+                        continue;
+                    double area = 0;
+                    for (int i = 1; i + 1 < face.Length; i++)
+                        area += Math.Abs(Coord((face[i]-face[0]).Cross(face[i+1]-face[0]), axis));
+                    walls[level] = walls.GetValueOrDefault(level) + area;
+                }
+                var candidates = new[] { center, coords[coords.Length/2], coords[coords.Length/4], coords[coords.Length*3/4] }
+                    .Concat(walls.OrderByDescending(w => w.Value).ThenBy(w => w.Key).Take(12).Select(w => w.Key));
                 foreach (double cut in candidates.Distinct())
                 {
                     if (cut <= coords[0] || cut >= coords[^1] || budget < cell.Faces.Count) continue;
@@ -112,7 +128,7 @@ internal static class ChPartition
         }
     }
 
-    private static Cell[]? SeparateComponents(Vector[] points, int[][] triangles, List<Vector[]> faces, int maximum,
+    private static Cell[]? ClosedComponents(Vector[] points, int[][] triangles, List<Vector[]> faces, int maximum,
         Func<List<Vector[]>, int, Cell> make, CancellationToken token)
     {
         // Weld exact coordinates even when the mesh uses separate indices on each face.
@@ -135,7 +151,7 @@ internal static class ChPartition
             Join(vertex[t[0]], vertex[t[1]]);
             Join(vertex[t[0]], vertex[t[2]]);
         }
-        if (count < 2 || count > maximum) return null;
+        if (count > maximum) return null;
 
         var edges = new Dictionary<(int Low, int High), byte>();
         var groups = new Dictionary<int, List<Vector[]>>();
@@ -238,8 +254,10 @@ internal static class ChPartition
         if (!low && !high)
         {
             // Place a coincident boundary on the inward side of its normal.
-            var normal = (polygon[1]-polygon[0]).Cross(polygon[2]-polygon[0]);
-            (Coord(normal, axis) >= 0 ? left : right).Add(polygon);
+            double normal = 0;
+            for (int i = 1; i + 1 < polygon.Length; i++)
+                normal += Coord((polygon[i]-polygon[0]).Cross(polygon[i+1]-polygon[0]), axis);
+            (normal >= 0 ? left : right).Add(polygon);
             return;
         }
         if (!high) { left.Add(polygon); return; }

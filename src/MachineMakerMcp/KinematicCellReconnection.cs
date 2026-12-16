@@ -40,7 +40,22 @@ internal static partial class KinematicCell
         edited.Clear();
         foreach (var selection in equipment)
         {
-            var f = KinematicTree.Fields(selection, "equipmentSelection", "selector", "activeNode");
+            var f = KinematicTree.Fields(selection, "equipmentSelection", "selector", "activeNode", "port", "activeModule");
+            if (f["port"].ValueKind != JsonValueKind.Undefined)
+            {
+                string key = KinematicTree.ReadText(f["port"], "equipmentSelection.port");
+                string[] port = key.Split(':');
+                if (port.Length != 2 || !byNamespace.TryGetValue(port[0], out var host) || !edited.Add("port:" + key) ||
+                    f["selector"].ValueKind != JsonValueKind.Undefined || f["activeNode"].ValueKind != JsonValueKind.Undefined ||
+                    f["activeModule"].ValueKind is not (JsonValueKind.String or JsonValueKind.Null) ||
+                    host["connectors"] is not JsonArray ports ||
+                    ports.Cast<JsonObject>().SingleOrDefault(p => p["id"]!.GetValue<string>() == port[1]) is not { } target ||
+                    !target.ContainsKey("activeModule"))
+                    throw Error("invalid exchange port or selection: " + key);
+                target["activeModule"] = f["activeModule"].GetString();
+                continue;
+            }
+            if (f["activeModule"].ValueKind != JsonValueKind.Undefined) throw Error("activeModule needs a port");
             string selector = KinematicTree.ReadText(f["selector"], "equipmentSelection.selector");
             string active = KinematicTree.ReadText(f["activeNode"], "equipmentSelection.activeNode");
             string[] reference = selector.Split(':');

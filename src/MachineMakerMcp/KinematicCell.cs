@@ -12,7 +12,7 @@ public static partial class OsdTools
      Description("Собирает явные кинематические деревья в ячейку. Совмещает неподвижную монтажную точку модуля с узлом уже собранного дерева. Возвращает draftArguments для create_kinematic_draft.")]
     public static string AssembleKinematicCell(
         [Description("Название ячейки.")] string name,
-        [Description("Группа ячейки. Группа каждого модуля должна совпадать.")] string group,
+        [Description("Группа ячейки. Модули другой группы подключайте через явную пару портов.")] string group,
         [Description(KinematicCell.ModuleContract)] JsonElement modules,
         [Description(KinematicCell.LinkContract)] JsonElement? links = null) =>
         JsonSerializer.Serialize(KinematicCell.Assemble(name, group, modules, links).Response, JsonSerializerOptions.Web);
@@ -39,7 +39,9 @@ internal static partial class KinematicCell
         var available = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Base"] = null };
         var collisionSubtrees = new HashSet<string>(StringComparer.Ordinal);
         var parameters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var holders = new HashSet<(string Kind, int Channel, int Number)>();
+        var holders = new Dictionary<(string Kind, int Channel, int Number), List<(string Module, string Node)>>();
+        var branchSelectors = new Dictionary<string, string>(StringComparer.Ordinal);
+        var activeBranches = new Dictionary<string, string>(StringComparer.Ordinal);
         var report = new List<object>();
 
         var records = ReadModules(modules, group);
@@ -49,7 +51,8 @@ internal static partial class KinematicCell
             var fields = module.Fields;
             string prefix = module.Namespace;
             string Id(string key) => prefix + "_" + key;
-            string parent = module.Connection == null ? module.Parent : connectors[module.Connection.Host].CellNode;
+            var host = module.Connection == null ? null : connectors[module.Connection.Host];
+            string parent = host == null ? module.Parent : host.Exchange ? host.Socket : host.CellNode;
             string mount = module.Connection == null ? module.Mount : module.Connectors[module.Connection.Mount].Node;
             for (string? ancestor = parent; ancestor != null; ancestor = available[ancestor])
                 if (collisionSubtrees.Contains(ancestor))
@@ -81,7 +84,6 @@ internal static partial class KinematicCell
             nodes.Add(attachment);
             if (!available.TryAdd(attachmentId, parent)) throw Error("duplicate cell node " + attachmentId);
 
-            var moduleHolders = new HashSet<(string Kind, int Channel, int Number)>();
             foreach (var authored in parts["nodes"].EnumerateArray())
             {
                 var node = Copy(authored).AsObject();
@@ -95,8 +97,20 @@ internal static partial class KinematicCell
                 if (source.Kind is "tool" or "workpiece" && source.Number > 0)
                 {
                     var socket = (source.Kind, source.Channel, source.Number);
-                    if (holders.Contains(socket)) throw Error(id + ": holder number already used on this channel");
-                    moduleHolders.Add(socket);
+                    if (!holders.TryGetValue(socket, out var list)) holders[socket] = list = [];
+                    list.Add((prefix, id));
+                }
+
+                if (tree.Group != group && source.Kind == "tool" && source.HolderClass == "TToolHolderNode" &&
+                    source.ToolType == null && source.Applications == null)
+                {
+                    if (tree.Group == "WireEDM") node["applications"] = new JsonArray(JsonValue.Create("Wire"));
+                    else node["toolType"] = tree.Group switch
+                    {
+                        "Milling" => "MillTool",
+                        "Turning" => "LatheCutter",
+                        _ => "Both"
+                    };
                 }
 
                 node["id"] = id;
@@ -131,7 +145,22 @@ internal static partial class KinematicCell
                 }
                 nodes.Add(node);
             }
-            holders.UnionWith(moduleHolders);
+            foreach (var port in module.Connectors.Values.Where(c => c.Exchange))
+            {
+                if (!available.TryAdd(port.Socket, port.CellNode)) throw Error("duplicate cell node " + port.Socket);
+                nodes.Add(new JsonObject { ["id"] = port.Socket, ["parent"] = port.CellNode, ["kind"] = "fixed" });
+                var branches = records.Where(m => m.Connection?.Host == port.Key)
+                    .Select(m => m.Namespace + "_MountFrame").ToArray();
+                foreach (string branch in branches) branchSelectors.Add(branch, port.Socket);
+                string active = port.Active == null ? port.Socket + "_Empty" : port.Active + "_MountFrame";
+                activeBranches.Add(port.Socket, active);
+                equipment.Add(new JsonObject
+                {
+                    ["connector"] = port.Socket, ["selector"] = port.Socket + "_Choice",
+                    ["emptyNode"] = port.Socket + "_Empty", ["branches"] = JsonSerializer.SerializeToNode(branches),
+                    ["activeNode"] = active
+                });
+            }
 
             Append("equipment", equipment, entry =>
             {
@@ -183,7 +212,8 @@ internal static partial class KinematicCell
                 connection = module.Connection,
                 connectors = module.Connectors.Values.Select(port => new
                 {
-                    id = port.Key, node = Id(port.Node), port.Kind, port.Role
+                    id = port.Key, node = Id(port.Node), port.Kind, port.Role, port.InterfaceId, port.Exchange,
+                    activeModule = port.Active, selector = port.Exchange ? port.Socket + "_Choice" : null
                 }).ToArray()
             });
 
@@ -199,7 +229,28 @@ internal static partial class KinematicCell
             }
         }
 
-        ApplyLinks(links, records, nodes, submachines);
+        // A holder number can be reused only when the two modules cannot be selected together.
+        Dictionary<string, string> Membership(string id)
+        {
+            var selections = new Dictionary<string, string>();
+            for (string? node = id; node != null; node = available[node])
+                if (branchSelectors.TryGetValue(node, out var selector)) selections.Add(selector, node);
+            return selections;
+        }
+        foreach (var list in holders.Values.Where(entries => entries.Count > 1))
+        {
+            var previous = new Dictionary<string, Dictionary<string, string>>();
+            foreach (var (owner, id) in list)
+            {
+                if (previous.ContainsKey(owner)) continue;
+                var membership = Membership(id);
+                if (previous.Values.Any(other => !membership.Any(pair =>
+                    other.TryGetValue(pair.Key, out string? branch) && branch != pair.Value)))
+                    throw Error(id + ": holder number already used on this channel");
+                previous.Add(owner, membership);
+            }
+        }
+        ApplyLinks(links, records, nodes, submachines, Membership, activeBranches);
         var output = new JsonObject
         {
             ["name"] = name, ["group"] = group, ["nodes"] = nodes, ["equipment"] = equipment,

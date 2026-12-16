@@ -77,6 +77,87 @@ public sealed class KinematicRobotLayoutTests
         Assert.Equal(0, matrix[10].GetDouble(), 9);
     }
 
+    [Fact]
+    public void StandaloneHeavyRobotUsesMeasuredTcpAndExplicitPanelCouplings()
+    {
+        var setup = JsonSerializer.SerializeToElement(new
+        {
+            joints = Enumerable.Range(0, 6).Select(i => new
+            {
+                point = new[] { 10 * i, 0, 0 }, direction = new[] { 0, 0, 1 }, min = -180, max = 180
+            }),
+            flange = new { point = new[] { 60, 0, 0 } },
+            nativeTcp = new { measuredFrame = new[] { 0, 0, 1, 5, 0, 1, 0, 0, -1, 0, 0, 12, 0, 0, 0, 1 } },
+            jointCouplings = new { j23 = -0.5, j34 = 2 }
+        });
+        using var layout = JsonDocument.Parse(OsdTools.GenerateRobotLayout("Heavy arm", setup, "Robot6Axes",
+            "Estun_Robot6AxesHeavyDuty_Template"));
+        var result = layout.RootElement;
+        var definition = result.GetProperty("draftArguments").GetProperty("definition");
+        var robotInput = result.GetProperty("robotInput");
+        using var home = JsonDocument.Parse(OsdTools.PreviewMachineKinematics(definition,
+            JsonSerializer.SerializeToElement(new { }), robotInput));
+        AssertPoint(Node(home, "TCP"), 65, 0, 12);
+        Assert.Equal(1, Node(home, "TCP").GetProperty("worldMatrix")[2].GetDouble(), 9);
+
+        using var panel = JsonDocument.Parse(OsdTools.PreviewMachineKinematics(definition,
+            JsonSerializer.SerializeToElement(new { A2 = 20, A3 = 15 }), robotInput));
+        using var internalPose = JsonDocument.Parse(OsdTools.PreviewMachineKinematics(definition,
+            JsonSerializer.SerializeToElement(new { A2 = 20, A3 = 5, A4 = 30 })));
+        Assert.Equal(Node(internalPose, "TCP").GetProperty("worldMatrix").GetRawText(),
+            Node(panel, "TCP").GetProperty("worldMatrix").GetRawText());
+    }
+
+    [Fact]
+    public void StandaloneWorkpieceRobotExportsMovingWorkpieceAndFixedTool()
+    {
+        using var setup = JsonDocument.Parse("""
+            {
+              "joints":[{"point":[0,0,0],"direction":[0,0,1],"min":-180,"max":180}],
+              "flange":{"point":[20,0,0]},
+              "workpieceOnFlange":{"measuredFrame":[1,0,0,5,0,1,0,0,0,0,1,4,0,0,0,1]},
+              "fixedTool":{"measuredFrame":[1,0,0,50,0,1,0,0,0,0,1,4,0,0,0,1]}
+            }
+            """);
+        using var catalog = JsonDocument.Parse(OsdTools.InspectStandardTemplate());
+        var standalone = catalog.RootElement.GetProperty("standaloneRobotProfiles").EnumerateArray()
+            .ToDictionary(item => item.GetProperty("id").GetString()!);
+        Assert.All(catalog.RootElement.GetProperty("robotLayouts").EnumerateArray(),
+            item => Assert.Contains(item.GetProperty("id").GetString()!, standalone.Keys));
+        Assert.Equal("workpieceOnFlange", standalone["AbbRobotTemplateWH"].GetProperty("mode").GetString());
+        Assert.Equal("measuredTcp", standalone["AbbRobotTemplateToolX"].GetProperty("mode").GetString());
+
+        using var layout = JsonDocument.Parse(OsdTools.GenerateRobotLayout("Fixture arm", setup.RootElement,
+            robotProfile: "AbbRobotTemplateWH"));
+        var result = layout.RootElement;
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("tcpNode").ValueKind);
+        var definition = result.GetProperty("draftArguments").GetProperty("definition");
+        KinematicTree.ForPreview(definition, out var xml);
+        var workpiece = xml.Descendants("SCType").Single(e => (string?)e.Attribute("ID") == "FlangeWorkpiece");
+        Assert.Equal("TWorkpieceHolderNode", (string?)workpiece.Attribute("Type"));
+        Assert.Equal("Flange", (string?)workpiece.Parent!.Parent!.Attribute("ID"));
+        var tool = xml.Descendants("SCType").Single(e => (string?)e.Attribute("ID") == "FixedTool");
+        Assert.Equal("TToolHolderNode", (string?)tool.Attribute("Type"));
+        Assert.Equal("Schema", tool.Parent!.Name.LocalName);
+
+        using var pose = JsonDocument.Parse(OsdTools.PreviewMachineKinematics(definition,
+            JsonSerializer.SerializeToElement(new { A1 = 90 })));
+        AssertPoint(Node(pose, "FlangeWorkpiece"), 0, 25, 4);
+        AssertPoint(Node(pose, "FixedTool"), 50, 0, 4);
+
+        var toolX = JsonSerializer.SerializeToElement(new
+        {
+            joints = setup.RootElement.GetProperty("joints"),
+            flange = setup.RootElement.GetProperty("flange"),
+            nativeTcp = setup.RootElement.GetProperty("fixedTool")
+        });
+        using var measured = JsonDocument.Parse(OsdTools.GenerateRobotLayout("Measured arm", toolX,
+            robotProfile: "AbbRobotTemplateToolX"));
+        using var measuredPose = JsonDocument.Parse(OsdTools.PreviewMachineKinematics(
+            measured.RootElement.GetProperty("draftArguments").GetProperty("definition")));
+        AssertPoint(Node(measuredPose, "TCP"), 70, 0, 4);
+    }
+
     private static JsonElement Node(JsonDocument preview, string id) =>
         preview.RootElement.GetProperty("nodes").EnumerateArray().Single(node => node.GetProperty("id").GetString() == id);
 

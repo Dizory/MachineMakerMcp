@@ -1,5 +1,7 @@
 # Swiss Type A с раздельной головкой
 
+Для работы в режиме Swiss вызовите [create_swiss_editor_project](SWISS-EDITOR.md) с `definition` из генератора. Для двух B редактор получает два отдельных файла. В общий комплект правки возвращает `merge_swiss_editor_project`.
+
 **Сохраняйте в редакторе только копию.** В MCP группа дерева называется `Swiss`. В XML это `AbstractMachine` группы `LatheMilling`. MachineMaker 19.0.0.5 показал обе ветви, но при сохранении удалил список субмашин и заменил группу на `Milling`. Для переноса правок осей из копии используйте [transfer_editor_axis_edits](EDITOR-TRANSFER.md). Для режима штатного редактора Swiss предусмотрены отдельные каркасы `definition.swiss`.
 
 `generate_split_swiss_layout(settings?)` возвращает явное дерево группы

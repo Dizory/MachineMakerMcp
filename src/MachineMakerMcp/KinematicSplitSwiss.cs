@@ -10,12 +10,13 @@ public static partial class OsdTools
 {
     internal const string SplitEditorWarning = "В MM19 явное дерево может открыться в режиме Milling. " +
         "При сохранении могут исчезнуть SubMachinesList и исходная группа LatheMilling. " +
-        "Редактируйте копию. Для переноса параметров осей в исходную схему используйте transfer_editor_axis_edits.";
+        "Редактируйте копию. Для переноса параметров осей в исходную схему используйте transfer_editor_axis_edits. " +
+        "Для раздельной головки из generate_split_swiss_layout доступен проект create_swiss_editor_project.";
 
     [McpServerTool(Name = "generate_split_swiss_layout", ReadOnly = true, Destructive = false, Idempotent = true),
      Description("Генерирует явную двухканальную Swiss-компоновку по мотивам Type A (X2 - Y). " +
         "Режим independent создаёт отдельные управляемые B1 и B2. В manual прямая часть неподвижна, обратная имеет ручную B 0–90°. " +
-        "Готовое definition подходит для preview_machine_kinematics и create_kinematic_draft. Совместимость с конкретной CAM не проверена.")]
+        "Готовое definition подходит для preview_machine_kinematics, create_kinematic_draft и create_swiss_editor_project. Совместимость с конкретной CAM не проверена.")]
     public static string GenerateSplitSwissLayout(
         [Description("Объект {name?,mode?,axes?,direct?,reverse?}. " +
             "axes по адресам: {min?,max?,home?,design?}. " +
