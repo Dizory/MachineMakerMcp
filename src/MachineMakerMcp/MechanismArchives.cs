@@ -30,16 +30,18 @@ public static partial class OsdTools
         (await AssemblyArchive.Load(path, cancellationToken, true)).Extract(sourceSha256, entries, cancellationToken);
 
     [McpServerTool(Name = "create_mmm_mechanism", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Создать новый механизм .mmm v2 с деревом деталей, осями, разъёмами, OSD и миниатюрой. definition как в preview_machine_kinematics. Поля schemeOnly относятся к XML-схеме.")]
+     Description("Создать .mmm v2 из definition. includeScheme добавляет XML механизма и выдаёт отдельный ZIP с моделями. archivePose={A:30} фиксирует все оси в редакторе для сложных приводов, движение сохраняется в MCP. Поля schemeOnly относятся к XML-схеме.")]
     public static async Task<string> CreateMmmMechanism(JsonElement definition, CancellationToken cancellationToken,
-        bool generateCh = false) => AssemblyArchive.WriteNew(await ArchiveGraph.Build(definition, generateCh, cancellationToken),
+        bool generateCh = false, bool includeScheme = false, JsonElement? archivePose = null) =>
+        AssemblyArchive.WriteNew(await ArchiveGraph.Build(definition, generateCh, cancellationToken, includeScheme, archivePose),
             true, cancellationToken);
 
     [McpServerTool(Name = "create_mma_project", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Создать новый проект .mma v2 из явной кинематики definition и/или библиотечных mechanisms=[{path,sha256,placement?}] .mmm v2. placement — локальная матрица 4×4 по строкам. Для сборки только из файлов задайте name.")]
+     Description("Создать .mma v2 из definition и/или mechanisms=[{path,sha256,placement?}] .mmm v2. placement — локальная матрица 4×4 по строкам. Для сборки только из файлов задайте name. includeScheme сохраняет XML для definition и выдаёт ZIP. Для независимых B1/B2 задайте явное дерево Swiss. archivePose={A:30} фиксирует все оси сложного привода в редакторе, движение сохраняется в MCP.")]
     public static Task<string> CreateMmaProject(CancellationToken cancellationToken, JsonElement? definition = null,
-        JsonElement? mechanisms = null, string? name = null, bool generateCh = false) =>
-        AssemblyArchive.Assemble(definition, mechanisms, name, generateCh, cancellationToken);
+        JsonElement? mechanisms = null, string? name = null, bool generateCh = false, bool includeScheme = false,
+        JsonElement? archivePose = null) =>
+        AssemblyArchive.Assemble(definition, mechanisms, name, generateCh, cancellationToken, includeScheme, archivePose);
 
     [McpServerTool(Name = "export_mmm_mechanism", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Сохранить отдельный механизм из .mma в новый библиотечный .mmm. Индекс с нуля, внешние межмеханизмовые соединения отсоединяются.")]
@@ -104,7 +106,10 @@ internal sealed partial class AssemblyArchive
             string descriptionHash = Hash(files["mechanismDescription_v2.xml"]);
             string modelHash = ArchiveSource.ModelSet(files);
             foreach (var (ordinal, snapshot) in built.Sources)
+            {
                 files[ArchiveSource.Entry(ordinal)] = snapshot.Encode(descriptionHash, modelHash);
+                if (snapshot.CompiledScheme is { } scheme) files[ArchiveSource.SchemeEntry(ordinal)] = scheme;
+            }
         }
         files[PreviewEntry] = ArchivePreview.Render(root, files, token, out int previewBoundsOnly);
         if (files.Count > 8192 || files.Values.Any(b => b.Length > 128 * MiB) || files.Values.Sum(x => (long)x.Length) > ArchiveLimit)
@@ -136,6 +141,9 @@ internal sealed partial class AssemblyArchive
                 axes,
                 assets = assets.Count,
                 schemeOnly,
+                scheme = built.Sources.GetValueOrDefault(0)?.Draft,
+                fixedPoses = built.Sources.Where(p => p.Value.FixedPose.HasValue)
+                    .Select(p => new { index = p.Key, positions = p.Value.FixedPose, editorMotion = false }).ToArray(),
                 archiveVerified = true,
                 editorVerified = false,
                 previewRegenerated = true,
@@ -171,7 +179,7 @@ internal sealed partial class AssemblyArchive
     }
 
     private static void RemapAssets(XElement root, Dictionary<string, byte[]> from, Dictionary<string, byte[]> into,
-        string prefix)
+        string prefix, ArchiveSource? recipe = null)
     {
         var source = from.Where(p => Asset(Key(p.Key))).ToDictionary(p => Key(p.Key), p => p.Value, StringComparer.OrdinalIgnoreCase);
         var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -185,11 +193,23 @@ internal sealed partial class AssemblyArchive
             name.Value = "Images\\" + slug + Path.GetExtension(key).ToLowerInvariant();
             into[name.Value] = data;
         }
+        // The native robot graph uses a merged part. Carry the original spacer
+        // surfaces only for the mechanism being inserted or exported.
+        if (recipe == null) return;
+        var required = recipe.OriginalModelHashes();
+        int serial = 0;
+        foreach (var (key, bytes) in source)
+        {
+            if (!key.StartsWith("Images/robot-source-", StringComparison.OrdinalIgnoreCase) ||
+                !key.EndsWith(".osd", StringComparison.OrdinalIgnoreCase) || !required.Remove(Hash(bytes))) continue;
+            into.Add($"Images\\robot-source-{prefix}{++serial:D4}.osd", bytes);
+        }
     }
 
     internal static async Task<string> Assemble(JsonElement? definition, JsonElement? mechanisms, string? name,
-        bool generateCh, CancellationToken token)
+        bool generateCh, CancellationToken token, bool includeScheme = false, JsonElement? archivePose = null)
     {
+        if (definition == null && (includeScheme || archivePose.HasValue)) throw Error("DEFINITION_REQUIRED");
         var parts = new List<XElement>();
         var assets = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         string[] schemeOnly = [];
@@ -213,12 +233,13 @@ internal sealed partial class AssemblyArchive
             foreach (var attr in copy.DescendantsAndSelf().Attributes().Where(a => a.Name == References + "Id" || a.Name == References + "Ref"))
                 attr.Value = ids[attr.Value];
             if (Child(copy, "Id") is { } id) id.Value = serial.ToString();
-            RemapAssets(copy, files, assets, $"m{serial}-");
+            RemapAssets(copy, files, assets, $"m{serial}-",
+                serial == 1 && primary != null ? primary.Sources[0] : snapshots.GetValueOrDefault(serial - 1));
             parts.Add(copy);
         }
         if (definition is { } input)
         {
-            var built = primary = await ArchiveGraph.Build(input, generateCh, token);
+            var built = primary = await ArchiveGraph.Build(input, generateCh, token, includeScheme, archivePose);
             schemeOnly = built.SchemeOnly;
             name ??= Child(built.Root, "Caption")!.Value;
             budget -= built.Assets.Values.Sum(x => (long)x.Length);
@@ -256,9 +277,12 @@ internal sealed partial class AssemblyArchive
         if (definition is { } source)
         {
             schemeOnly = ApplyArchiveSettings(root, source, schemeOnly);
-            schemeOnly = ApplyArchiveChannels(root, source, schemeOnly);
-            schemeOnly = ApplyArchiveMotion(root, primary!.Scheme!, source, schemeOnly);
-            schemeOnly = ApplyArchiveDecorations(root, primary.Scheme!, source, schemeOnly);
+            if (!archivePose.HasValue)
+            {
+                schemeOnly = ApplyArchiveChannels(root, source, schemeOnly);
+                schemeOnly = ApplyArchiveMotion(root, primary!.Scheme!, source, schemeOnly);
+            }
+            schemeOnly = ApplyArchiveDecorations(root, primary!.Scheme!, source, schemeOnly);
             snapshots[0] = primary.Sources[0];
             snapshots[0].SchemeOnly = schemeOnly;
         }

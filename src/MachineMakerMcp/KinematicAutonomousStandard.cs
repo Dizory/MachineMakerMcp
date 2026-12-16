@@ -7,12 +7,13 @@ namespace MachineMakerMcp;
 internal static partial class KinematicStandard
 {
     private const string AutonomousPrefix = "Autonomous/";
+    private const string AutonomousSettingsSchema = "mm.autonomous-settings-profile/1";
     private static readonly JsonSerializerOptions AutonomousJson = JsonSerializerOptions.Web;
 
     private static bool IsAutonomous(string id) => id.StartsWith(AutonomousPrefix, StringComparison.Ordinal);
 
     private static object InspectAutonomous(string selection, string? name, JsonElement? setup,
-        JsonElement? properties)
+        JsonElement? properties, JsonElement? parentProfile)
     {
         string id = selection[AutonomousPrefix.Length..];
         bool mill = id == "AbstractMillMachine" || IsMillingLayout(id);
@@ -26,28 +27,16 @@ internal static partial class KinematicStandard
         string family = robot ? "Robot" : mill ? "Milling" : wire ? "WireEDM" : "Swiss";
         // These are authored defaults for the autonomous contracts. They carry
         // through a derived profile unless the caller overrides the same leaf.
-        var inherited = JsonNode.Parse(family switch
+        var defaults = JsonNode.Parse(family switch
         {
             "Robot" => """{"arcs":{"enabled":false},"toolFrame":{"format":"Quaternion"}}""",
             "Swiss" => """{"assembly":{"reordering":"SwissLathe"},"toolFrame":{"format":"NormalVector"}}""",
             "WireEDM" => """{"toolFrame":{"format":"NormalVector"}}""",
             _ => """{"toolFrame":{"format":"NormalVector"},"localCS":{"degrees":true}}"""
         })!.AsObject();
+        var inherited = parentProfile.HasValue ? ReadSettingsProfile(parentProfile.Value, selection) : defaults;
         var resolved = inherited.DeepClone().AsObject();
-        if (properties.HasValue)
-        {
-            if (properties.Value.ValueKind != JsonValueKind.Object)
-                throw new McpException("Expected autonomous machineSettings as a JSON object.");
-            foreach (var group in properties.Value.EnumerateObject())
-            {
-                if (group.Value.ValueKind != JsonValueKind.Object)
-                    throw new McpException("Expected an object for machineSettings." + group.Name);
-                var target = resolved[group.Name] as JsonObject ?? new JsonObject();
-                foreach (var field in group.Value.EnumerateObject())
-                    target[field.Name] = JsonNode.Parse(field.Value.GetRawText());
-                if (target.Parent == null) resolved[group.Name] = target;
-            }
-        }
+        if (properties.HasValue) MergeSettings(resolved, properties.Value);
         string? profile = robot && id != "AbstractArticulatedRobot" ? id : null;
         JsonObject? definition = null;
         JsonElement? robotInput = null;
@@ -95,6 +84,7 @@ internal static partial class KinematicStandard
             identity = "independentLayout", runtimeBaseType = "AbstractMachine", requiresInstalledDeclarations = false,
             needsMeasuredRobotSetup = robot && definition == null, robotProfile = profile, robotInput,
             inheritedProperties = inherited, effectiveProperties = resolved, definition, sha256,
+            settingsProfile = new { schema = AutonomousSettingsSchema, selection, machineSettings = resolved },
             draftArguments = definition == null ? null : new { definition }
         };
 
@@ -102,6 +92,39 @@ internal static partial class KinematicStandard
         {
             if (setup.HasValue)
                 throw new McpException("Use the specialized geometry generator to parameterize this machine's layout.");
+        }
+    }
+
+    private static JsonObject ReadSettingsProfile(JsonElement profile, string selection)
+    {
+        if (profile.ValueKind != JsonValueKind.Object ||
+            !profile.TryGetProperty("schema", out var schema) || schema.ValueKind != JsonValueKind.String ||
+            schema.GetString() != AutonomousSettingsSchema ||
+            !profile.TryGetProperty("selection", out var baseSelection) || baseSelection.ValueKind != JsonValueKind.String ||
+            baseSelection.GetString() != selection || !profile.TryGetProperty("machineSettings", out var settings))
+            throw new McpException("Expected a settingsProfile snapshot for " + selection + ".");
+
+        var inherited = new JsonObject();
+        MergeSettings(inherited, settings);
+        KinematicMachineSettings.Apply(new System.Xml.Linq.XElement("Machine"), JsonSerializer.SerializeToElement(inherited));
+        return inherited;
+    }
+
+    private static void MergeSettings(JsonObject resolved, JsonElement properties)
+    {
+        if (properties.ValueKind != JsonValueKind.Object)
+            throw new McpException("Expected autonomous machineSettings as a JSON object.");
+        foreach (var group in properties.EnumerateObject())
+        {
+            if (group.Value.ValueKind != JsonValueKind.Object)
+                throw new McpException("Expected an object for machineSettings." + group.Name);
+            if (resolved[group.Name] is not JsonObject target)
+            {
+                target = new JsonObject();
+                resolved[group.Name] = target;
+            }
+            foreach (var field in group.Value.EnumerateObject())
+                target[field.Name] = JsonNode.Parse(field.Value.GetRawText());
         }
     }
 

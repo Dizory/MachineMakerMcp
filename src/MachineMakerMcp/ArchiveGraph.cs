@@ -32,15 +32,21 @@ internal static partial class ArchiveGraph
         return JsonSerializer.SerializeToElement(source);
     }
 
-    internal static async Task<Built> Build(JsonElement definition, bool generateCh, CancellationToken token)
+    internal static async Task<Built> Build(JsonElement definition, bool generateCh, CancellationToken token,
+        bool includeScheme = false, JsonElement? archivePose = null)
     {
         var tree = KinematicTree.ForPreview(SchemeInput(definition, out var subAxial), out var xml);
         if (tree.Nodes.Length == 0 || tree.Nodes.Length > 512) throw new McpException("MMM_NODE_COUNT");
-        var nativeDrives = NativeArchiveDrives(tree);
-        var recipe = new ArchiveSource(definition);
+        if (archivePose.HasValue && (!includeScheme || archivePose.Value.ValueKind != JsonValueKind.Object ||
+            tree.NativeSwiss || tree.Group == "Robot" || !tree.Nodes.Any(n => n.Drive != null)))
+            throw new McpException("MMM_FIXED_POSE: supply includeScheme and an explicit driven machine tree.");
+        var projection = archivePose.HasValue ? KinematicPoses.Solve(tree, archivePose).ToDictionary(p => p.Node.Id) : null;
+        var nativeDrives = projection == null ? NativeArchiveDrives(tree) : new Dictionary<string, KinematicNode>();
+        var recipe = new ArchiveSource(definition) { FixedPose = archivePose };
         var parts = tree.Nodes.Where(n => n.Kind is not ("tool" or "workpiece")).ToArray();
         Unit owner = (tree.NativeSwiss ? "Swiss" : tree.Group) switch
         {
+            "Swiss" when !tree.NativeSwiss && includeScheme => new Lathe(),
             "Swiss" => NewSwiss(tree),
             "Robot" => NewRobot(tree, parts),
             "Turning" or "MillTurn" => new Lathe(),
@@ -95,6 +101,7 @@ internal static partial class ArchiveGraph
                 continue;
             }
             Part part = owner is Swiss ? NewSwissPart(owner, n) : new Part(owner, n);
+            if (projection != null) part.Location = new(projection[n.Id].Local);
             // The archive animates rotary joints about local Z. Keep the tool/child
             // frame in author coordinates by undoing this basis at outgoing sockets.
             if (n.Kind == "rotary") part.Location = new(KinematicPoses.Multiply(part.Location.Values, KinematicXml.Basis(n)));
@@ -107,14 +114,14 @@ internal static partial class ArchiveGraph
             {
                 var parentPlace = new Socket(parent, n.Id + " Out") { Location = new(parentBasis) };
                 parent.ConnectionPlaces.Add(parentPlace);
-                incoming.Connection = parentPlace.Connection = n.Kind switch
+                incoming.Connection = parentPlace.Connection = (projection == null ? n.Kind : "fixed") switch
                 {
                     "linear" => new Slide(parentPlace, incoming, n),
                     "rotary" => new Turn(parentPlace, incoming, n),
                     _ => new Rigid(parentPlace, incoming)
                 };
             }
-            if (n.IsMotion && !nativeDrives.ContainsKey(n.Id))
+            if (projection == null && n.IsMotion && !nativeDrives.ContainsKey(n.Id))
             {
                 if ((n.Channel < 1 && owner is not Swiss) || new[] { n.Min, n.Max, n.Design, n.Home }.Any(x => !float.IsFinite((float)x)))
                     throw new McpException("MMM_AXIS_RANGE: " + n.Id);
@@ -145,7 +152,7 @@ internal static partial class ArchiveGraph
         ApplyNativeArchiveDrives(owner, nodes, nativeDrives);
         foreach (var (id, donor) in nativeDrives) recipe.BindClone(id, donor.Id);
         if (owner is Swiss) CompleteSwiss(owner, tree, nodes, xml, subAxial);
-        if (tree.Group == "Robot") CompleteRobot(owner, tree, nodes);
+        if (tree.Group == "Robot") CompleteRobot(owner, tree, nodes, assets, generateCh, ref remaining, token);
         using var buffer = new MemoryStream();
         new DataContractSerializer(typeof(Unit), AdditionalRobotTypes()).WriteObject(buffer, owner);
         buffer.Position = 0;
@@ -154,6 +161,10 @@ internal static partial class ArchiveGraph
             throw new McpException("MMM_READER_DEPTH: the editor permits a graph depth of 64");
         string[] schemeOnly = definition.EnumerateObject().Select(p => p.Name)
             .Where(s => s is not ("name" or "group" or "nodes" or "swiss" or "images")).ToArray();
+        if (projection != null) schemeOnly = [..schemeOnly, "nodes.motion"];
+        if (includeScheme)
+            (recipe.Draft, recipe.CompiledScheme) = await OsdTools.CompileArchiveScheme(definition,
+                Guid.Parse(owner.GUID), generateCh, token);
         recipe.SchemeOnly = schemeOnly;
         return new(graph, assets, schemeOnly, xml.Root!.Element("SCType")) { Sources = { [0] = recipe } };
     }

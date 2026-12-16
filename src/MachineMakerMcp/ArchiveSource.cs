@@ -25,12 +25,18 @@ internal sealed class ArchiveSource
 {
     private const int Limit = 16 * 1024 * 1024;
     internal static string Entry(int index) => $"MCP/definition-{index:D4}.json";
+    internal static string SchemeEntry(int index) => $"MCP/scheme-{index:D4}.xml";
+    internal byte[]? CompiledScheme { get; set; }
+    internal JsonElement? Draft { get; set; }
+    internal JsonElement? FixedPose { get; set; }
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
     private static McpException Error(string code = "INVALID") => new("MMA_SOURCE_" + code);
     private readonly JsonObject definition;
     private readonly Dictionary<string, JsonObject> images = new(StringComparer.Ordinal);
     private readonly JsonObject bindings = [];
     internal string[] SchemeOnly { get; set; } = [];
+    internal HashSet<string> OriginalModelHashes() => bindings.Select(pair =>
+        pair.Value?["assetSha256"]?.GetValue<string>() ?? throw Error("BINDING")).ToHashSet(StringComparer.Ordinal);
     internal string? ToolChangeMode => definition["toolChange"] is JsonObject change &&
         change["mode"] is JsonValue mode && mode.TryGetValue<string>(out var value) &&
         value is "Auto" or "Anyway" or "DoNotUse" ? value : null;
@@ -91,12 +97,13 @@ internal sealed class ArchiveSource
         if (images.Count != bindings.Count || images.Keys.Any(k => !bindings.ContainsKey(k))) throw Error("BINDING");
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            schema = "mm.definition/1", descriptionSha256, modelSetSha256, definition, bindings, schemeOnly = SchemeOnly
+            schema = "mm.definition/1", descriptionSha256, modelSetSha256, definition, bindings, schemeOnly = SchemeOnly,
+            schemeSha256 = CompiledScheme == null ? null : Digest(CompiledScheme), fixedPose = FixedPose
         });
         return bytes.Length <= Limit ? bytes : throw Error("SIZE");
     }
 
-    internal static ArchiveSource Decode(byte[] data, byte[] description, Dictionary<string, byte[]> files)
+    internal static ArchiveSource Decode(byte[] data, byte[] description, Dictionary<string, byte[]> files, int index)
     {
         if (data.Length > Limit) throw Error("SIZE");
         var envelope = JsonNode.Parse(data, documentOptions: new() { AllowDuplicateProperties = false })!.AsObject();
@@ -106,8 +113,16 @@ internal sealed class ArchiveSource
             throw Error("ASSET_CHANGED");
         var source = new ArchiveSource(envelope["definition"]!.AsObject(), false)
         {
-            SchemeOnly = envelope["schemeOnly"]!.Deserialize<string[]>() ?? throw Error()
+            SchemeOnly = envelope["schemeOnly"]!.Deserialize<string[]>() ?? throw Error(),
+            FixedPose = envelope["fixedPose"]?.Deserialize<JsonElement>()
         };
+        if (envelope["schemeSha256"] is { } hash)
+        {
+            if (!files.TryGetValue(SchemeEntry(index), out var scheme) || hash.GetValue<string>() != Digest(scheme))
+                throw Error("SCHEME_CHANGED");
+            source.CompiledScheme = scheme;
+        }
+        else if (source.FixedPose.HasValue) throw Error("SCHEME_MISSING");
         var bindings = envelope["bindings"]!.AsObject();
         if (bindings.Count != source.images.Count) throw Error("BINDING");
         foreach (var (id, image) in source.images)
@@ -116,6 +131,14 @@ internal sealed class ArchiveSource
             source.bindings[id] = record.DeepClone();
         }
         return source;
+    }
+
+    internal KinematicTree PreviewTree()
+    {
+        // ForPreview only parses image metadata. Never open a path from the archive.
+        foreach (var image in images.Values) image["path"] = "placeholder.osd";
+        try { return KinematicTree.ForPreview(ArchiveGraph.SchemeInput(JsonSerializer.SerializeToElement(definition), out _)); }
+        finally { foreach (var image in images.Values) image.Remove("path"); }
     }
 
     internal JsonElement Extract(IEnumerable<byte[]> models, StepImageDirectory folder, CancellationToken token)
@@ -169,22 +192,26 @@ internal sealed partial class AssemblyArchive
     private ArchiveSource? ReadSource(int index)
     {
         if (!files.TryGetValue(ArchiveSource.Entry(index), out var bytes)) return null;
-        try { return ArchiveSource.Decode(bytes, files[description], files); }
+        try { return ArchiveSource.Decode(bytes, files[description], files, index); }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or NullReferenceException or ArgumentException)
         { throw Error("SOURCE_INVALID"); }
     }
 
-    internal string RestoreDefinition(string sha, int index, CancellationToken token)
+    private ArchiveSource SourceFor(string sha, int index, out int count)
     {
         if (!digest.Equals(sha, StringComparison.OrdinalIgnoreCase)) throw Error("DIGEST_MISMATCH");
-        int count = mechanism ? 1 : Child(xml.Root, "Mechanisms")!.Elements().Count();
+        count = mechanism ? 1 : Child(xml.Root, "Mechanisms")!.Elements().Count();
         if (index < 0 || index >= count) throw Error("MECHANISM_INDEX");
-        var source = ReadSource(index) ?? throw Error("SOURCE_MISSING");
+        return ReadSource(index) ?? throw Error("SOURCE_MISSING");
+    }
+
+    internal string RestoreDefinition(string sha, int index, CancellationToken token)
+    {
+        var source = SourceFor(sha, index, out int count);
         var folder = StepImageDirectory.CreateKinematicDraft();
         try
         {
-            var definition = source.Extract(files.Where(p => Asset(Key(p.Key)) &&
-                p.Key.EndsWith(".osd", StringComparison.OrdinalIgnoreCase)).Select(p => p.Value), folder, token);
+            var definition = ExtractSource(source, folder, token);
             var draft = ArchiveGraph.SchemeInput(definition, out var subAxial);
             _ = KinematicTree.ForPreview(draft);
             var assemblyOnly = new List<string>();
@@ -194,7 +221,7 @@ internal sealed partial class AssemblyArchive
             return JsonSerializer.Serialize(new
             {
                 sourceSha256 = digest, index, mechanisms = count, scope = "mechanismDefinition",
-                definition, source.SchemeOnly, draftArguments = subAxial ? null : new { definition = draft },
+                definition, source.SchemeOnly, source.FixedPose, draftArguments = subAxial ? null : new { definition = draft },
                 assemblyOnly
             }, Json);
         }
