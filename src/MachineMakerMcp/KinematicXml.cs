@@ -56,6 +56,12 @@ internal static class KinematicXml
         Add("TTranslateX", m[3], node.OriginExpressions?[0]);
         Add("TTranslateY", m[7], node.OriginExpressions?[1]);
         Add("TTranslateZ", m[11], node.OriginExpressions?[2]);
+        // Literal translations and their parametric counterparts commute.
+        // Parametric frames use the author's basis, including under a tilted rotary.
+        if (node.OriginExpressions != null && node.OriginOffset is { } offset)
+            for (int i = 0; i < 3; i++)
+                if (node.OriginExpressions[i] != null)
+                    Add("TTranslate" + "XYZ"[i], offset[i]);
         if (matrix.HasElements) element.Add(matrix);
     }
 
@@ -110,9 +116,20 @@ internal static class KinematicXml
                     "workpiece" => "TWorkpieceHolderNode",
                     _ => "TMachineAxis"
                 });
+                if (node.MultiToolBlock) current.SetAttributeValue("IsMultiToolBlockNode", "True");
+                if (node.ToolBlock) current.SetAttributeValue("IsToolBlockNode", "True");
                 if (node.Kind == "workpiece")
                 {
-                    var wrapper = Item(node.Id + "WorkpieceWrapper", "TMachineNode");
+                    string? positionerTable = tree.Equipment.PositionerTable(node.Id);
+                    var wrapper = Item(positionerTable == null ? node.Id + "WorkpieceWrapper" : "ConnectorBlock" + node.Id, "TMachineNode");
+                    if (positionerTable != null)
+                    {
+                        var face = byId[parentId];
+                        var frame = KinematicPoses.Orientation(face);
+                        for (int i = 0; i < 3; i++) frame[4 * i + 3] = face.Origin[i];
+                        parent = elements[positionerTable];
+                        parentInverse = KinematicPoses.Multiply(InverseBasis(byId[positionerTable]), frame);
+                    }
                     Frame(wrapper, node, parentInverse);
                     parent.Add(wrapper);
                     wrapper.Add(current);
@@ -139,8 +156,14 @@ internal static class KinematicXml
                     var axis = Item(parameter, "TMachineStateParameter");
                     axis.Add(Value("Address", node.Address!));
                     if (!node.Unlimited) axis.Add(Value("Min", node.Min), Value("Max", node.Max));
+                    var group = Value("Group", node.ClampId.HasValue ? "Other" : type + "Axis");
+                    if (node.ClampId is { } clampId)
+                    {
+                        group.SetAttributeValue("IsClamp", "True");
+                        group.SetAttributeValue("DefaultClampID", clampId);
+                    }
                     axis.Add(Value("InitialValue", node.Home), Value("DesignTimeValue", node.Design),
-                        Value("Group", type + "Axis"), Value("Priority", node.Priority), Value("Order", node.Order ?? order + 1));
+                        group, Value("Priority", node.Priority), Value("Order", node.Order ?? order + 1));
                     order++;
                     bool? shortestPath = node.Kind == "rotary" && driveRoots.Contains(node.Id) ? false : node.ShortestPath;
                     if (shortestPath is { } shortest) axis.Add(Value("SupportShortestPathRotation", shortest.ToString()));

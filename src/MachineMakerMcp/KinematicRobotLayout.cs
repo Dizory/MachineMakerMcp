@@ -25,7 +25,10 @@ public static partial class OsdTools
             "image:{path,sha256,frame?,allowEmptyAxis?}. Для общей системы станка задайте machineDesign или machineHome, " +
             "для системы узла используйте local. У оси эта система имеет начало в point и ориентацию базы в позе design. " +
             "drive:{source,ratio,offset?} задаёт зависимость оси от ID другой оси для режима Internal. " +
-            "assembly:{parallelJoints23?,connectedJoints34?,connectedJoints46?,connectedJoints56?}.")]
+            "assembly:{parallelJoints23?,connectedJoints34?,connectedJoints46?,connectedJoints56?}. " +
+            "Для согласованных внешних осей в режиме Internal добавьте rail:{point,direction,min,max,...} " +
+            "и/или positioner:{axes:[{point,direction,kind?,min,max,...}],workpiece:{point,rotation?,number?,channel?}}. " +
+            "Оси рельса и позиционера задаются в мировой системе; при наличии рельса base.origin и base.referencePoints заданы в его системе.")]
         JsonElement setup,
         [Description("Режим координат предпросмотра. Internal (по умолчанию) задаёт внутренние координаты. " +
             "Robot6Axes и FanucCobot6 требуют ровно 6 вращательных осей. Palletizing требует, чтобы первые 3 оси были вращательными. " +
@@ -38,14 +41,20 @@ internal static class KinematicRobotLayout
 {
     internal static object Generate(string name, JsonElement setup, string model)
     {
-        var fields = KinematicTree.Fields(setup, "setup", "base", "joints", "flange", "tcp", "assembly");
+        var fields = KinematicTree.Fields(setup, "setup", "base", "joints", "flange", "tcp", "assembly", "rail", "positioner");
         var inputJoints = fields["joints"];
         // The root, mounting frame, flange and TCP share the tree's depth budget.
         if (inputJoints.ValueKind != JsonValueKind.Array || inputJoints.GetArrayLength() is < 1 or > 125)
             throw Error("setup.joints", "expected 1 to 125 joints");
 
         var nodes = new List<Dictionary<string, object?>> { new() { ["id"] = "Base", ["kind"] = "base" } };
-        var mounting = Node("RobotBase", "fixed", "Base");
+        bool hasRail = fields["rail"].ValueKind != JsonValueKind.Undefined;
+        bool hasPositioner = fields["positioner"].ValueKind != JsonValueKind.Undefined;
+        if (model != "Internal" && (hasRail || hasPositioner))
+            throw Error("model", "external axes require Internal coordinates");
+        if (hasRail)
+            AddAxis(nodes, fields["rail"], "setup.rail", "Rail", "E1", "Base", [0, 0, 0], "linear", requireLinear: true);
+        var mounting = Node("RobotBase", "fixed", hasRail ? "Rail" : "Base");
         if (fields["base"].ValueKind != JsonValueKind.Undefined)
         {
             var mountingInput = KinematicTree.Fields(fields["base"], "setup.base", "origin", "rotation", "image", "referencePoints");
@@ -68,20 +77,9 @@ internal static class KinematicRobotLayout
         {
             string context = FormattableString.Invariant($"setup.joints[{jointIndex}]");
             string id = FormattableString.Invariant($"Joint{++jointIndex}");
-            var joint = KinematicTree.Fields(input, context, "point", "direction", "address", "kind",
-                "min", "max", "unlimited", "home", "design", "control", "channel", "increment", "hasBrake", "scale",
-                "parameterId", "priority", "order", "rapidFeed", "supportShortestPathRotation", "image", "drive");
-            string kind = KinematicTree.ReadText(joint["kind"], context + ".kind", "rotary");
-            if (kind is not ("rotary" or "linear")) throw Error(context + ".kind", "expected rotary or linear");
-            var point = Point(joint["point"], context + ".point");
-            var node = Node(id, kind, parent);
-            if (joint["drive"].ValueKind == JsonValueKind.Undefined)
-                node["address"] = FormattableString.Invariant($"A{jointIndex}");
-            node["origin"] = Offset(point, parentPoint, context + ".point");
-            Copy(node, joint, "point", "kind");
-            nodes.Add(node);
+            parentPoint = AddAxis(nodes, input, context, id, FormattableString.Invariant($"A{jointIndex}"),
+                parent, parentPoint, "rotary");
             parent = id;
-            parentPoint = point;
         }
 
         var flange = KinematicTree.Fields(fields["flange"], "setup.flange", "point", "rotation", "image");
@@ -95,25 +93,84 @@ internal static class KinematicRobotLayout
         if (fields["tcp"].ValueKind != JsonValueKind.Undefined)
             Copy(tcpNode, KinematicTree.Fields(fields["tcp"], "setup.tcp", "origin", "rotation", "number", "channel", "applications"));
         nodes.Add(tcpNode);
+        if (hasPositioner)
+            AddPositioner(nodes, fields["positioner"], hasRail);
 
         var definition = new Dictionary<string, object?> { ["name"] = name, ["group"] = "Robot", ["nodes"] = nodes };
         if (fields["assembly"].ValueKind != JsonValueKind.Undefined) definition["assembly"] = fields["assembly"];
+        if (hasPositioner)
+            definition["submachines"] = new[]
+            {
+                new { id = "CoordinatedRobot", toolNode = "TCP", workpieceNode = "Workpiece",
+                    channel = tcpNode.GetValueOrDefault("channel", 1) }
+            };
         var draftDefinition = JsonSerializer.SerializeToElement(definition);
         var tree = KinematicTree.ForPreview(draftDefinition);
         var axes = tree.Nodes.Where(node => node.IsMotion).ToArray();
+        var robotAxes = axes.Where(axis => axis.Id.StartsWith("Joint", StringComparison.Ordinal)).ToArray();
         if (model != "Internal" && axes.Any(axis => axis.Drive != null))
             throw Error("model", "explicit drives require Internal coordinates");
-        var robotInput = PreviewInput(model, axes);
+        var robotInput = PreviewInput(model, robotAxes);
         return new
         {
             schema = "mm.robot-layout/1",
             baseNode = "RobotBase",
-            joints = axes.Select(axis => new { axis.Id, axis.Address }),
+            joints = robotAxes.Select(axis => new { axis.Id, axis.Address }),
             flangeNode = "Flange",
             tcpNode = "TCP",
             draftArguments = new { definition = draftDefinition },
-            robotInput
+            robotInput,
+            railNode = hasRail ? "Rail" : null,
+            workpieceNode = hasPositioner ? "Workpiece" : null,
+            externalAxes = axes.Except(robotAxes).Select(axis => new { axis.Id, axis.Address }),
+            coordinatedAxes = axes.Where(CanSolve).Select(axis => axis.Address!).ToArray()
         };
+    }
+
+    internal static bool CanSolve(KinematicNode axis) => axis.Address != null && axis.Stations == null &&
+        axis.Control != "Indexed" && axis.Min < axis.Max;
+
+    private static double[] AddAxis(List<Dictionary<string, object?>> nodes, JsonElement input, string context,
+        string id, string address, string parent, double[] parentPoint, string defaultKind, bool requireLinear = false)
+    {
+        var joint = KinematicTree.Fields(input, context, "point", "direction", "address", "kind",
+            "min", "max", "unlimited", "home", "design", "control", "channel", "increment", "hasBrake", "scale",
+            "parameterId", "priority", "order", "rapidFeed", "supportShortestPathRotation", "image", "drive");
+        string kind = KinematicTree.ReadText(joint["kind"], context + ".kind", defaultKind);
+        if (kind is not ("rotary" or "linear") || requireLinear && kind != "linear")
+            throw Error(context + ".kind", requireLinear ? "expected linear" : "expected rotary or linear");
+        var point = Point(joint["point"], context + ".point");
+        var node = Node(id, kind, parent);
+        if (joint["drive"].ValueKind == JsonValueKind.Undefined)
+            node["address"] = address;
+        node["origin"] = Offset(point, parentPoint, context + ".point");
+        Copy(node, joint, "point", "kind");
+        nodes.Add(node);
+        return point;
+    }
+
+    private static void AddPositioner(List<Dictionary<string, object?>> nodes, JsonElement input, bool hasRail)
+    {
+        const string context = "setup.positioner";
+        var fields = KinematicTree.Fields(input, context, "axes", "workpiece");
+        if (fields["axes"].ValueKind != JsonValueKind.Array || fields["axes"].GetArrayLength() is < 1 or > 126)
+            throw Error(context + ".axes", "expected 1 to 126 axes");
+        string parent = "Base";
+        double[] parentPoint = [0, 0, 0];
+        int index = 0;
+        foreach (var axis in fields["axes"].EnumerateArray())
+        {
+            string id = FormattableString.Invariant($"External{index + 1}");
+            parentPoint = AddAxis(nodes, axis, FormattableString.Invariant($"{context}.axes[{index}]"), id,
+                FormattableString.Invariant($"E{++index + (hasRail ? 1 : 0)}"), parent, parentPoint, "rotary");
+            parent = id;
+        }
+        var holder = KinematicTree.Fields(fields["workpiece"], context + ".workpiece", "point", "rotation", "number", "channel");
+        var workpiece = Node("Workpiece", "workpiece", parent);
+        workpiece["number"] = 1;
+        workpiece["origin"] = Offset(Point(holder["point"], context + ".workpiece.point"), parentPoint, context + ".workpiece.point");
+        Copy(workpiece, holder, "point");
+        nodes.Add(workpiece);
     }
 
     private static object PreviewInput(string model, KinematicNode[] axes)

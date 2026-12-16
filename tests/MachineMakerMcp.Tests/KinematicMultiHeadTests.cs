@@ -1,11 +1,14 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace MachineMakerMcp.Tests;
 
 public sealed class KinematicMultiHeadTests
 {
-    [Fact]
-    public async Task MountsFixedAndManualTiltModulesOnX1()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MountsFixedAndManualTiltModulesOnX1(bool native)
     {
         using var machine = JsonDocument.Parse("""
             {"name":"Synthetic head fixture","group":"MillTurn","nodes":[
@@ -26,7 +29,9 @@ public sealed class KinematicMultiHeadTests
                 "sockets":[{"id":"TiltTool","number":19,"origin":[0,0,10],"xAxis":"Slide"}]}
              ]}
             """);
-        using var output = JsonDocument.Parse(await OsdTools.GenerateMultiHead(machine.RootElement, head.RootElement));
+        var input = JsonNode.Parse(head.RootElement.GetRawText())!.AsObject();
+        input["native"] = native;
+        using var output = JsonDocument.Parse(await OsdTools.GenerateMultiHead(machine.RootElement, JsonSerializer.SerializeToElement(input)));
         var definition = output.RootElement.GetProperty("definition");
         var tree = KinematicTree.ForPreview(definition, out var xml);
         var bodyPaths = tree.Nodes.Where(node => node.Image != null).Select(node => node.Image!.Path).ToArray();
@@ -37,7 +42,11 @@ public sealed class KinematicMultiHeadTests
             Assert.Equal("Manual", (string?)parameter.Element("AxisControl")?.Attribute("DefaultValue"));
             Assert.Equal("0", (string?)parameter.Element("Min")?.Attribute("DefaultValue"));
             Assert.Equal("90", (string?)parameter.Element("Max")?.Attribute("DefaultValue"));
-            Assert.Equal("Slide", tree.Nodes.Single(node => node.Id == "HeadBase").Parent);
+            Assert.Equal("Slide", tree.Nodes.Single(node => node.Id == (native ? "HeadBaseMount" : "HeadBase")).Parent);
+            Assert.Equal("True", (string?)xml.Descendants("SCType").Single(node =>
+                (string?)node.Attribute("ID") == (native ? "HeadBaseBlock" : "HeadBase")).Attribute("IsMultiToolBlockNode"));
+            Assert.Equal("True", (string?)xml.Descendants("SCType").Single(node =>
+                (string?)node.Attribute("ID") == "TiltSide").Attribute("IsToolBlockNode"));
             var tilt = tree.Nodes.Single(node => node.Id == "TiltTool");
             Assert.Equal(19, tilt.Number);
             Assert.Equal(2, tilt.Channel);
@@ -58,6 +67,22 @@ public sealed class KinematicMultiHeadTests
             var mesh = OsdExchange.Read(bytes, CancellationToken.None, out _);
             Assert.Equal(new double[] { -4, -3, 0 }, mesh.min);
             Assert.Equal(new double[] { 4, 3, 4 }, mesh.max);
+            if (native)
+            {
+                var mount = xml.Descendants("SCType").Single(node => (string?)node.Attribute("ID") == "HeadBase");
+                Assert.Equal("HeadBase", (string?)mount.Parent?.Attribute("SelectorMehansismBaseIDs"));
+                Assert.Equal("MultiToolHead", (string?)mount.Elements("SCType").Single(node =>
+                    (string?)node.Attribute("ID") == "MechanismType").Attribute("DefaultValue"));
+                using var draft = JsonDocument.Parse(await OsdTools.CreateKinematicDraft(definition, editorReady: true));
+                string path = draft.RootElement.GetProperty("path").GetString()!;
+                try
+                {
+                    using var reopened = JsonDocument.Parse(await OsdTools.ReopenKinematicDraft(path,
+                        draft.RootElement.GetProperty("sourceSha256").GetString()!));
+                    Assert.Equal(2, reopened.RootElement.GetProperty("report").GetProperty("images").GetInt32());
+                }
+                finally { Directory.Delete(Path.GetDirectoryName(path)!, true); }
+            }
         }
         finally
         {

@@ -13,17 +13,17 @@ public static partial class OsdTools
     public static string ValidateLatheKinematics(
         [Description("Явное дерево с nodes.")] JsonElement definition,
         [Description("ID узла, задающего систему патрона, например MainSpindle.")] string chuckNode,
-        [Description("PlaneXZ или PlaneXY в системе патрона.")] string lathePlane = "PlaneXZ",
+        [Description("PlaneXZ или PlaneXY в системе патрона. Если не задано, берётся настройка оборудования патрона, иначе PlaneXZ.")] string? lathePlane = null,
         [Description("cartesian использует нормаль к плоскости. mm19Chuck применяет соглашение рамы разъёма патрона MM19.")] string frameConvention = "cartesian",
         [Description("TCP [x,y,z] в локальной системе каждого держателя по его ID. При задании проверяются только перечисленные держатели. " +
             "Без этого поля проверяются начала активных держателей.")] Dictionary<string, double[]>? toolPoints = null,
         JsonElement? positions = null, double? toleranceMm = null, CancellationToken cancellationToken = default)
     {
         if (definition.ValueKind != JsonValueKind.Object || !definition.TryGetProperty("nodes", out _) ||
-            lathePlane is not ("PlaneXZ" or "PlaneXY") || frameConvention is not ("cartesian" or "mm19Chuck") ||
+            lathePlane != null && !KinematicChuckSettings.Planes.Contains(lathePlane) || frameConvention is not ("cartesian" or "mm19Chuck") ||
             toleranceMm is double tolerance && (!double.IsFinite(tolerance) || tolerance <= 0))
             throw new McpException("KINEMATIC_LATHE_VALIDATION_INPUT");
-        var tree = KinematicTree.ForPreview(definition);
+        var tree = KinematicTree.ForPreview(definition, out var xml);
         var active = tree.Nodes.Where(n => !tree.Equipment.IsInactive(n.Id)).ToDictionary(n => n.Id);
         if (string.IsNullOrEmpty(chuckNode) || !active.TryGetValue(chuckNode, out var chuck) ||
             chuck.Kind is not ("workpiece" or "fixed" or "rotary"))
@@ -33,6 +33,9 @@ public static partial class OsdTools
             entry.Value is not { Length: 3 } || !entry.Value.All(double.IsFinite))))
             throw new McpException("KINEMATIC_LATHE_TOOL_POINT");
 
+        var configuredPlane = KinematicChuckSettings.ForBranch(xml.Root!.Elements("SCType").Single(), Branch(chuck));
+        string planeSource = lathePlane != null ? "argument" : configuredPlane != null ? "mechanism" : "default";
+        lathePlane ??= configuredPlane ?? "PlaneXZ";
         var independent = active.Values.Where(n => n.Address != null).ToDictionary(n => n.Address!, StringComparer.OrdinalIgnoreCase);
         var commands = KinematicPoses.ReadPositions(positions, independent);
         bool nativeFrame = frameConvention == "mm19Chuck";
@@ -98,17 +101,21 @@ public static partial class OsdTools
         return JsonSerializer.Serialize(new
         {
             schema = "mm.lathe-check/1", status = diagnostics.Count == 0 ? "within_tolerance" : "review",
-            chuckNode, lathePlane, frameConvention, normalCoordinate = "XYZ"[normal].ToString(),
+            chuckNode, lathePlane, planeSource, frameConvention, normalCoordinate = "XYZ"[normal].ToString(),
             toleranceMm = limit, pointSource = toolPoints == null ? "holderOrigin" : "localTcp",
             tools = rows, diagnostics
         }, JsonSerializerOptions.Web);
 
-        HashSet<string> Branch(KinematicNode node)
+        string[] Branch(KinematicNode node)
         {
             var set = new HashSet<string>();
+            var chain = new List<string>();
             for (string? id = node.Id; id != null; id = active[id].Parent)
+            {
                 if (!active.ContainsKey(id) || !set.Add(id)) throw new McpException("KINEMATIC_LATHE_BRANCH");
-            return set;
+                chain.Add(id);
+            }
+            return chain.ToArray();
         }
     }
 }

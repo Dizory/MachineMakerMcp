@@ -13,8 +13,9 @@ public static partial class OsdTools
         "Возвращает definition для preview_machine_kinematics и create_kinematic_draft.")]
     public static Task<string> GenerateMultiHead(
         [Description("Исходное definition с явными nodes.")] JsonElement definition,
-        [Description("Головка {id,parent,origin?,rotation?,channel?,image?,body?,removable?,modules}. " +
+        [Description("Головка {id,parent,origin?,rotation?,channel?,image?,body?,removable?,native?,modules}. " +
             "removable:true добавляет селектор со съёмной головкой и пустым вариантом. " +
+            "native:true включает съёмный профиль MultiToolHead со штатной структурой. " +
             "Модуль {id,origin?,rotation?,channel?,image?,body?,tilt?,sockets}. " +
             "tilt={id,address,direction,min,max,home?,design?,control?,increment?,hasBrake?}, по умолчанию Manual. " +
             "Без tilt модуль неподвижен. origin и rotation модуля задают систему его шарнира. " +
@@ -31,7 +32,7 @@ internal static partial class KinematicMultiHead
         token.ThrowIfCancellationRequested();
         var tree = KinematicTree.Parse(definition);
         var input = KinematicTree.Fields(head, "head", "id", "parent", "origin", "rotation", "channel", "body", "image",
-            "removable", "modules");
+            "removable", "native", "modules");
         string id = KinematicTree.ReadText(input["id"], "head.id");
         string parent = KinematicTree.ReadText(input["parent"], "head.parent");
         var byId = tree.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
@@ -51,12 +52,13 @@ internal static partial class KinematicMultiHead
         var numbers = tree.Nodes.Where(node => node.Kind == "tool").Select(node => (node.Channel, node.Number)).ToHashSet();
         var added = new List<string>();
         var bodies = new List<Body>();
-        bool removable = input["removable"].ValueKind switch
+        bool Flag(string key) => input[key].ValueKind switch
         {
             JsonValueKind.Undefined or JsonValueKind.False => false,
             JsonValueKind.True => true,
-            _ => throw Error("head.removable", "expected a Boolean")
+            _ => throw Error("head." + key, "expected a Boolean")
         };
+        bool native = Flag("native"), removable = Flag("removable") || native;
         string mountId = removable ? id + "Mount" : id;
         var mount = Add(mountId, "fixed", parent);
         var headBody = mount;
@@ -67,10 +69,15 @@ internal static partial class KinematicMultiHead
             result["equipment"]!.AsArray().Add(JsonSerializer.SerializeToNode(new
             {
                 connector = mountId, selector = id + "Selector", emptyNode = id + "Empty",
-                branches = new[] { id }, activeNode = id
+                branches = new[] { id }, activeNode = id, mechanism = native ? "MultiToolHead" : "MachineEquipment"
             }));
         }
         ApplyFrame(mount, input, "head", bodies, headBody);
+        // The mechanism constructor already owns the base. The child loader creates
+        // a MultiToolBlockNode when it encounters the marker below that base.
+        string blockId = native ? id + "Block" : id;
+        var toolBlock = native ? Add(blockId, "fixed", id) : headBody;
+        toolBlock["multiToolBlock"] = true;
 
         int moduleIndex = 0;
         foreach (var module in Items(input["modules"], "head.modules"))
@@ -80,7 +87,8 @@ internal static partial class KinematicMultiHead
             var fields = KinematicTree.Fields(module, path, "id", "origin", "rotation", "channel", "body", "image", "tilt", "sockets");
             string moduleId = KinematicTree.ReadText(fields["id"], path + ".id");
             int moduleChannel = ReadInt(fields["channel"], path + ".channel", 0, channel);
-            var frame = Add(moduleId, "fixed", id);
+            var frame = Add(moduleId, "fixed", blockId);
+            frame["toolBlock"] = true;
             string socketParent = moduleId;
             JsonObject carrier = frame;
             if (Present(fields["tilt"]))
@@ -122,6 +130,7 @@ internal static partial class KinematicMultiHead
         return new
         {
             schema = "mm.multi-head/1", definition = generated, mount = mountId, branchRoot = id, added,
+            recipe = new { definition, head },
             cellConnectors = KinematicCell.GeneratorInlet(tree, parent, mountId, "head")
         };
 

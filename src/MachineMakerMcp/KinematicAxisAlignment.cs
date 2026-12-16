@@ -54,7 +54,8 @@ internal static class KinematicAxisAlignment
         bool rotaryBasisChanges = axis.Kind == "rotary" &&
             axis.Direction.Where((value, i) => Math.Abs(value - localDirection[i]) > MatrixTolerance).Any();
         CheckAxisReferences(definition, id, moved || rotaryBasisChanges);
-        if (moved) ChangeOrigin(axis, localOrigin);
+        var compensatedOrigins = new List<string>();
+        if (moved) ChangeOrigin(axis, localOrigin, shift.Select(value => -value).ToArray());
         editable[id]["direction"] = JsonSerializer.SerializeToNode(localDirection);
 
         var subtree = new HashSet<string>(StringComparer.Ordinal) { id };
@@ -63,26 +64,26 @@ internal static class KinematicAxisAlignment
             if (node.Parent is not { } owner || !subtree.Contains(owner)) continue;
             subtree.Add(node.Id);
             if (moved && owner == id)
-                ChangeOrigin(node, [node.Origin[0] + shift[0], node.Origin[1] + shift[1], node.Origin[2] + shift[2]]);
+                ChangeOrigin(node, [node.Origin[0] + shift[0], node.Origin[1] + shift[1], node.Origin[2] + shift[2]], shift);
         }
+        var alignedInput = JsonSerializer.SerializeToElement(definition);
+        var compiled = KinematicTree.ForPreview(alignedInput);
+        var after = DesignFrames(compiled);
         if ((moved || rotaryBasisChanges) && definition["drawingDimensions"] is JsonArray dimensions)
         {
+            var alignedAxis = compiled.Nodes.Single(node => node.Id == id);
+            var oldFrame = KinematicPoses.Multiply(before[id], KinematicXml.Basis(axis));
+            var newFrame = KinematicPoses.Multiply(after[id], KinematicXml.Basis(alignedAxis));
+            var localCompensation = KinematicPoses.Multiply(MillingGeometryKinematics.Inverse(newFrame), oldFrame);
             foreach (var dimension in dimensions)
             foreach (string endpoint in new[] { "first", "second" })
             {
                 if (dimension?[endpoint] is not JsonObject point || point["node"]?.GetValue<string>() != id) continue;
-                if (rotaryBasisChanges) throw Error("changing the rotary basis of a drawing anchor is unsupported");
                 var local = point["local"]!.Deserialize<double[]>()!;
-                point["local"] = JsonSerializer.SerializeToNode(new[] { local[0] + shift[0], local[1] + shift[1], local[2] + shift[2] });
+                point["local"] = JsonSerializer.SerializeToNode(Apply(localCompensation, local, point: true));
             }
         }
 
-        if (tree.Nodes.Any(node => node.Drive != null &&
-            (subtree.Contains(node.Id) || IsAncestor(node.Id))))
-            throw Error("dependent drives in the aligned branch are unsupported");
-
-        var compiled = KinematicTree.ForPreview(JsonSerializer.SerializeToElement(definition));
-        var after = DesignFrames(compiled);
         double maxFrameResidual = subtree.Where(node => node != id).Select(node => Residual(before[node], after[node]))
             .DefaultIfEmpty().Max();
         if (maxFrameResidual > MatrixTolerance) throw Error("descendant frame compensation exceeds numeric tolerance");
@@ -126,6 +127,9 @@ internal static class KinematicAxisAlignment
                 localOrigin = moved ? localOrigin : axis.Origin,
                 localDirection, supportDistanceMm = separation,
                 preservedDescendantCount = subtree.Count - 1, maxFrameResidual, rewrittenImages = rewritten,
+                compensatedOrigins,
+                preservedDrivenAxes = tree.Nodes.Where(node => node.Drive != null && subtree.Contains(node.Id))
+                    .Select(node => node.Id).ToArray(),
                 draftArguments = new { definition = result }
             };
         }
@@ -135,18 +139,16 @@ internal static class KinematicAxisAlignment
             throw;
         }
 
-        bool IsAncestor(string candidate)
-        {
-            for (string? ancestor = axis.Parent; ancestor != null; ancestor = tree.Nodes.Single(node => node.Id == ancestor).Parent)
-                if (ancestor == candidate) return true;
-            return false;
-        }
-
-        void ChangeOrigin(KinematicNode node, double[] value)
+        void ChangeOrigin(KinematicNode node, double[] value, double[] delta)
         {
             if (node.OriginExpressions != null)
-                throw Error("cannot replace an expression-based origin on " + node.Id);
-            editable[node.Id]["origin"] = JsonSerializer.SerializeToNode(value);
+            {
+                var existing = node.OriginOffset ?? [0, 0, 0];
+                editable[node.Id]["originOffset"] = JsonSerializer.SerializeToNode(
+                    existing.Select((component, i) => component + delta[i]).ToArray());
+                compensatedOrigins.Add(node.Id);
+            }
+            else editable[node.Id]["origin"] = JsonSerializer.SerializeToNode(value);
         }
     }
 
@@ -166,13 +168,10 @@ internal static class KinematicAxisAlignment
 
     private static Dictionary<string, double[]> DesignFrames(KinematicTree tree)
     {
-        var world = new Dictionary<string, double[]>(StringComparer.Ordinal);
-        foreach (var node in tree.Nodes)
-        {
-            var local = KinematicPoses.JointMatrix(node, 0, nativeSwiss: false);
-            world.Add(node.Id, node.Parent == null ? local : KinematicPoses.Multiply(world[node.Parent], local));
-        }
-        return world;
+        var design = tree.Nodes.Where(node => node.Address != null)
+            .ToDictionary(node => node.Address!, node => node.Design);
+        return KinematicPoses.Solve(tree, JsonSerializer.SerializeToElement(design))
+            .ToDictionary(pose => pose.Node.Id, pose => pose.World);
     }
 
     private static double[] ImageMap(KinematicNode node, Dictionary<string, double[]> world,
