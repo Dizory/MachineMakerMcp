@@ -39,6 +39,7 @@ public static partial class OsdTools
         private readonly HashSet<XElement> driveNodes = [];
         private readonly Dictionary<XElement, XElement> driveParameters = [];
         internal List<object> Drives { get; } = [];
+        internal Dictionary<string, double[]> BakedFrames { get; } = new(StringComparer.Ordinal);
         internal bool ExternalCoordination { get; private set; }
 
         private XElement Node(string id)
@@ -73,6 +74,7 @@ public static partial class OsdTools
                 throw Error("expected up to 512 edits");
             foreach (var edit in edits.EnumerateArray())
             {
+                if (BakedFrames.Count > 0) throw Error("linkedCopies with bakeFrame must be the final edit");
                 if (edit.ValueKind != JsonValueKind.Object || !edit.TryGetProperty("op", out var action))
                     throw Error("op required");
                 string op = KinematicTree.ReadText(action, "edits.op");
@@ -83,12 +85,14 @@ public static partial class OsdTools
                     "axis" => ["op", "id", "channel", "direction", "scale", "rapidFeed"],
                     "remove" => ["op", "id", "subtree"],
                     "frame" => ["op", "id", "origin", "rotation"],
+                    "dimensionLink" => ["op", "id", "coordinate", "dimension"],
+                    "visualRotation" => ["op", "id", "rotation"],
                     "caption" => ["op", "id", "value"],
                     "value" => ["op", "path", "value"],
                     "image" => ["op", "id", "enabled"],
                     "visibility" => ["op", "id", "holder"],
                     "clone" => ["op", "id", "count", "center", "axes"],
-                    "linkedCopies" => ["op", "id", "count"],
+                    "linkedCopies" => ["op", "id", "count", "bakeFrame"],
                     _ => throw Error("unknown op " + op)
                 };
                 var f = KinematicTree.Fields(edit, "edits." + op, keys);
@@ -130,6 +134,11 @@ public static partial class OsdTools
                 }
 
                 var node = Node(Text("id"));
+                if (op == "visualRotation")
+                {
+                    ApplyRobotVisualRotation(machine, node, f["rotation"]);
+                    continue;
+                }
                 if (op == "visibility")
                 {
                     if (node != schema && TemplateXmlType(node) is not ("TMachineNode" or "TMachineAxis" or "TToolAxisX" or "TToolAxisY" or "TToolAxisZ"))
@@ -163,7 +172,19 @@ public static partial class OsdTools
                     if (branch.Parent == null || branch.Parent != schema && !IsBranchElement(branch.Parent))
                         throw Error("missing clone parent");
                     foreach (var e in branch.Ancestors().TakeWhile(n => n != machine)) affectedParents.Add(Id(e));
-                    if (op == "linkedCopies") KinematicClones.Linked(schema, branch, f["count"], removed);
+                    if (op == "linkedCopies")
+                    {
+                        var delta = f["bakeFrame"].ValueKind != JsonValueKind.Undefined &&
+                            TemplateBool(f["bakeFrame"], "edits.linkedCopies.bakeFrame") == "True"
+                            ? KinematicClones.DetachImageFrame(branch, f["count"]) : null;
+                        KinematicClones.Linked(schema, branch, f["count"], removed);
+                        if (delta != null)
+                        {
+                            BakedFrames.Add(Id(branch), delta);
+                            foreach (var copy in branch.ElementsAfterSelf().Take(f["count"].GetInt32()))
+                                BakedFrames.Add(Id(copy), delta);
+                        }
+                    }
                     else KinematicClones.Apply(schema, branch, f, removed, state, removedAddresses);
                     continue;
                 }
@@ -190,6 +211,13 @@ public static partial class OsdTools
                     else if (branch.Element("Matrix") != null) throw Error("ambiguous Matrix");
                     else if (frame.HasElements) branch.AddFirst(frame);
                 }
+                else if (op == "dimensionLink")
+                {
+                    if (TemplateXmlType(branch) is not ("TMachineNode" or "TMachineAxis" or
+                        "TToolAxisX" or "TToolAxisY" or "TToolAxisZ"))
+                        throw Error("dimensionLink requires a frame or axis");
+                    LinkDimension(branch, Text("coordinate"), Text("dimension"));
+                }
                 else
                 {
                     bool subtree = f["subtree"].ValueKind != JsonValueKind.Undefined &&
@@ -201,6 +229,25 @@ public static partial class OsdTools
                     Remove(branch);
                 }
             }
+        }
+
+        private void LinkDimension(XElement branch, string coordinate, string dimension)
+        {
+            if (coordinate is not ("X" or "Y" or "Z"))
+                throw Error("dimensionLink coordinate must be X, Y or Z");
+            var matrix = TemplateChild(branch, "Matrix");
+            if (matrix.Attribute("DefaultValue") != null || matrix.Attribute("DefaultValueExpression") != null ||
+                matrix.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value)) ||
+                matrix.Elements().Any(e => TemplateXmlType(e) is not ("TTranslateX" or "TTranslateY" or
+                    "TTranslateZ" or "TRotateX" or "TRotateY" or "TRotateZ")) ||
+                matrix.Elements().Where(e => TemplateXmlType(e) == "TTranslate" + coordinate)
+                    .Take(2).ToArray() is not [var field] ||
+                field.HasElements || !string.IsNullOrWhiteSpace(field.Value) ||
+                field.Attribute("DefaultValueExpression") != null || Value(field) is not { } old ||
+                (TemplateScalarKind(field) != "number" && !KinematicDimensions.TryReadMatrixLink(machine, old, out _)))
+                throw Error("dimensionLink requires a unique existing Matrix translation on " + Id(branch));
+
+            field.SetAttributeValue("DefaultValue", KinematicDimensions.MatrixLink(machine, dimension));
         }
 
         private static void EditAxis(XElement node, Dictionary<string, JsonElement> f)

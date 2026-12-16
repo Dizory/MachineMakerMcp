@@ -39,6 +39,18 @@ internal sealed class MachineCoreHost
     }
 
     internal Type Core(string name) => core.GetType(name, true)!;
+    internal void RegisterBrandMapping()
+    {
+        // ReadBaseMatrix also asks for the default TCP convention on static objects.
+        // Unity normally supplies this resource when it initializes the editor.
+        const string key = "BrandMapping";
+        const string digest = "9d1c3ba24935f1bdcdf8f5c7a42d30d70e0f80dacb3faa10cb2297cfe06525e0";
+        string text = MillingResources.LoadPinnedTexts(MachineTools.Root,
+            new Dictionary<string, string> { [key] = digest })[key];
+        Core("MachineCore.Helpers.Transformations.TcpTransforms").GetProperty("BrandMappingSource")!
+            .SetValue(null, (Func<string>)(() => text));
+    }
+
     internal dynamic New(string name) => Activator.CreateInstance(Core(Model + name))!;
 
     internal object Proxy(string name)

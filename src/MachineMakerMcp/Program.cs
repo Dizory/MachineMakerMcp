@@ -3,6 +3,28 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using MachineMakerMcp;
 
+if (args is ["--robot-tcp-worker"])
+{
+    try { await RobotTcpWorker.Run(); }
+    catch (Exception ex) when (ex is not OutOfMemoryException)
+    {
+        Console.Error.WriteLine(RobotTcpWorker.ErrorCode(ex.Message));
+        Environment.ExitCode = 1;
+    }
+    return;
+}
+
+if (args is ["--conveyor-worker"])
+{
+    try { await ConveyorWorker.Run(); }
+    catch (Exception ex) when (ex is not OutOfMemoryException)
+    {
+        Console.Error.WriteLine(ConveyorWorker.ErrorCode(ex.Message));
+        Environment.ExitCode = 1;
+    }
+    return;
+}
+
 if (args is ["--milling-geometry-worker"])
 {
     try { await MillingGeometryWorker.Run(); }
@@ -115,6 +137,9 @@ builder.Services.AddMcpServer(options =>
         "Указывайте placementFrame только при известной системе координат.\n" +
         "Для произвольной схемы задайте явное дерево в preview_machine_kinematics, затем передайте " +
         "тот же definition в create_kinematic_draft. STEP даёт геометрию, связи осей задаются отдельно. " +
+        "Токарный станок по размерам создавайте через generate_lathe_geometry, ряды гнёзд через generate_turret_rows. " +
+        "Маршрут конвейера читайте через inspect_sectional_conveyor, новый комплект создавайте через create_sectional_conveyor. " +
+        "Для расчёта положения TCP по замерам используйте calibrate_robot_tcp. Каталог профилей ядра доступен через calculate_native_robot_tcp без аргументов. " +
         "Для штатной двухканальной схемы задайте definition.swiss вместо nodes. Для револьвера задайте stations, " +
         "для съёмного узла equipment, для ведомой оси drive. При editorReady=true сохраните новую схему или копию автономного шаблона через MachineCore. " +
         "Для копии существующей схемы используйте inspect_kinematic_template. Для штатной компоновки используйте inspect_standard_template. " +

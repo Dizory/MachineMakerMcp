@@ -186,6 +186,19 @@ public static partial class OsdTools
         changes.Validate(definition);
         KinematicFloor.Apply(machine, fields["floorCS"]);
         KinematicAssembly.Apply(machine, fields["assembly"]);
+        if (changes.BakedFrames.Count != 0)
+        {
+            if (!framesOnly && changes.BakedFrames.Keys.Any(key =>
+                !bindings.TryGetValue(key, out var image) || image.AllowEmptyAxis || hulls.ContainsKey(key)))
+                throw new McpException("KINEMATIC_TEMPLATE_CLONE: bakeFrame requires nonempty OSD and no reused CH");
+            foreach (var a in machine.Descendants().Attributes())
+            {
+                if (a.Name.LocalName is "ID" or "Caption" or "Type" or "IsClonedByNode") continue;
+                if (a.Value.Split(['/', '\\', '.', ',', '[', ']'], StringSplitOptions.RemoveEmptyEntries)
+                    .Any(changes.BakedFrames.ContainsKey) && a.Parent?.Name != "ImageFile")
+                    throw new McpException("KINEMATIC_TEMPLATE_CLONE: a baked frame is referenced outside the image set");
+            }
+        }
         string? group = (string?)machine.Element("Group")?.Attribute("DefaultValue");
         string fallbackGroup = type switch
         {
@@ -200,7 +213,7 @@ public static partial class OsdTools
         return new(doc, name, type == "SwissLathe2ChannelTemplate" ? fallbackGroup : group ?? fallbackGroup, type, group,
             schema.DescendantsAndSelf().Count(e => e == schema || e.Element("ImageFile") != null ||
                 IsBranchElement(e)),
-            state.Elements().Count(e => e.HasElements), bindings, new())
+            state.Elements().Count(e => e.HasElements), bindings, changes.BakedFrames)
         {
             OriginalHulls = hulls, NonlinearDrives = changes.Drives.ToArray(),
             RequiresExternalCoordination = changes.ExternalCoordination

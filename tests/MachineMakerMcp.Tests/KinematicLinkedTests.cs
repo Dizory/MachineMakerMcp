@@ -6,6 +6,46 @@ namespace MachineMakerMcp.Tests;
 
 public sealed class KinematicLinkedTests
 {
+    [SwissNativeFact]
+    public Task OffsetLeafMovesOnlyItsLocalImageBeforeNativeDuplication() => SwissNativeServer.Run(async call =>
+    {
+        var mesh = new KinematicSolidMesh();
+        mesh.Box([0, 0, 0], [4, 5, 6]);
+        var model = mesh.Encode([0.3, 0.4, 0.5], default);
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".osd");
+        await File.WriteAllBytesAsync(path, model);
+        var image = new { path, sha256 = OsdTools.Hash(model) };
+        var source = await call("create_kinematic_draft", JsonSerializer.SerializeToNode(new
+        {
+            definition = new { name = "Offset leaf", nodes = new object[]
+            {
+                new { id = "Base", kind = "base" },
+                new { id = "Jaw", parent = "Base", kind = "fixed", origin = new[] { 12, 0, 0 }, image },
+                new { id = "Head", parent = "Base", kind = "tool", number = 1 },
+                new { id = "Table", parent = "Base", kind = "workpiece", number = 1 }
+            } }
+        })!);
+        var template = new { path = (string)source["path"]!, sha256 = (string)source["sourceSha256"]! };
+        var definition = new { name = "Radial set", template, images = new { Jaw = image },
+            edits = new[] { new { op = "linkedCopies", id = "Jaw", count = 2, bakeFrame = true } } };
+        var draft = await call("create_kinematic_draft", JsonSerializer.SerializeToNode(new { definition, editorReady = true })!);
+        Assert.True((bool)draft["machineCoreVerified"]!);
+        Assert.Equal(3, draft["bakedImageFrames"]!.AsObject().Count);
+        var xml = XDocument.Load((string)draft["path"]!);
+        var nodes = xml.Descendants("SCType").Where(n => n.Element("ImageFile") != null).ToArray();
+        Assert.Equal(3, nodes.Length);
+        Assert.Null(nodes[0].Element("Matrix"));
+        for (int i = 0; i < nodes.Length; i++)
+        {
+            var file = Path.Combine((string)draft["folder"]!, "Images", (string)nodes[i].Attribute("ID")! + ".osd");
+            var local = OsdExchange.Read(File.ReadAllBytes(file), default, out _).matrixRowMajor;
+            var world = KinematicPoses.Multiply(KinematicClones.Matrix(nodes[i]), local);
+            Assert.Equal(12 * Math.Cos(i * 2 * Math.PI / 3), world[3], 7);
+            Assert.Equal(12 * Math.Sin(i * 2 * Math.PI / 3), world[7], 7);
+        }
+        Assert.Equal(model, File.ReadAllBytes(path));
+    });
+
     [Fact]
     public async Task ResizesNativeCopySetInSeparateDraft()
     {

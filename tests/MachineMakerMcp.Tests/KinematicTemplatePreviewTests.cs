@@ -1,11 +1,51 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml.Linq;
 using ModelContextProtocol;
 
 namespace MachineMakerMcp.Tests;
 
 public sealed class KinematicTemplatePreviewTests
 {
+    [Fact]
+    public async Task MatrixDimensionLinkUsesTheEditedDimensionInThePreview()
+    {
+        var folder = Directory.CreateTempSubdirectory("mm-preview-dimension-");
+        try
+        {
+            string path = Path.Combine(folder.FullName, "preview.xml");
+            using var source = JsonDocument.Parse("""
+                {"name":"Fixture","nodes":[{"id":"Base","kind":"base"},
+                  {"id":"Slide","kind":"linear","address":"X","parent":"Base",
+                   "min":-20,"max":20,"origin":[3,0,0],"direction":[1,0,0]}]}
+                """);
+            var xml = KinematicXml.Build(KinematicTree.Parse(source.RootElement), source.RootElement, "Sample", Guid.NewGuid());
+            xml.Descendants("Schema").Single().Parent!.Add(
+                new XElement("SCType", new XAttribute("ID", "MachineDimensions"), new XAttribute("Type", "ComplexType"),
+                    new XElement("SCType", new XAttribute("ID", "Geometry"), new XAttribute("Type", "ComplexType"),
+                        new XElement("SCType", new XAttribute("ID", "Span"), new XAttribute("Type", "Double"),
+                            new XAttribute("DefaultValue", 12)))));
+            xml.Save(path);
+            string hash = OsdTools.Hash(File.ReadAllBytes(path));
+            var definition = JsonSerializer.SerializeToElement(new
+            {
+                template = new { path, sha256 = hash },
+                edits = new object[]
+                {
+                    new { op = "dimensionLink", id = "Slide", coordinate = "X", dimension = "Geometry.Span" },
+                    new { op = "value", path = "MachineDimensions/Geometry/Span", value = 27.5 }
+                }
+            });
+
+            using var preview = JsonDocument.Parse(await OsdTools.PreviewKinematicTemplate(definition));
+            var slide = preview.RootElement.GetProperty("nodes").EnumerateArray()
+                .Single(n => n.GetProperty("id").GetString() == "Slide");
+            Assert.Equal(27.5, slide.GetProperty("coordinatesMm")[0].GetDouble());
+            Assert.Equal(hash, OsdTools.Hash(File.ReadAllBytes(path)));
+        }
+        finally { folder.Delete(true); }
+    }
+
     [Fact]
     public async Task PinnedXmlAppliesEditsAndEquipmentBeforeComputingThePoseWithoutGeometry()
     {

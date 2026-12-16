@@ -19,7 +19,7 @@ public static partial class OsdTools
         JsonSerializer.Serialize(KinematicTcp.Calculate(template, tcp, nodeId), JsonSerializerOptions.Web);
 }
 
-internal static class KinematicTcp
+internal static partial class KinematicTcp
 {
     private sealed record Profile(string Template, string Brand, string[] RotationFields, string RotationUnits,
         string[] SchemeFields, double[] AdditionalRotation, bool HasPivot = false);
@@ -129,7 +129,7 @@ internal static class KinematicTcp
             new[] { "X", "Y", "Z", "ToolLength" }.Concat(profile.SchemeFields)
                 .Zip(position.Append(toolLength).Concat(angles),
                     (field, value) => new { op = "value", path = ToolData + field, value }).ToArray() : null;
-        var frameEdit = nodeId == null ? null : new { op = "frame", id = FrameId(nodeId), origin, rotation = Euler(tcpInOwner) };
+        var frameEdit = FrameEdit(nodeId, tcpInOwner);
         bool universalCalibration = calibrationImported && profile.Brand == "Universal";
         var calibrationConversion = calibrationImported ? new
         {
@@ -296,7 +296,12 @@ internal static class KinematicTcp
         ];
     }
 
-    private static string FrameId(string id)
+    internal static object? FrameEdit(string? id, double[] matrix) => id == null ? null : new
+    {
+        op = "frame", id = FrameId(id), origin = new[] { matrix[3], matrix[7], matrix[11] }, rotation = Euler(matrix)
+    };
+
+    internal static string FrameId(string id)
     {
         var segments = id.Split('/');
         if (segments.Length > 1 && segments[0] != "Schema") throw Error("node path must start with Schema/");

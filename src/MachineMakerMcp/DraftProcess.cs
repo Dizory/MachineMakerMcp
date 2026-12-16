@@ -17,8 +17,10 @@ internal static class DraftProcess
         bool hull = request is ChWorker.Job;
         bool editor = request is KinematicEditor.Job;
         bool millingGeometry = request is MillingGeometryWorker.Job;
-        string prefix = millingGeometry ? "MILLING_GEOMETRY" : editor ? "KINEMATIC_EDITOR" : hull ? "CH" : swiss ? "SWISS" : "MILLING";
-        string mode = millingGeometry ? "--milling-geometry-worker" : editor ? "--kinematic-editor-worker" : hull ? "--ch-worker" : !swiss ? "--milling-worker" :
+        bool conveyor = request is ConveyorWorker.Job;
+        bool robot = request is RobotTcpWorker.Job;
+        string prefix = robot ? "ROBOT_TCP" : conveyor ? "CONVEYOR" : millingGeometry ? "MILLING_GEOMETRY" : editor ? "KINEMATIC_EDITOR" : hull ? "CH" : swiss ? "SWISS" : "MILLING";
+        string mode = robot ? "--robot-tcp-worker" : conveyor ? "--conveyor-worker" : millingGeometry ? "--milling-geometry-worker" : editor ? "--kinematic-editor-worker" : hull ? "--ch-worker" : !swiss ? "--milling-worker" :
             request is SwissControlPair.SkeletonJob ? "--swiss-skeleton-worker" :
             request is SwissOsdDraft.Job ? "--swiss-osd-worker" :
             request is SwissFacetDraft.Job ? "--swiss-facet-worker" : "--swiss-worker";
@@ -29,9 +31,9 @@ internal static class DraftProcess
             !Path.IsPathFullyQualified(dll) || !File.Exists(dll))
             throw new McpException(prefix + "_HOST_REQUIRED");
         string? cam = Environment.GetEnvironmentVariable("MM_CAM_EXE");
-        if (string.IsNullOrEmpty(cam) || !Path.IsPathFullyQualified(cam) ||
+        if (!robot && (string.IsNullOrEmpty(cam) || !Path.IsPathFullyQualified(cam) ||
             Path.GetFullPath(cam).StartsWith(@"\\", StringComparison.Ordinal) ||
-            !Path.GetFileName(cam).Equals("sc.exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(cam))
+            !Path.GetFileName(cam).Equals("sc.exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(cam)))
             throw new McpException("CAM_PATH_REQUIRED");
         if (!Path.IsPathFullyQualified(MachineTools.Root) ||
             Path.GetFullPath(MachineTools.Root).StartsWith(@"\\", StringComparison.Ordinal))
@@ -66,6 +68,10 @@ internal static class DraftProcess
                 await worker.WaitForExitAsync(token);
                 string text = await output;
                 string error = (await errors).Trim();
+                if (worker.ExitCode != 0 && robot)
+                    throw new McpException(RobotTcpWorker.ErrorCode(error));
+                if (worker.ExitCode != 0 && conveyor)
+                    throw new McpException(ConveyorWorker.ErrorCode(error));
                 if (worker.ExitCode != 0 && millingGeometry)
                     throw new McpException(MillingGeometryWorker.ErrorCode(error));
                 if (worker.ExitCode != 0 && editor)
