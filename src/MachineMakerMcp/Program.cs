@@ -96,7 +96,7 @@ builder.Services.AddMcpServer(options =>
         "Для сборки ячейки используйте assemble_kinematic_cell, для проволочного станка generate_wire_edm_geometry. " +
         "Для подбора осей используйте solve_kinematic_pose или solve_kinematic_path, для Delta вызовите solve_delta_kinematics. " +
         "Движение грузов считает preview_conveyor_motion. Отчёт с проекциями создаёт create_kinematic_report. " +
-        "Для копии существующей схемы используйте inspect_kinematic_template. Для штатной компоновки используйте inspect_standard_template. " +
+        "Для редактирования XML с локальными OSD и CH вызовите reopen_kinematic_draft с SHA-256 и передайте draftArguments в create_kinematic_draft. Для чтения только XML используйте inspect_kinematic_template. Для штатной компоновки используйте inspect_standard_template. " +
         "Проверьте позу явного XML после правок в preview_kinematic_template. Для смены активной оснастки задайте equipmentSelections. " +
         "Передайте полученный template и привязки images в create_kinematic_draft. Явное дерево меняйте через definition.edits, каналы через submachines. " +
         "У штатного класса смотрите properties. Для изменения структуры вызовите inspect_standard_template с expand=true. " +

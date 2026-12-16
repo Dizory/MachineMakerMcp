@@ -13,11 +13,12 @@ public static partial class OsdTools
         "Использует прямую кинематику, не рассчитывает обратную кинематику и не запускает CAM.")]
     public static string GenerateRobotLayout(
         [Description("Имя робота в definition.")] string name,
-        [Description("{base?:{origin?,rotation?,image?},joints:[{point,direction,address?,kind?,min,max,home?,design?," +
+        [Description("{base?:{origin?,rotation?,referencePoints?,image?},joints:[{point,direction,address?,kind?,min,max,home?,design?," +
             "control?,channel?,increment?,hasBrake?,scale?,parameterId?,priority?,order?,rapidFeed?,supportShortestPathRotation?,image?}]," +
             "flange:{point,rotation?,image?},tcp:{origin?,rotation?,number?,channel?,applications?},assembly?}. " +
             "Суставы перечисляются от базы к фланцу. Их point и direction и точка и ориентация фланца заданы " +
             "в общей системе базы в позе design. База задаётся в системе станка, TCP — в системе фланца. " +
+            "base.referencePoints:{origin,xPoint,xyPoint} как в calibrate_robot_base задаёт раму вместо origin и rotation. " +
             "Координаты в мм, углы фиксированных XYZ и ходы вращений в градусах. kind rotary по умолчанию или linear. " +
             "Адреса по умолчанию A1, A2 и далее. У rotary допустимо unlimited:true вместо min/max. " +
             "scale задаёт знаковый коэффициент перемещения: для rotary ненулевое число в диапазоне float, для linear 1 или -1. " +
@@ -45,7 +46,18 @@ internal static class KinematicRobotLayout
         var nodes = new List<Dictionary<string, object?>> { new() { ["id"] = "Base", ["kind"] = "base" } };
         var mounting = Node("RobotBase", "fixed", "Base");
         if (fields["base"].ValueKind != JsonValueKind.Undefined)
-            Copy(mounting, KinematicTree.Fields(fields["base"], "setup.base", "origin", "rotation", "image"));
+        {
+            var mountingInput = KinematicTree.Fields(fields["base"], "setup.base", "origin", "rotation", "image", "referencePoints");
+            Copy(mounting, mountingInput, "referencePoints");
+            if (mountingInput["referencePoints"].ValueKind != JsonValueKind.Undefined)
+            {
+                if (mounting.ContainsKey("origin") || mounting.ContainsKey("rotation"))
+                    throw Error("setup.base", "referencePoints replaces origin and rotation");
+                var frame = KinematicRobotBaseCalibration.Calculate(mountingInput["referencePoints"]).Base;
+                mounting["origin"] = frame.Origin;
+                mounting["rotation"] = frame.Rotation;
+            }
+        }
         nodes.Add(mounting);
 
         string parent = "RobotBase";
@@ -78,7 +90,8 @@ internal static class KinematicRobotLayout
 
         var tcpNode = Node("TCP", "tool", "Flange");
         tcpNode["number"] = 1;
-        Copy(tcpNode, KinematicTree.Fields(fields["tcp"], "setup.tcp", "origin", "rotation", "number", "channel", "applications"));
+        if (fields["tcp"].ValueKind != JsonValueKind.Undefined)
+            Copy(tcpNode, KinematicTree.Fields(fields["tcp"], "setup.tcp", "origin", "rotation", "number", "channel", "applications"));
         nodes.Add(tcpNode);
 
         var definition = new Dictionary<string, object?> { ["name"] = name, ["group"] = "Robot", ["nodes"] = nodes };

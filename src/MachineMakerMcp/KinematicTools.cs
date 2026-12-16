@@ -75,7 +75,7 @@ public static partial class OsdTools
         [Description("Создать CH для поверхностей встроенным генератором MCP. По умолчанию выключено.")] bool generateCh = false,
         [Description("Создать переносимый ZIP с XML и всеми его OSD и CH. По умолчанию выключено.")] bool createArchive = false,
         [Description("Лимит вершин CH при generateCh=true. 1 — 128, 2 — 256.")] int chPreset = 1,
-        [Description("Записать контрольную сумму SchemeContentHash и проверить её и структуру XML в MCP. Не запускает редактор и не присваивает подпись производителя.")] bool editorReady = false,
+        [Description("Записать версию формата 19.0.0.5 и контрольную сумму SchemeContentHash, перечитать XML, OSD и CH, сверить ссылки и хеши в MCP. Не запускает редактор и не присваивает подпись производителя.")] bool editorReady = false,
         [Description("Максимум выпуклых оболочек CH на модель при generateCh=true. От 1 до 64. Для пазов и отверстий попробуйте 8 или 16.")] int chMaxHulls = 1,
         CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
     {
@@ -134,14 +134,23 @@ public static partial class OsdTools
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            var xml = editorReady ? SchemeDigest.SerializeNew(doc) : KinematicEditor.Bytes(doc);
-            int? restoredNodes = editorReady ? KinematicEditor.Check(definition, guid, doc, xml) : null;
+            var xml = editorReady ? KinematicEditor.SerializeForEditor(doc) : KinematicEditor.Bytes(doc);
+            int? restoredNodes = null;
+            DraftAssets? restoredAssets = null;
             string filename = id + ".xml", sha256 = Hash(xml);
             folder.Write(filename, xml, sha256);
+            foreach (var hull in hulls) assets.Add(hull.Model, hull.Sha256);
+            if (editorReady)
+            {
+                string savedPath = Path.Combine(folder.Path, filename);
+                var saved = await Snapshot(savedPath, sha256, cancellationToken, ".xml", limit: LinksXmlLimit);
+                restoredNodes = KinematicEditor.Check(definition, guid, doc, saved, editorReady: true);
+                restoredAssets = await ReadDraftAssets(LoadDraftXml(saved), savedPath, cancellationToken, assets);
+            }
             KinematicArchive.Result? archive = null;
             if (createArchive)
             {
-                foreach (var hull in hulls) assets.Add(hull.Model, hull.Sha256);
+
                 archive = await KinematicArchive.Create(folder.Path, id, sha256, assets, cancellationToken);
             }
             return new
@@ -158,7 +167,8 @@ public static partial class OsdTools
                         Path.Combine(folder.Path, h.Model), h.Sha256, h.SourceOsdSha256)).ToArray(),
                 images = files, hulls, archive, machineCoreVerified = false, editorVerified = false,
                 editorRoundTrip = editorReady ? new { restoredNodes, scope = "standaloneXml",
-                    contentHashVerified = true, visualFilesLoaded = false } : null,
+                    targetVersion = KinematicEditor.TargetVersion, producer = "MachineMakerMcp",
+                    contentHashVerified = true, visualFilesLoaded = restoredAssets!.Images.Count > 0, assets = restoredAssets.Report } : null,
                 camVerified = false, motionChecked = false
             };
         }

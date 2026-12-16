@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod appearance;
 mod assembly;
 
 use std::fs::{File, OpenOptions};
@@ -15,6 +16,12 @@ use solidcore_tess::MeshTolerance;
 type Fallible<T> = Result<T, String>;
 type Point = [f64; 3];
 type Triangle = [Point; 3];
+struct Facet {
+    points: Triangle,
+    face: u64,
+    body: u64,
+    definition: u64,
+}
 
 const MAX_SOURCE: u64 = 64 * 1024 * 1024;
 const MAX_PARTS: usize = 256;
@@ -43,7 +50,12 @@ fn run() -> Fallible<()> {
     let text = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
     let exchange =
         p21::parse(text.trim_start_matches('\u{feff}')).map_err(|error| error.to_string())?;
-    let mut parts = assembly::read(&exchange)?;
+    let structure = solidcore_record::step::product::read(&exchange)?;
+    let styles = appearance::read(&exchange, &structure)?;
+    if std::env::args().nth(1).as_deref() == Some("--appearance") {
+        return write_styles(&mut io::stdout().lock(), &styles).map_err(|e| e.to_string());
+    }
+    let mut parts = assembly::read(&exchange, &structure)?;
     if std::env::args().nth(1).as_deref() == Some("--split-bodies") {
         let mut output_parts = Vec::new();
         for part in parts {
@@ -84,8 +96,9 @@ fn run() -> Fallible<()> {
     let stdout = io::stdout();
     let mut output = BufWriter::with_capacity(64 * 1024, stdout.lock());
     output
-        .write_all(b"MMS1")
+        .write_all(b"MMS2")
         .map_err(|error| error.to_string())?;
+    write_styles(&mut output, &styles).map_err(|e| e.to_string())?;
     write_count(&mut output, parts.len()).map_err(|error| error.to_string())?;
 
     // The host commits the stream only after a successful process exit. Keep one part in memory.
@@ -170,7 +183,7 @@ impl Trims for KernelTrims {
 fn append_mesh(
     exchange: &p21::Exchange,
     body: assembly::Body,
-    out: &mut Vec<Triangle>,
+    out: &mut Vec<Facet>,
 ) -> Fallible<()> {
     let context = body
         .context
@@ -215,7 +228,15 @@ fn append_mesh(
             if out.len() == MAX_TRIANGLES {
                 return Err("a part exceeds 300000 triangles".into());
             }
-            out.push(placed);
+            out.push(Facet {
+                points: placed,
+                face: *solid
+                    .face_origin
+                    .get(face as usize)
+                    .ok_or("missing source face")?,
+                body: body.entity,
+                definition: body.definition,
+            });
         }
         if covered.is_empty() || covered.contains(&false) {
             return Err("a body has a face without valid triangles".into());
@@ -288,13 +309,26 @@ fn write_count(output: &mut impl Write, value: usize) -> io::Result<()> {
     output.write_all(&(value as u32).to_le_bytes())
 }
 
-fn write_part(output: &mut impl Write, path: &[u8], triangles: &[Triangle]) -> io::Result<()> {
+fn write_styles(output: &mut impl Write, styles: &[u8]) -> io::Result<()> {
+    write_count(output, styles.len())?;
+    output.write_all(styles)
+}
+
+fn write_part(output: &mut impl Write, path: &[u8], triangles: &[Facet]) -> io::Result<()> {
     write_count(output, path.len())?;
     output.write_all(path)?;
     write_count(output, triangles.len())?;
     for triangle in triangles {
+        output.write_all(&triangle.face.to_le_bytes())?;
+        output.write_all(&triangle.body.to_le_bytes())?;
+        output.write_all(&triangle.definition.to_le_bytes())?;
         let mut record = [0; 9 * size_of::<f64>()];
-        for (coordinate, bytes) in triangle.iter().flatten().zip(record.chunks_exact_mut(8)) {
+        for (coordinate, bytes) in triangle
+            .points
+            .iter()
+            .flatten()
+            .zip(record.chunks_exact_mut(8))
+        {
             bytes.copy_from_slice(&coordinate.to_le_bytes());
         }
         output.write_all(&record)?;

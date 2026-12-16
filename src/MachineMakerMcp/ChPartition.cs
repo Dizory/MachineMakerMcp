@@ -14,8 +14,7 @@ internal static class ChPartition
     private sealed record Split(Cell Left, Cell Right, double Gain);
     internal static Hull[] Build(OsdMesh mesh, int limit, int maximum, CancellationToken token)
     {
-        var original = ChStandaloneHull.Build(mesh.Vertices, limit, token);
-        if (maximum == 1) return [original];
+        if (maximum == 1) return [ChStandaloneHull.Build(mesh.Vertices, limit, token)];
         var points = mesh.Vertices.Select(p => new Vector(p[0], p[1], p[2])).ToArray();
         var faces = new List<Vector[]>(mesh.Triangles.Length);
         foreach (var t in mesh.Triangles)
@@ -23,21 +22,36 @@ internal static class ChPartition
             token.ThrowIfCancellationRequested();
             faces.Add([points[t[0]], points[t[1]], points[t[2]]]);
         }
-        var root = new Cell(faces, original, Volume(original), 0);
+        Cell[]? roots = SeparateComponents(points, mesh.Triangles, faces, maximum, Make, token);
+        if (roots == null)
+        {
+            var original = ChStandaloneHull.Build(mesh.Vertices, limit, token);
+            roots = [new(faces, original, Volume(original), 0)];
+        }
         // Prefer cuts that remove the largest absolute volume of free space.
         // A bore needs a first cut through its centre before either half can shrink.
-        var pending = new PriorityQueue<Cell,(double,int)>();
+        var pending = new PriorityQueue<(Cell Cell, int Root), (double Volume, int Order)>();
         int order = 0;
-        pending.Enqueue(root, (-root.Volume, order++));
-        var finished = new List<Hull>();
-        double total = root.Volume;
+        var finished = new List<Hull>[roots.Length];
+        var totals = new double[roots.Length];
+        for (int i = 0; i < roots.Length; i++)
+        {
+            var start = roots[i];
+            pending.Enqueue((start, i), (-start.Volume, order++));
+            finished[i] = [];
+            totals[i] = start.Volume;
+        }
+        int completed = 0;
         int budget = 1_800_000;
-        while (pending.TryDequeue(out var cell, out _))
+        while (pending.TryDequeue(out var next, out _))
         {
             token.ThrowIfCancellationRequested();
-            if (pending.Count + finished.Count + 1 >= maximum || budget < cell.Faces.Count)
+            var (cell, component) = next;
+            int available = maximum - pending.Count - completed;
+            if (available < 2 || budget < cell.Faces.Count)
             {
-                finished.Add(cell.Result);
+                finished[component].Add(cell.Result);
+                completed++;
                 continue;
             }
             Split? best = null;
@@ -67,7 +81,7 @@ internal static class ChPartition
                     double gain = cell.Volume - (a.Volume + b.Volume);
                     double smaller = Math.Min(a.Volume, b.Volume);
                     double epsilon = cell.Volume * 1e-8;
-                    if (gain < -epsilon || gain <= epsilon && (cell != root || maximum < 4)) continue;
+                    if (gain < -epsilon || gain <= epsilon && (cell.Axes != 0 || available < 4)) continue;
                     if (best == null || gain > best.Gain + epsilon ||
                         Math.Abs(gain - best.Gain) <= epsilon && smaller > balance + epsilon)
                     {
@@ -76,12 +90,18 @@ internal static class ChPartition
                     }
                 }
             }
-            if (best == null) { finished.Add(cell.Result); continue; }
-            total -= best.Gain;
-            pending.Enqueue(best.Left, (-best.Left.Volume, order++));
-            pending.Enqueue(best.Right, (-best.Right.Volume, order++));
+            if (best == null)
+            {
+                finished[component].Add(cell.Result);
+                completed++;
+                continue;
+            }
+            totals[component] -= best.Gain;
+            pending.Enqueue((best.Left, component), (-best.Left.Volume, order++));
+            pending.Enqueue((best.Right, component), (-best.Right.Volume, order++));
         }
-        return total < root.Volume * (1 - 1e-8) ? finished.ToArray() : [original];
+        return roots.SelectMany((start, i) => totals[i] < start.Volume * (1 - 1e-8)
+            ? finished[i] : [start.Result]).ToArray();
 
         Cell Make(List<Vector[]> polys, int axes)
         {
@@ -89,6 +109,110 @@ internal static class ChPartition
             var vertices = polys.SelectMany(p => p).Distinct().Select(v => new[] { v.X, v.Y, v.Z }).ToArray();
             var hull = ChStandaloneHull.Build(vertices, limit, token);
             return new(polys, hull, Volume(hull), axes);
+        }
+    }
+
+    private static Cell[]? SeparateComponents(Vector[] points, int[][] triangles, List<Vector[]> faces, int maximum,
+        Func<List<Vector[]>, int, Cell> make, CancellationToken token)
+    {
+        // Weld exact coordinates even when the mesh uses separate indices on each face.
+        // Nearby distinct vertices can describe a deliberate gap.
+        var ids = new Dictionary<Vector, int>();
+        var vertex = new int[points.Length];
+        for (int i = 0; i < points.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!ids.TryGetValue(points[i], out int id)) ids.Add(points[i], id = ids.Count);
+            vertex[i] = id;
+        }
+        var parents = Enumerable.Range(0, ids.Count).ToArray();
+        var weights = new int[ids.Count];
+        Array.Fill(weights, 1);
+        int count = ids.Count;
+        foreach (var t in triangles)
+        {
+            token.ThrowIfCancellationRequested();
+            Join(vertex[t[0]], vertex[t[1]]);
+            Join(vertex[t[0]], vertex[t[2]]);
+        }
+        if (count < 2 || count > maximum) return null;
+
+        var edges = new Dictionary<(int Low, int High), byte>();
+        var groups = new Dictionary<int, List<Vector[]>>();
+        for (int i = 0; i < triangles.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var t = triangles[i];
+            int a = vertex[t[0]], b = vertex[t[1]], c = vertex[t[2]];
+            var face = faces[i];
+            if (a == b || b == c || c == a || (face[1] - face[0]).Cross(face[2] - face[0]).MaxComponent == 0 ||
+                !AddEdge(a, b) || !AddEdge(b, c) || !AddEdge(c, a))
+                return null;
+            int leader = Find(a);
+            if (!groups.TryGetValue(leader, out var group)) groups.Add(leader, group = []);
+            group.Add(face);
+        }
+        // A missing component here represents vertices with no faces. Keep the
+        // previous path so those positions are not dropped by component extraction.
+        if (groups.Count != count || edges.Values.Any(state => state != 3)) return null;
+
+        var result = new List<Cell>(count);
+        foreach (var group in groups.Values)
+        {
+            token.ThrowIfCancellationRequested();
+            Vector origin = group[0][0];
+            double orientation = 0;
+            foreach (var face in group)
+                orientation += (face[0] - origin).Dot((face[1] - origin).Cross(face[2] - origin));
+            if (orientation == 0 || !double.IsFinite(orientation)) return null;
+            // Coincident clip faces use the outward normal to choose which side
+            // contains material. Reverse consistently inward source winding.
+            if (orientation < 0)
+                for (int i = 0; i < group.Count; i++)
+                {
+                    var face = group[i];
+                    group[i] = [face[0], face[2], face[1]];
+                }
+            try
+            {
+                var cell = make(group, 0);
+                if (cell.Result.FallbackReason != null || !(cell.Volume > 0) || !double.IsFinite(cell.Volume))
+                    return null;
+                result.Add(cell);
+            }
+            catch (McpException ex) when (ex.Message == "CH_DEGENERATE_MESH") { return null; }
+        }
+        return result.ToArray();
+
+        int Find(int item)
+        {
+            while (parents[item] != item)
+            {
+                parents[item] = parents[parents[item]];
+                item = parents[item];
+            }
+            return item;
+        }
+
+        void Join(int a, int b)
+        {
+            a = Find(a);
+            b = Find(b);
+            if (a == b) return;
+            if (weights[a] < weights[b]) (a, b) = (b, a);
+            parents[b] = a;
+            weights[a] += weights[b];
+            count--;
+        }
+
+        bool AddEdge(int from, int to)
+        {
+            var edge = (Math.Min(from, to), Math.Max(from, to));
+            byte direction = from < to ? (byte)1 : (byte)2;
+            byte state = edges.GetValueOrDefault(edge);
+            if ((state & direction) != 0) return false;
+            edges[edge] = (byte)(state | direction);
+            return true;
         }
     }
 

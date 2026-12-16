@@ -16,15 +16,21 @@ public static partial class OsdTools
         [Description("Явное definition с nodes. Подключённые локальные OSD читаются по path и sha256.")]
         JsonElement definition,
         [Description("Положения по адресам осей. По умолчанию используются home.")] JsonElement? positions = null,
+        [Description("bounds — габариты, mesh — ортогональная проекция треугольников OSD с габаритами для деталей вне бюджета.")]
+        string projectionMode = "bounds",
         CancellationToken cancellationToken = default) =>
-        Run(cancellationToken, () => KinematicReport.Create(definition, positions, cancellationToken));
+        Run(cancellationToken, () => KinematicReport.Create(definition, positions, projectionMode, cancellationToken));
+
+    public static Task<string> CreateKinematicReport(JsonElement definition, JsonElement? positions,
+        CancellationToken cancellationToken) => CreateKinematicReport(definition, positions, "bounds", cancellationToken);
 }
 
 internal static partial class KinematicReport
 {
     private static readonly XNamespace Html = "http://www.w3.org/1999/xhtml";
     private static readonly XNamespace Svg = "http://www.w3.org/2000/svg";
-    private sealed record Bounds(string Node, double[] Min, double[] Max);
+    private const int MeshNodeVertexLimit = 18_000, MeshReportVertexLimit = 42_000;
+    private sealed record Bounds(string Node, double[] Min, double[] Max, OsdMesh? Mesh, string? ProjectionFallback);
     private sealed record View(string Name, int Horizontal, int Vertical);
     private static readonly View[] Views = [new("Front", 0, 2), new("Side", 1, 2), new("Top", 0, 1)];
     private static string F(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
@@ -32,16 +38,20 @@ internal static partial class KinematicReport
     private static XElement H(string name, params object?[] children) => new(Html + name, children);
     private static XElement S(string name, params object?[] children) => new(Svg + name, children);
 
-    internal static async Task<object> Create(JsonElement definition, JsonElement? positions, CancellationToken token)
+    internal static async Task<object> Create(JsonElement definition, JsonElement? positions, string projectionMode,
+        CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        _ = KinematicTree.Parse(definition);
-        var tree = KinematicTree.ForPreview(definition);
+        if (projectionMode is not ("bounds" or "mesh"))
+            throw new McpException("KINEMATIC_REPORT_PROJECTION: use bounds or mesh.");
+        var tree = KinematicTree.Parse(definition);
+        _ = KinematicXml.Build(tree, definition, "Preview", Guid.Empty, previewOnly: true);
         var poses = KinematicPoses.Solve(tree, positions).Where(pose => !tree.Equipment.IsInactive(pose.Node.Id)).ToArray();
         var normalization = KinematicPoses.ImageTransforms(tree);
         var bounds = new List<Bounds>();
         var missing = new List<string>();
         int remaining = 128 * 1024 * 1024;
+        int remainingMeshVertices = MeshReportVertexLimit;
         foreach (var pose in poses)
         {
             token.ThrowIfCancellationRequested();
@@ -55,10 +65,26 @@ internal static partial class KinematicReport
                 var transform = image.Frame == "local" ? pose.World : KinematicPoses.Multiply(pose.World,
                     KinematicPoses.Multiply(KinematicXml.Basis(pose.Node), normalization[pose.Node.Id]));
                 var accumulator = new OsdExchange.SurfaceBounds(transform);
-                _ = OsdExchange.Read(bytes, token, out _, projections: [accumulator]);
+                var summary = OsdExchange.Read(bytes, token, out _, projections: [accumulator]);
                 if (accumulator.Limits is [var min, var max] &&
                     min.Concat(max).All(value => Math.Abs(value) <= 1e100))
-                    bounds.Add(new(pose.Node.Id, min, max));
+                {
+                    OsdMesh? mesh = null;
+                    string? fallback = null;
+                    if (projectionMode == "mesh")
+                    {
+                        if (summary.surfaceVertices > Math.Min(MeshNodeVertexLimit, remainingMeshVertices))
+                            fallback = "meshVertexBudget";
+                        else
+                        {
+                            remainingMeshVertices -= summary.surfaceVertices;
+                            var decoded = OsdMesh.Decode(bytes, placed: true, token);
+                            if (decoded.Triangles.Length == 0) fallback = "noTriangles";
+                            else mesh = PlaceMesh(decoded, transform, token);
+                        }
+                    }
+                    bounds.Add(new(pose.Node.Id, min, max, mesh, fallback));
+                }
                 else
                     missing.Add(pose.Node.Id);
             }
@@ -70,6 +96,8 @@ internal static partial class KinematicReport
         }
 
         var dimensions = ReadDimensions(definition, poses);
+        var fallbackNodes = bounds.Where(bound => bound.ProjectionFallback != null)
+            .Select(bound => bound.Node + " (" + FallbackLabel(bound.ProjectionFallback) + ")").ToArray();
         var doc = H("html", new XAttribute("lang", "ru"),
             H("head", H("meta", new XAttribute("charset", "utf-8")),
                 H("meta", new XAttribute("http-equiv", "Content-Security-Policy"),
@@ -81,10 +109,13 @@ internal static partial class KinematicReport
                     "th,td{text-align:left;padding:5px;border-bottom:1px solid #becbd4} tr{break-inside:avoid} " +
                     "@media print{body{margin:0} thead{display:table-header-group}}")),
             H("body", H("h1", tree.Name), H("p", "Группа ", tree.Group, ". Положение осей показано в таблице."),
-                H("p", "Синие прямоугольники показывают габариты вершин OSD в выбранной позе. Точки показывают начала узлов. " +
+                H("p", (projectionMode == "mesh" ? "Синяя заливка показывает объединение ортогонально спроецированных треугольников каждого OSD. " +
+                    "Штриховые прямоугольники показывают габариты деталей, для которых сетка не выведена. " :
+                    "Синие прямоугольники показывают габариты вершин OSD в выбранной позе. ") + "Точки показывают начала узлов. " +
                     "Зелёные линии показывают размеры по заданным точкам. Условная видимость по инструменту не учитывается."),
+                fallbackNodes.Length == 0 ? null : H("p", "Габарит вместо сетки у узлов ", string.Join(", ", fallbackNodes), "."),
                 missing.Count == 0 ? null : H("p", "Геометрия недоступна или пуста у узлов ", string.Join(", ", missing), "."),
-                Views.Select(view => Project(view, poses, bounds, dimensions)),
+                Views.Select(view => Project(view, poses, bounds, dimensions, token)),
                 Measures(bounds, tree, dimensions), Axes(poses)));
         byte[] bytesOut = Encoding.UTF8.GetBytes("<!DOCTYPE html>\n" + doc.ToString(SaveOptions.DisableFormatting));
         var directory = StepImageDirectory.Create(facets: true);
@@ -96,7 +127,10 @@ internal static partial class KinematicReport
             directory.Write(filename, bytesOut, sha256);
             token.ThrowIfCancellationRequested();
             return new { schema = "mm.kinematic-report/1", path = Path.Combine(directory.Path, filename),
-                sha256, nodeCount = poses.Length, geometryCount = bounds.Count, unavailableGeometry = missing };
+                sha256, nodeCount = poses.Length, geometryCount = bounds.Count, unavailableGeometry = missing,
+                projectionMode, meshVertexLimitPerNode = MeshNodeVertexLimit, meshVertexLimitPerReport = MeshReportVertexLimit,
+                projections = bounds.Select(bound => new { node = bound.Node, mode = bound.Mesh == null ? "bounds" : "mesh",
+                    triangleCount = bound.Mesh?.Triangles.Length, fallbackReason = bound.ProjectionFallback }) };
         }
         catch
         {
@@ -104,6 +138,13 @@ internal static partial class KinematicReport
             throw;
         }
     }
+
+    private static string? FallbackLabel(string? reason) => reason switch
+    {
+        "meshVertexBudget" => "превышен бюджет вершин сетки",
+        "noTriangles" => "отсутствуют треугольники",
+        _ => null
+    };
 
     private static XElement Table(string title, string[] headers, IEnumerable<object?[]> rows) =>
         H("section", H("h2", title), H("table",

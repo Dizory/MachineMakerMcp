@@ -300,7 +300,8 @@ public static class StepTools
             byte[] bytes = await LocalSnapshot.Read(candidate, "STEP_OUTPUT", token);
             var rebuilt = StepWorker.BuildManifest(job, version, digest, general);
             if (!bytes.AsSpan().SequenceEqual(rebuilt)) throw new McpException("STEP_OUTPUT_INVALID");
-            var (nodes, diagnostics, images, occurrences) = AssemblyTools.CheckStepManifest(bytes, confirmed: general);
+            var package = AssemblyTools.CheckStepManifest(bytes, confirmed: general);
+            var (nodes, diagnostics, images, occurrences) = package;
             token.ThrowIfCancellationRequested();
 
             // Only verified images and the exact manifest leave staging. Never return logs, STEP or the raw tree.
@@ -320,7 +321,7 @@ public static class StepTools
                     {
                         nodeId = occurrences.Single(o => o.Model == name).NodeId,
                         image = new { path = destination, sha256 = expected, allowEmptyAxis = mesh.metadataOnly },
-                        mesh.surfaceVertices, mesh.min, mesh.max, mesh.matrixRowMajor
+                        mesh.surfaceVertices, mesh.min, mesh.max, mesh.matrixRowMajor, appearance = package.Appearance[name]
                     });
                 }
                 await File.WriteAllBytesAsync(destination, osd, token);
@@ -333,7 +334,7 @@ public static class StepTools
                 units = "mm", frame = "assembly-root", converter = "built-in", splitBodies,
                 nodeCount = nodes, modelCount = images.Count, diagnosticCount = diagnostics,
                 complete = diagnostics == 0, models
-            }) : JsonSerializer.Serialize(new
+            }, JsonSerializerOptions.Web) : JsonSerializer.Serialize(new
             {
                 manifestPath = path, manifestSha256 = pin, sourceSha256 = digest, temporary = true,
                 units = "unknown", nodeCount = nodes, modelCount = images.Count,

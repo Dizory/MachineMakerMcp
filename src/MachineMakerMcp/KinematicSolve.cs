@@ -9,7 +9,7 @@ internal static class KinematicSolve
 
     private sealed record Evaluation(double[] Matrix, double[] Point, double[] Residual,
         double? PositionErrorMm, double? AngleErrorDeg, double Cost, Dictionary<string, double> AxisPositions,
-        Dictionary<string, double> NodePositions);
+        Dictionary<string, double> NodePositions, double?[] AngularErrors);
 
     internal sealed record Result(string NodeId, string? ReferenceNodeId, string Status, string Reason,
         int Iterations, Dictionary<string, double> Positions, Dictionary<string, double> AxisPositions,
@@ -22,18 +22,28 @@ internal static class KinematicSolve
 
     internal static Result Run(KinematicTree tree, string nodeId, string[] axes, double[]? targetPoint,
         double[]? targetRotation, string? referenceNodeId, double[]? localPoint, JsonElement? positions,
+        double positionToleranceMm, double angleToleranceDeg, int maxIterations, CancellationToken cancellationToken) =>
+        Run(tree, [new(nodeId, referenceNodeId, targetPoint, targetRotation, localPoint)], axes, positions,
+            positionToleranceMm, angleToleranceDeg, maxIterations, cancellationToken);
+
+    internal static Result Run(KinematicTree tree, KinematicClosure[] goals, string[] axes, JsonElement? positions,
         double positionToleranceMm, double angleToleranceDeg, int maxIterations, CancellationToken cancellationToken)
     {
         static bool Vector(double[]? v) => v == null || (v.Length == 3 && v.All(double.IsFinite));
-        if ((targetPoint == null && targetRotation == null) ||
-            !Vector(targetPoint) || !Vector(targetRotation) || !Vector(localPoint) ||
+        if (goals is not { Length: >= 1 and <= 16 } || goals.Any(goal => goal == null ||
+            (goal.TargetPoint == null && goal.TargetRotation == null) ||
+            !Vector(goal.TargetPoint) || !Vector(goal.TargetRotation) || !Vector(goal.LocalPoint)) ||
             !double.IsFinite(positionToleranceMm) || positionToleranceMm <= 0 ||
             !double.IsFinite(angleToleranceDeg) || angleToleranceDeg <= 0 || angleToleranceDeg > 180 ||
             maxIterations is < 1 or > 500 || axes == null || axes.Length > 32)
             throw new McpException("Invalid solve goal, tolerance, iteration budget, or axis list.");
 
-        var node = Find(nodeId);
-        if (referenceNodeId != null) Find(referenceNodeId);
+        var frames = goals.Select(goal =>
+        {
+            var node = Find(goal.NodeId);
+            if (goal.ReferenceNodeId != null) Find(goal.ReferenceNodeId);
+            return goal.TargetRotation == null ? null : KinematicPoses.Orientation(node with { Rotation = goal.TargetRotation });
+        }).ToArray();
 
         KinematicNode Find(string id) =>
             tree.Nodes.FirstOrDefault(n => n.Id == id && !tree.Equipment.IsInactive(id))
@@ -57,7 +67,6 @@ internal static class KinematicSolve
         }
 
         double[] x = variables.Select(axis => commands[axis.Address!]).ToArray();
-        var targetFrame = targetRotation == null ? null : KinematicPoses.Orientation(node with { Rotation = targetRotation });
         var current = Evaluate(x);
         double damping = 0.01;
         int iterations = 0;
@@ -82,22 +91,25 @@ internal static class KinematicSolve
                 var left = lo == x[i] ? current : Evaluate(sample);
                 sample[i] = hi;
                 var right = hi == x[i] ? current : Evaluate(sample);
-                // At the rotation-log cut, choose a one-sided derivative.
-                if (targetFrame != null && Dot(left.Residual[^3..], right.Residual[^3..]) < 0 &&
-                    current.AngleErrorDeg > 179)
-                {
-                    if (Dot(current.Residual[^3..], right.Residual[^3..]) < 0)
-                    {
-                        right = current;
-                        hi = x[i];
-                    }
-                    else
-                    {
-                        left = current;
-                        lo = x[i];
-                    }
-                }
                 columns[i] = left.Residual.Zip(right.Residual, (a, b) => hi == lo ? 0 : (b - a) / (hi - lo)).ToArray();
+                // At a rotation-log cut, use a one-sided derivative for that goal.
+                int offset = 0;
+                for (int j = 0; j < goals.Length; j++)
+                {
+                    int start = offset;
+                    if (goals[j].TargetPoint != null) offset += 3;
+                    if (frames[j] == null) continue;
+                    if (current.AngularErrors[j] > 179 &&
+                        Dot(left.Residual[offset..(offset + 3)], right.Residual[offset..(offset + 3)]) < 0)
+                    {
+                        bool useLeft = Dot(current.Residual[offset..(offset + 3)], right.Residual[offset..(offset + 3)]) < 0;
+                        double range = useLeft ? x[i] - lo : hi - x[i];
+                        for (int k = start; k < offset + 3; k++)
+                            columns[i][k] = range == 0 ? 0 : (useLeft ? current.Residual[k] - left.Residual[k] :
+                                right.Residual[k] - current.Residual[k]) / range;
+                    }
+                    offset += 3;
+                }
             }
 
             var scales = columns.Select(column => Math.Max(Norm(column), 1e-12)).ToArray();
@@ -139,7 +151,7 @@ internal static class KinematicSolve
 
         var verified = Evaluate(x);
         bool converged = Reached(verified);
-        return new(nodeId, referenceNodeId, converged ? "converged" : "not_converged",
+        return new(goals[0].NodeId, goals[0].ReferenceNodeId, converged ? "converged" : "not_converged",
             converged ? "within_tolerances" : reason, iterations, commands, verified.AxisPositions, verified.NodePositions,
             verified.Point, verified.Matrix, verified.PositionErrorMm, verified.AngleErrorDeg,
             positionToleranceMm, angleToleranceDeg);
@@ -155,30 +167,51 @@ internal static class KinematicSolve
 
             var poses = KinematicPoses.Solve(tree, JsonSerializer.SerializeToElement(commands))
                 .ToDictionary(p => p.Node.Id, StringComparer.Ordinal);
-            var matrix = poses[nodeId].World;
-            if (referenceNodeId != null)
-                matrix = Relative(poses[referenceNodeId].World, matrix);
-            var point = Translation.Select((entry, row) => matrix[entry] + (localPoint == null ? 0 :
-                matrix[4 * row] * localPoint[0] + matrix[4 * row + 1] * localPoint[1] +
-                matrix[4 * row + 2] * localPoint[2])).ToArray();
-            double[] linear = targetPoint == null ? [] : point.Zip(targetPoint, (a, b) => a - b).ToArray();
-            double[] angular = targetFrame == null ? [] : RotationVector(Relative(targetFrame, matrix));
+            var measurements = goals.Select((goal, i) => Measure(poses, goal, frames[i])).ToArray();
             // Scale each residual by its tolerance, with a common normalization to prevent overflow.
             double normal = Math.Min(positionToleranceMm, angleToleranceDeg);
-            var residual = linear.Select(v => v * (normal / positionToleranceMm))
-                .Concat(angular.Select(v => v * (normal / angleToleranceDeg))).ToArray();
+            var residual = measurements.SelectMany(m => m.Linear.Select(v => v * (normal / positionToleranceMm))
+                .Concat(m.Angular.Select(v => v * (normal / angleToleranceDeg)))).ToArray();
             double cost = Norm(residual);
-            double? positionError = targetPoint == null ? null : Norm(linear);
-            double? angularError = targetFrame == null ? null : Norm(angular);
-            if (!double.IsFinite(cost) || matrix.Any(v => !double.IsFinite(v)) || point.Any(v => !double.IsFinite(v))
-                || positionError is double p && !double.IsFinite(p) || angularError is double a && !double.IsFinite(a))
+            double? positionError = measurements.Max(m => m.PositionErrorMm);
+            double? angularError = measurements.Max(m => m.AngleErrorDeg);
+            if (!double.IsFinite(cost))
                 throw new McpException("Solve goal exceeds the numeric range.");
             var axisPositions = poses.Values.Where(p => (p.Node.Address ?? p.Node.Drive?.OutputAddress) != null)
                 .ToDictionary(p => (p.Node.Address ?? p.Node.Drive!.OutputAddress)!, p => p.Position!.Value);
             var nodePositions = poses.Values.Where(p => p.Position.HasValue)
                 .ToDictionary(p => p.Node.Id, p => p.Position!.Value, StringComparer.Ordinal);
-            return new(matrix, point, residual, positionError, angularError, cost, axisPositions, nodePositions);
+            return new(measurements[0].Matrix, measurements[0].Point, residual, positionError, angularError, cost,
+                axisPositions, nodePositions, measurements.Select(m => m.AngleErrorDeg).ToArray());
         }
+    }
+
+    internal sealed record ClosureMeasurement(double[] Matrix, double[] Point, double[] Linear, double[] Angular)
+    {
+        internal double? PositionErrorMm => Linear.Length == 0 ? null : Norm(Linear);
+        internal double? AngleErrorDeg => Angular.Length == 0 ? null : Norm(Angular);
+    }
+
+    internal static ClosureMeasurement Measure(IReadOnlyDictionary<string, KinematicPoses.Pose> poses, KinematicClosure goal)
+    {
+        var frame = goal.TargetRotation == null ? null :
+            KinematicPoses.Orientation(poses[goal.NodeId].Node with { Rotation = goal.TargetRotation });
+        return Measure(poses, goal, frame);
+    }
+
+    private static ClosureMeasurement Measure(IReadOnlyDictionary<string, KinematicPoses.Pose> poses,
+        KinematicClosure goal, double[]? targetFrame)
+    {
+        var matrix = poses[goal.NodeId].World;
+        if (goal.ReferenceNodeId != null)
+            matrix = Relative(poses[goal.ReferenceNodeId].World, matrix);
+        var point = Translation.Select((entry, row) => matrix[entry] + (goal.LocalPoint is { } local ?
+            matrix[4 * row] * local[0] + matrix[4 * row + 1] * local[1] + matrix[4 * row + 2] * local[2] : 0)).ToArray();
+        if (matrix.Any(v => !double.IsFinite(v)) || point.Any(v => !double.IsFinite(v)))
+            throw new McpException("Solve goal exceeds the numeric range.");
+        double[] linear = goal.TargetPoint == null ? [] : point.Zip(goal.TargetPoint, (a, b) => a - b).ToArray();
+        double[] angular = targetFrame == null ? [] : RotationVector(Relative(targetFrame, matrix));
+        return new(matrix, point, linear, angular);
     }
 
     private static double[] Relative(double[] reference, double[] target)

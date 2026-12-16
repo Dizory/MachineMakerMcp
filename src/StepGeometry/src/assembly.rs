@@ -15,6 +15,7 @@ use crate::{Fallible, MAX_PARTS, MAX_PATH, determinant};
 pub(crate) struct Body {
     pub entity: u64,
     pub context: Option<u64>,
+    pub definition: u64,
     pub world: Matrix4,
 }
 
@@ -23,9 +24,9 @@ pub(crate) struct Part {
     pub bodies: Vec<Body>,
 }
 
-pub(crate) fn read(exchange: &Exchange) -> Fallible<Vec<Part>> {
-    let structure = product::read(exchange)?;
-    let mut walk = Walk::new(exchange, &structure)?;
+pub(crate) fn read(exchange: &Exchange, structure: &ProductStructure) -> Fallible<Vec<Part>> {
+    // The host also consumes the presentation styles of this structure.
+    let mut walk = Walk::new(exchange, structure)?;
     if structure.definitions.is_empty() {
         walk.unowned()?;
     } else {
@@ -117,6 +118,11 @@ impl<'a> Walk<'a> {
             validate_transform(&placement)?;
             let before = self.parts.len();
             self.representations(reps, placement, &path, 0)?;
+            for part in &mut self.parts[before..] {
+                for body in &mut part.bodies {
+                    body.definition = definition.entity;
+                }
+            }
             if self.parts.len() == before && children[index] == 0 {
                 return Err(format!(
                     "leaf product definition #{} has no supported body",
@@ -219,6 +225,7 @@ impl<'a> Walk<'a> {
                             self.body_entities.insert(item.entity);
                             bodies.push(Body {
                                 entity: item.entity,
+                                definition: 0,
                                 context: rep.context,
                                 world,
                             });
