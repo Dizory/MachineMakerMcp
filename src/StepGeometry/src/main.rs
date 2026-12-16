@@ -87,6 +87,7 @@ fn run() -> Fallible<()> {
                 }
                 output_parts.push(assembly::Part {
                     path,
+                    scopes: part.scopes.clone(),
                     bodies: vec![body],
                 });
             }
@@ -96,7 +97,7 @@ fn run() -> Fallible<()> {
     let stdout = io::stdout();
     let mut output = BufWriter::with_capacity(64 * 1024, stdout.lock());
     output
-        .write_all(b"MMS2")
+        .write_all(b"MMS3")
         .map_err(|error| error.to_string())?;
     write_styles(&mut output, &styles).map_err(|e| e.to_string())?;
     write_count(&mut output, parts.len()).map_err(|error| error.to_string())?;
@@ -111,7 +112,7 @@ fn run() -> Fallible<()> {
         if triangles.is_empty() {
             return Err("a part has no valid triangles".into());
         }
-        write_part(&mut output, &part.path, &triangles).map_err(|error| error.to_string())?;
+        write_part(&mut output, &part.path, &part.scopes, &triangles).map_err(|error| error.to_string())?;
     }
     output.flush().map_err(|error| error.to_string())
 }
@@ -314,9 +315,13 @@ fn write_styles(output: &mut impl Write, styles: &[u8]) -> io::Result<()> {
     output.write_all(styles)
 }
 
-fn write_part(output: &mut impl Write, path: &[u8], triangles: &[Facet]) -> io::Result<()> {
+fn write_part(output: &mut impl Write, path: &[u8], scopes: &[u64], triangles: &[Facet]) -> io::Result<()> {
     write_count(output, path.len())?;
     output.write_all(path)?;
+    write_count(output, scopes.len())?;
+    for scope in scopes {
+        output.write_all(&scope.to_le_bytes())?;
+    }
     write_count(output, triangles.len())?;
     for triangle in triangles {
         output.write_all(&triangle.face.to_le_bytes())?;

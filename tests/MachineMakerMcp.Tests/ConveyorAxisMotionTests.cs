@@ -110,6 +110,71 @@ public sealed class ConveyorAxisMotionTests
         }
     }
 
+    [Fact]
+    public async Task OneXmlTimeParameterReplaysTwoLoadsThroughCurveRampAndDwell()
+    {
+        using var machine = JsonDocument.Parse("""
+            {"version":1,"sections":[
+              {"id":"Curve","inletId":"I1","outletId":"O1","kind":"curvedBelt",
+               "start":{"position":[0,0,100],"rotation":[0,0,0,1]},"radius":100,"sweepDegrees":90,"width":100},
+              {"id":"Ramp","inletId":"I2","outletId":"O2","kind":"inclinedBelt",
+               "start":{"position":[-100,100,100],"rotation":[0,0,0.7071067811865475,0.7071067811865476]},
+               "length":100,"width":100,"rise":20,"transitionLength":20}],
+             "connections":[{"id":"Join","fromSectionId":"Curve","fromPortId":"O1","toSectionId":"Ramp","toPortId":"I2"}], "stations":[{"id":"RampDwell","sectionId":"Ramp","position":55}]}
+            """);
+        using var scenario = JsonDocument.Parse("""
+            {"axisMode":"timeAxis","startSectionId":"Curve","times":[0,3.2],"fallbackSpeed":100,"stationDwells":{"RampDwell":0.15},
+             "loads":[{"id":"First","length":20,"width":30},
+                      {"id":"Second","length":20,"width":30,"startTime":0.25,"startDistance":10}]}
+            """);
+        using var created = JsonDocument.Parse(await ConveyorTools.CreateSectionalConveyor(
+            "Time axis fixture", machine.RootElement, default, scenario.RootElement));
+        var result = created.RootElement;
+        try
+        {
+            string path = result.GetProperty("xml").GetString()!;
+            var motion = result.GetProperty("motion");
+            Assert.Equal(3.2, motion.GetProperty("timeAxis").GetProperty("max").GetDouble());
+            var axisParameters = XDocument.Load(path).Descendants("ParameterName").ToArray();
+            Assert.True(axisParameters.Length > 2);
+            Assert.Single(axisParameters.Select(parameter => parameter.Attribute("DefaultValue")!.Value).Distinct());
+            var draft = JsonSerializer.SerializeToElement(new { template = new { path, sha256 = result.GetProperty("xmlSha256") } });
+            using var inspected = JsonDocument.Parse(await ConveyorTools.InspectSectionalConveyor(path, default,
+                result.GetProperty("xmlSha256").GetString()));
+            Assert.True(JsonElement.DeepEquals(motion, inspected.RootElement.GetProperty("motion")));
+            using var referenceScenario = JsonDocument.Parse("""
+                {"startSectionId":"Curve","times":[0.9,1.52,1.67,1.94,2.18,2.33,2.4,2.8,3.2],"fallbackSpeed":100,"stationDwells":{"RampDwell":0.15},
+                 "loads":[{"id":"First","length":20,"width":30},
+                          {"id":"Second","length":20,"width":30,"startTime":0.25,"startDistance":10}]}
+                """);
+            var expected = ConveyorMotion.Preview(machine.RootElement, referenceScenario.RootElement, default);
+            Assert.Contains(expected.Samples.SelectMany(sample => sample.Loads), load => load.State == "stationDwell");
+            foreach (var sample in expected.Samples)
+            {
+                using var pose = JsonDocument.Parse(await OsdTools.PreviewKinematicTemplate(
+                    draft, JsonSerializer.SerializeToElement(new { Time = sample.Time })));
+                for (int i = 0; i < sample.Loads.Count; i++)
+                {
+                    var load = sample.Loads[i];
+                    var frame = BoxPose(pose, motion.GetProperty("loads")[i].GetProperty("nodeId").GetString());
+                    var xyz = new[] { frame[3].GetDouble(), frame[7].GetDouble(), frame[11].GetDouble() };
+                    Assert.True(Math.Sqrt(xyz.Zip(load.Position, (a, b) => (a - b) * (a - b)).Sum()) <= 5,
+                        $"Position at t={sample.Time} for {load.LoadId}: [{string.Join(", ", xyz)}]");
+                    var (sy, cy) = Math.SinCos(load.Frame.Yaw);
+                    var (sp, cp) = Math.SinCos(load.Frame.Pitch);
+                    double[] rotation = [cy, -sy * cp, sy * sp, sy, cy * cp, -cy * sp, 0, sp, cp];
+                    double trace = Enumerable.Range(0, 9).Sum(j => rotation[j] * frame[j / 3 * 4 + j % 3].GetDouble());
+                    Assert.True((trace - 1) / 2 >= Math.Cos(12 * Math.PI / 180),
+                        $"Orientation at t={sample.Time} for {load.LoadId}");
+                }
+            }
+        }
+        finally
+        {
+            Clean(result);
+        }
+    }
+
     private static void Clean(JsonElement result)
     {
         string directory = result.GetProperty("directory").GetString()!;

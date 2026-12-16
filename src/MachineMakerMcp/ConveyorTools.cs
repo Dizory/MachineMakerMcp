@@ -51,6 +51,7 @@ public static class ConveyorTools
         CancellationToken cancellationToken,
         [Description("Сценарий preview_conveyor_motion. Высота коробки height задаётся в мм, по умолчанию 50. " +
             "axisMode:routeAxis создаёт один параметр Path для одного груза на одной горизонтальной секции. " +
+            "axisMode:timeAxis создаёт параметр Time в секундах для всех грузов с допусками positionToleranceMm и angleToleranceDeg. " +
             "Сценарий сохраняется в XML. При воспроизведении координаты из motion.samples[].axisPositions подаются извне.")]
         JsonElement? scenario = null)
     {

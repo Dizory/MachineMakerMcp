@@ -15,6 +15,7 @@ internal static partial class KinematicCell
     internal const string LinkContract =
         "Межмодульные ссылки по 'namespace:node'. " +
         "Подача {kind:'toolFeed',tool,axis,coordinate:'X'|'Y'|'Z'}. " +
+        "Внешний шпиндель заготовки {kind:'workpieceSpindle',workpiece,axis}. " +
         "Рабочее сочетание {kind:'setup',submachine:{id,toolNode,workpieceNode,channel,...}} использует поля обычной субмашины.";
 
     internal const string ReconnectionContract =
@@ -138,12 +139,12 @@ internal static partial class KinematicCell
         var byId = nodes.Cast<JsonObject>().ToDictionary(node => node["id"]!.GetValue<string>(), StringComparer.Ordinal);
         foreach (var entry in entries)
         {
-            var fields = KinematicTree.Fields(entry, "link", "kind", "tool", "axis", "coordinate", "submachine");
+            var fields = KinematicTree.Fields(entry, "link", "kind", "tool", "axis", "coordinate", "submachine", "workpiece");
             switch (KinematicTree.ReadText(fields["kind"], "link.kind"))
             {
                 case "toolFeed":
-                    if (fields["submachine"].ValueKind != JsonValueKind.Undefined)
-                        throw Error("toolFeed does not take submachine");
+                    if (Has("submachine", "workpiece"))
+                        throw Error("toolFeed takes tool, axis and coordinate");
                     var tool = Resolve(fields["tool"], "toolFeed.tool", "tool");
                     var axis = Resolve(fields["axis"], "toolFeed.axis", "linear");
                     string coordinate = KinematicTree.ReadText(fields["coordinate"], "toolFeed.coordinate");
@@ -153,8 +154,19 @@ internal static partial class KinematicCell
                     if (!byId[tool.Id].TryAdd(property, axis.Id))
                         throw Error(tool.Id + "." + property + " already has a feed axis");
                     break;
+                case "workpieceSpindle":
+                    if (Has("tool", "coordinate", "submachine"))
+                        throw Error("workpieceSpindle takes workpiece and axis");
+                    var holder = Resolve(fields["workpiece"], "workpieceSpindle.workpiece", "workpiece");
+                    var spindle = Resolve(fields["axis"], "workpieceSpindle.axis", "rotary");
+                    if (holder.Namespace == spindle.Namespace || spindle.Node.Drive != null)
+                        throw Error("workpieceSpindle requires an independent rotary axis in another module");
+                    if (!byId[holder.Id].TryAdd("spindleAxis", spindle.Id))
+                        throw Error(holder.Id + ".spindleAxis already has a spindle");
+                    byId[holder.Id]["externalSpindle"] = true;
+                    break;
                 case "setup":
-                    if (new[] { "tool", "axis", "coordinate" }.Any(key => fields[key].ValueKind != JsonValueKind.Undefined))
+                    if (Has("tool", "axis", "coordinate", "workpiece"))
                         throw Error("setup takes only submachine");
                     var data = fields["submachine"];
                     if (data.ValueKind != JsonValueKind.Object)
@@ -173,8 +185,10 @@ internal static partial class KinematicCell
                     submachines.Add(setup);
                     break;
                 default:
-                    throw Error("expected link.kind toolFeed or setup");
+                    throw Error("expected link.kind toolFeed, workpieceSpindle or setup");
             }
+
+            bool Has(params string[] keys) => keys.Any(key => fields[key].ValueKind != JsonValueKind.Undefined);
         }
 
         (string Key, string Namespace, KinematicNode Node, string Id) Resolve(JsonElement value, string path, string? kind = null)

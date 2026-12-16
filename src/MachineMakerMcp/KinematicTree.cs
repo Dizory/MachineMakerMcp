@@ -20,7 +20,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
     {
         const string context = "definition";
         var fields = Fields(definition, context, "name", "group", "nodes", "submachines", "machineDimensions", "collisionPairs",
-            "toolChange", "equipment", "floorCS", "assembly", "leads", "drawingDimensions", "visual", "latheConnectors");
+            "toolChange", "equipment", "floorCS", "assembly", "leads", "drawingDimensions", "visual", "latheConnectors", "machineSettings");
         var dimensions = KinematicDimensions.Parse(definition);
         string name = ReadText(fields["name"], context + ".name");
         string group = ReadText(fields["group"], context + ".group", "Milling");

@@ -350,6 +350,57 @@ public sealed class StepFacetTests : IDisposable
         Assert.Throws<McpException>(() => StepPart21.ReadFacets(Encoding.UTF8.GetBytes(crossing), default, polygons: true));
     }
 
+    [Fact]
+    public async Task ImportsScopedStepColorAndKeepsTransparencyAndMaterialInManifest()
+    {
+        if (!OperatingSystem.IsWindows() || !StepStandalone.BrepAvailable) return;
+        int end = Source.LastIndexOf("ENDSEC;", StringComparison.Ordinal);
+        var source = Source.Insert(end, """
+            #200=STYLED_ITEM('',(#201),#100);
+            #201=PRESENTATION_STYLE_ASSIGNMENT((#202));
+            #202=SURFACE_STYLE_USAGE(.BOTH.,#203);
+            #203=SURFACE_SIDE_STYLE('',(#204));
+            #204=SURFACE_STYLE_RENDERING_WITH_PROPERTIES(.NORMAL_SHADING.,#205,(#206));
+            #205=COLOUR_RGB('',0.,1.,0.);
+            #206=SURFACE_STYLE_TRANSPARENT(0.75);
+            #210=CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM('',(#211),#100,#200);
+            #211=PRESENTATION_STYLE_BY_CONTEXT((#212),#49);
+            #212=SURFACE_STYLE_USAGE(.BOTH.,#213);
+            #213=SURFACE_SIDE_STYLE('',(#214));
+            #214=SURFACE_STYLE_RENDERING_WITH_PROPERTIES(.NORMAL_SHADING.,#215,(#216));
+            #215=COLOUR_RGB('',1.,0.,0.);
+            #216=SURFACE_STYLE_TRANSPARENT(0.25);
+            #220=PROPERTY_DEFINITION('material property','',#13);
+            #221=PROPERTY_DEFINITION_REPRESENTATION(#220,#222);
+            #222=REPRESENTATION('',(#223),#54);
+            #223=DESCRIPTIVE_REPRESENTATION_ITEM('material name','Glass');
+            """);
+        var (path, pin) = await WriteSource(source);
+        File.Move(path, Path.Combine(folder.FullName, "pair.step"));
+        string output = Path.Combine(folder.FullName, "export");
+        StepStandalone.Export(Encoding.UTF8.GetBytes(source), output, sourceDirectory: folder.FullName);
+        using var manifest = JsonDocument.Parse(StepWorker.BuildManifest(folder.FullName, "builtin", pin, general: true));
+        var models = manifest.RootElement.GetProperty("models").EnumerateArray().ToArray();
+        Assert.Equal(2, models.Length);
+        var results = new Dictionary<double, (float Red, float Green)>();
+        foreach (var model in models)
+        {
+            var look = model.GetProperty("appearance");
+            Assert.Equal(4, look.GetProperty("coloredTriangles").GetInt32());
+            var material = Assert.Single(look.GetProperty("materials").EnumerateArray());
+            Assert.Equal("Glass", material.GetProperty("name").GetString());
+            var run = Assert.Single(look.GetProperty("transparency").EnumerateArray());
+            Assert.Equal(0, run.GetProperty("firstTriangle").GetInt32());
+            Assert.Equal(4, run.GetProperty("triangleCount").GetInt32());
+            byte[] osd = File.ReadAllBytes(Path.Combine(output, model.GetProperty("path").GetString()!));
+            Assert.Equal(4, osd[239]);
+            results.Add(run.GetProperty("transparency").GetDouble(),
+                (BitConverter.ToSingle(osd, 240), BitConverter.ToSingle(osd, 244)));
+        }
+        Assert.Equal((1f, 0f), results[0.25]);
+        Assert.Equal((0f, 1f), results[0.75]);
+    }
+
     private async Task<(string Path, string Digest)> WriteSource(string source)
     {
         var bytes = Encoding.UTF8.GetBytes(source);

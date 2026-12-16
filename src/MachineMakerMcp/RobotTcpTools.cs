@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text.Json;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
@@ -16,11 +17,12 @@ public static class RobotTcpTools
         [Description("Значения полей TCP в порядке rotationFields и в единицах rotationUnits из каталога.")] double[]? rotation = null,
         [Description("Вылет инструмента в мм.")] double? toolLength = null,
         [Description("Ориентация инструмента из каталога. По умолчанию Default.")] string? toolOrientation = null,
-        [Description("ID либо путь Schema/… для frameEdit в явном дереве. Родитель должен совпадать с владельцем TCP.")] string? nodeId = null)
+        [Description("ID либо путь Schema/… для frameEdit в явном дереве. Родитель должен совпадать с владельцем TCP.")] string? nodeId = null,
+        [Description("Измеренная матрица TCP во фланце, 4×4 по строкам. Заменяет position, rotation, toolLength и toolOrientation.")] JsonElement? measuredFrame = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (nodeId != null) KinematicTcp.FrameId(nodeId);
-        var job = new RobotTcpWorker.Job(template, position, rotation, toolLength, toolOrientation, nodeId);
+        var job = new RobotTcpWorker.Job(template, position, rotation, toolLength, toolOrientation, nodeId, measuredFrame);
         try { return RobotTcpWorker.Calculate(job); }
         catch (InvalidDataException ex) { throw new McpException(ex.Message); }
     }

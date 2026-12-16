@@ -89,13 +89,13 @@ builder.Services.AddMcpServer(options =>
         "Заменить штатные гнёзда одного револьвера можно через replaceExisting=true. " +
         "Для подвижных копий с общими адресами используйте clone с axes=shared или linkedCopies для одной оси без потомков. " +
         "Маршрут конвейера читайте через inspect_sectional_conveyor, новый комплект создавайте через create_sectional_conveyor. " +
-        "Для расчёта положения TCP по замерам используйте calibrate_robot_tcp. Каталог встроенных профилей TCP доступен через calculate_native_robot_tcp без аргументов. " +
-        "Для штатной двухканальной схемы задайте definition.swiss вместо nodes. Для револьвера задайте stations, " +
+        "Для расчёта положения TCP по замерам используйте calibrate_robot_tcp, для полной рамы с измеренными направлениями — calibrate_robot_tcp_frame. Каталог встроенных профилей TCP доступен через calculate_native_robot_tcp без аргументов. " +
+        "Для штатной двухканальной схемы задайте definition.swiss вместо nodes. Для раздельной головки Swiss вызовите generate_split_swiss_layout с settings.mode=manual или independent. Для револьвера задайте stations, " +
         "для съёмного узла equipment, для ведомой оси drive. При editorReady=true MCP повторно читает XML и проверяет его структуру и SchemeContentHash без запуска редактора. " +
         "Для составной CH задайте generateCh=true и chMaxHulls от 1 до 64. Для составной головки вызовите generate_multi_head. " +
         "Для сборки ячейки используйте assemble_kinematic_cell, для проволочного станка generate_wire_edm_geometry. " +
-        "Для подбора осей используйте solve_kinematic_pose или solve_kinematic_path, для Delta вызовите solve_delta_kinematics. " +
-        "Движение грузов считает preview_conveyor_motion. Отчёт с проекциями создаёт create_kinematic_report. " +
+        "Для подбора осей используйте solve_kinematic_pose или solve_kinematic_path, для Delta вызовите solve_delta_kinematics. Для нескольких замыканий используйте solve_closed_kinematics, для XML с одним ведущим адресом — compile_kinematic_linkage. " +
+        "Настройки станка описаны в list_machine_settings. Проверки держателей выполняют validate_lathe_kinematics и validate_milling_kinematics. Для наладки оси по опорам вызовите align_kinematic_axis. Движение грузов считает preview_conveyor_motion. Отчёт с проекциями создаёт create_kinematic_report. " +
         "Для редактирования XML с локальными OSD и CH вызовите reopen_kinematic_draft с SHA-256 и передайте draftArguments в create_kinematic_draft. Для чтения только XML используйте inspect_kinematic_template. Для штатной компоновки используйте inspect_standard_template. " +
         "Проверьте позу явного XML после правок в preview_kinematic_template. Для смены активной оснастки задайте equipmentSelections. " +
         "Передайте полученный template и привязки images в create_kinematic_draft. Явное дерево меняйте через definition.edits, каналы через submachines. " +

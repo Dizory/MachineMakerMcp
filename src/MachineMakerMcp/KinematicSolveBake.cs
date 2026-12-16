@@ -7,7 +7,8 @@ using ModelContextProtocol.Server;
 namespace MachineMakerMcp;
 
 public sealed record KinematicClosure(string NodeId, string? ReferenceNodeId = null, double[]? TargetPoint = null,
-    double[]? TargetRotation = null, double[]? LocalPoint = null);
+    double[]? TargetRotation = null, double[]? LocalPoint = null,
+    double? DistanceMm = null, double[]? LineDirection = null, double[]? PlaneNormal = null);
 
 public static partial class OsdTools
 {
@@ -16,7 +17,7 @@ public static partial class OsdTools
         "Один параметр Path управляет осью и всеми ведомыми звеньями. Проверка замыкания после развёртывания XML дискретная.")]
     public static string BakeClosedKinematicPath(
         [Description("Явное дерево рам и осей. Привязанная геометрия допустима в локальных координатах.")] JsonElement definition,
-        [Description("Уравнения замыкания в формате цели solve_kinematic_pose и системы referenceNodeId.")]
+        [Description(ClosureContract)]
         KinematicClosure[] closures,
         [Description("Адреса свободных независимых осей.")] string[] axes,
         [Description("2–32 опорные карты заданных команд. Пропущенные команды сохраняются из предыдущей карты.")]
@@ -219,7 +220,7 @@ internal static class KinematicSolveBake
         }
     }
 
-    private static double[] Euler(double[] matrix)
+    internal static double[] Euler(double[] matrix)
     {
         double cosY = double.Hypot(matrix[0], matrix[4]);
         const double degrees = 180 / Math.PI;

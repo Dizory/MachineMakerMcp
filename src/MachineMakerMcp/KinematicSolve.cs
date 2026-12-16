@@ -30,8 +30,13 @@ internal static class KinematicSolve
         double positionToleranceMm, double angleToleranceDeg, int maxIterations, CancellationToken cancellationToken)
     {
         static bool Vector(double[]? v) => v == null || (v.Length == 3 && v.All(double.IsFinite));
+        static bool Direction(double[]? d) => d == null || Vector(d) && Norm(d) is > 1e-12 and < double.PositiveInfinity;
         if (goals is not { Length: >= 1 and <= 16 } || goals.Any(goal => goal == null ||
             (goal.TargetPoint == null && goal.TargetRotation == null) ||
+            !Direction(goal.LineDirection) || !Direction(goal.PlaneNormal) ||
+            goal.DistanceMm is double d && (!double.IsFinite(d) || d <= 0) ||
+            (Convert.ToInt32(goal.DistanceMm.HasValue) + Convert.ToInt32(goal.LineDirection != null) +
+                Convert.ToInt32(goal.PlaneNormal != null)) > (goal.TargetPoint == null ? 0 : 1) ||
             !Vector(goal.TargetPoint) || !Vector(goal.TargetRotation) || !Vector(goal.LocalPoint)) ||
             !double.IsFinite(positionToleranceMm) || positionToleranceMm <= 0 ||
             !double.IsFinite(angleToleranceDeg) || angleToleranceDeg <= 0 || angleToleranceDeg > 180 ||
@@ -97,7 +102,15 @@ internal static class KinematicSolve
                 for (int j = 0; j < goals.Length; j++)
                 {
                     int start = offset;
-                    if (goals[j].TargetPoint != null) offset += 3;
+                    if (goals[j].TargetPoint != null)
+                    {
+                        // Distance is nondifferentiable for coincident anchors. A forward
+                        // difference gives a nonzero escape direction at this seed.
+                        if (goals[j].DistanceMm is double radius && current.Residual[offset] ==
+                            -radius * (Math.Min(positionToleranceMm, angleToleranceDeg) / positionToleranceMm) && hi > x[i])
+                            columns[i][offset] = (right.Residual[offset] - current.Residual[offset]) / (hi - x[i]);
+                        offset += 3;
+                    }
                     if (frames[j] == null) continue;
                     if (current.AngularErrors[j] > 179 &&
                         Dot(left.Residual[offset..(offset + 3)], right.Residual[offset..(offset + 3)]) < 0)
@@ -210,6 +223,16 @@ internal static class KinematicSolve
         if (matrix.Any(v => !double.IsFinite(v)) || point.Any(v => !double.IsFinite(v)))
             throw new McpException("Solve goal exceeds the numeric range.");
         double[] linear = goal.TargetPoint == null ? [] : point.Zip(goal.TargetPoint, (a, b) => a - b).ToArray();
+        if (goal.DistanceMm is double distance)
+            linear = [Norm(linear) - distance, 0, 0];
+        else if ((goal.LineDirection ?? goal.PlaneNormal) is { } direction)
+        {
+            double length = Norm(direction);
+            double[] unit = direction.Select(v => v / length).ToArray();
+            double component = Dot(linear, unit);
+            for (int i = 0; i < 3; ++i)
+                linear[i] = goal.LineDirection != null ? linear[i] - component * unit[i] : component * unit[i];
+        }
         double[] angular = targetFrame == null ? [] : RotationVector(Relative(targetFrame, matrix));
         return new(matrix, point, linear, angular);
     }

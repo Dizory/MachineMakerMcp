@@ -17,19 +17,19 @@ internal static class StepStandalone
         public List<Entry> Items { get; } = [];
     }
 
-    internal static void Export(byte[] input, string output, bool splitBodies = false)
+    internal static void Export(byte[] input, string output, bool splitBodies = false, string? sourceDirectory = null)
     {
         StepFacets.Result geometry;
         try { geometry = StepPart21.ReadFacets(input, default, polygons: true); }
         catch (McpException) when (BrepAvailable)
         {
-            RunKernel(output, splitBodies);
+            RunKernel(output, splitBodies, sourceDirectory);
             return;
         }
         if (geometry.Parts.Count is < 1 or > 256) throw new McpException("STEP_FACET_LIMIT");
         var styles = BrepAvailable && (input.AsSpan().IndexOf("STYLED_ITEM"u8) >= 0 ||
             input.AsSpan().IndexOf("PROPERTY_DEFINITION_REPRESENTATION"u8) >= 0)
-            ? RunKernel(output, false, appearanceOnly: true) : null;
+            ? RunKernel(output, false, sourceDirectory, appearanceOnly: true) : null;
         var stack = new List<Entry>();
         int index = 0;
         long total = 0;
@@ -46,7 +46,7 @@ internal static class StepStandalone
             var part = geometry.Parts[index++];
             if (!node.Path.SequenceEqual(part.Path) || part.DefinitionId != node.DefinitionId)
                 throw new InvalidDataException();
-            var look = styles == null ? null : new StepStyles.Model(styles, part.Triangles.Length);
+            var look = styles == null ? null : new StepStyles.Model(styles, part.Triangles.Length, Array.ConvertAll(node.Path, id => (ulong)id));
             if (look != null)
             {
                 for (int j = 0; j < part.Triangles.Length; j++)
@@ -68,13 +68,13 @@ internal static class StepStandalone
     internal static bool BrepAvailable => File.Exists(Module);
     private static string Module => Path.Combine(AppContext.BaseDirectory, "mm-step-geometry.exe");
 
-    private static StepStyles? RunKernel(string output, bool splitBodies, bool appearanceOnly = false)
+    private static StepStyles? RunKernel(string output, bool splitBodies, string? sourceDirectory, bool appearanceOnly = false)
     {
         var info = new ProcessStartInfo(Module)
         {
             UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
             RedirectStandardOutput = true, RedirectStandardError = true,
-            WorkingDirectory = Environment.CurrentDirectory
+            WorkingDirectory = sourceDirectory ?? Environment.CurrentDirectory
         };
         if (appearanceOnly) info.ArgumentList.Add("--appearance");
         else if (splitBodies) info.ArgumentList.Add("--split-bodies");
@@ -84,9 +84,10 @@ internal static class StepStandalone
         {
             using var stream = new BinaryReader(module.StandardOutput.BaseStream);
             Directory.CreateDirectory(output);
-            if (!appearanceOnly && stream.ReadUInt32() != 0x32534d4d) throw new InvalidDataException();
+            uint format = appearanceOnly ? 0 : stream.ReadUInt32();
+            if (!appearanceOnly && format is not (0x32534d4d or 0x33534d4d)) throw new InvalidDataException();
             var styles = StepStyles.Read(stream);
-            var root = appearanceOnly ? null : Decode(stream, output, styles);
+            var root = appearanceOnly ? null : Decode(stream, output, styles, format == 0x33534d4d);
             if (appearanceOnly && stream.BaseStream.ReadByte() != -1) throw new InvalidDataException();
             module.WaitForExit();
             errors.GetAwaiter().GetResult();
@@ -108,7 +109,7 @@ internal static class StepStandalone
         }
     }
 
-    private static Entry Decode(BinaryReader reader, string output, StepStyles styles)
+    private static Entry Decode(BinaryReader reader, string output, StepStyles styles, bool hasScopes)
     {
 
         int count = reader.ReadInt32();
@@ -137,11 +138,15 @@ internal static class StepStandalone
                 }
                 parent = item;
             }
+            int scopeCount = hasScopes ? reader.ReadInt32() : 0;
+            if (scopeCount is < 0 or > 32) throw new InvalidDataException();
+            var scopes = new ulong[scopeCount];
+            for (int scope = 0; scope < scopes.Length; scope++) scopes[scope] = reader.ReadUInt64();
             int size = reader.ReadInt32();
             if (size is < 1 or > 300000 || (total += 240L + 52L * size) > 256L * 1024 * 1024)
                 throw new McpException("STEP_GEOMETRY_LIMIT");
             var faces = new StepFacets.Triangle[size];
-            var look = new StepStyles.Model(styles, size);
+            var look = new StepStyles.Model(styles, size, scopes);
             for (int f = 0; f < size; f++)
             {
                 look.Add(f, reader.ReadUInt64(), reader.ReadUInt64(), reader.ReadUInt64());
