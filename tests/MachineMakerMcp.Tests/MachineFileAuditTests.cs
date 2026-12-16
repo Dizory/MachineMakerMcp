@@ -143,7 +143,7 @@ public sealed class MachineFileAuditTests : IDisposable
         if (!OperatingSystem.IsWindows()) return;
         WritePair();
         using (var stream = File.Create(Path.Combine(folder.FullName, "Images", "body.ch")))
-            stream.SetLength(64 * 1024 * 1024);
+            stream.SetLength(OsdTools.LinksByteLimit);
         var xml = """<AxisB><ImageFile DefaultValue="Images/body.osd"/></AxisB>""";
         var report = await Audit(xml, "AxisB");
         Assert.Equal("ch_required", report.GetProperty("requiredBodies")[0].GetProperty("status").GetString());

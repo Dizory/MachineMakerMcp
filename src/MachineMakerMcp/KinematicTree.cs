@@ -16,7 +16,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
         "AxisType", "ParameterName", "Channel", "Matrix", "ImageFile", "Direction", "VisualProperties", "Scale"
     };
 
-    internal static KinematicTree Parse(JsonElement definition)
+    internal static KinematicTree Parse(JsonElement definition, bool diagnoseMillingScale = false)
     {
         const string context = "definition";
         var fields = Fields(definition, context, "name", "group", "nodes", "submachines", "machineDimensions", "collisionPairs",
@@ -37,7 +37,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
         var inputOrder = new List<KinematicNode>();
         foreach (var item in nodes.EnumerateArray())
         {
-            var node = ParseNode(item, $"definition.nodes[{inputOrder.Count}]", dimensions, group == "Robot");
+            var node = ParseNode(item, $"definition.nodes[{inputOrder.Count}]", dimensions, group == "Robot", diagnoseMillingScale && group == "Milling");
             if (!byId.TryAdd(node.Id, node))
                 throw Error(node.Id, "duplicate node ID");
             if (node.Address is not null && !addresses.Add(node.Address))
@@ -173,7 +173,7 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
         return ordered.ToArray();
     }
 
-    private static KinematicNode ParseNode(JsonElement input, string context, IReadOnlyDictionary<string,double> dimensions, bool robot)
+    private static KinematicNode ParseNode(JsonElement input, string context, IReadOnlyDictionary<string,double> dimensions, bool robot, bool diagnoseMillingScale)
     {
         var fields = Fields(input, context, "id", "parent", "kind", "origin", "originOffset", "direction",
             "address", "min", "max", "home", "design", "control", "channel", "number", "image",
@@ -287,7 +287,9 @@ internal sealed record KinematicTree(string Name, string Group, KinematicNode[] 
             if ((float)scale == 0 || !float.IsFinite((float)scale))
                 throw Error(context + ".scale", "expected a nonzero robot joint ratio within the MachineCore range");
         }
-        else if (scale is not (1 or -1)) throw Error(context + ".scale", "expected 1 or -1");
+        else if (scale is not (1 or -1) &&
+            (!diagnoseMillingScale || kind != "linear" || (float)scale == 0 || !float.IsFinite((float)scale)))
+            throw Error(context + ".scale", "expected 1 or -1");
         string? parameterId = axis && drive == null ? ReadText(fields["parameterId"], context + ".parameterId", id + "Pos") : null;
         if (parameterId != null) CheckId(parameterId, context + ".parameterId");
         bool external = Flag("externalSpindle");

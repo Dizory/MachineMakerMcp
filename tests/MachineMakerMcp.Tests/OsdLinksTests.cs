@@ -90,7 +90,7 @@ public sealed class OsdLinksTests : IDisposable
         foreach (string name in new[] { "a.osd", "b.osd" })
         {
             using var stream = File.Create(Path.Combine(folder.FullName, name));
-            stream.SetLength(32 * 1024 * 1024 + 1);
+            stream.SetLength(OsdTools.LinksByteLimit / 2 + 1);
         }
         await ExpectError(Schema("""
             <root><ImageFile DefaultValue="a.osd"/><ImageFile DefaultValue="b.osd"/></root>

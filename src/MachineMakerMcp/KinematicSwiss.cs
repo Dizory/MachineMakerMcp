@@ -133,7 +133,6 @@ internal static class KinematicSwiss
             throw new McpException("KINEMATIC_SWISS_TOOL_CHANGE_REQUIRED");
         ToolChange(machine, fields["toolChange"]);
         KinematicFloor.Apply(machine, fields["floorCS"]);
-        KinematicLeads.Apply(machine, fields["leads"]);
         KinematicDrawing.Apply(schema, fields["drawingDimensions"]);
         KinematicVisual.Apply(machine, fields["visual"], targets.Values.ToArray());
         KinematicCollisions.Apply(machine, definition);
@@ -163,6 +162,7 @@ internal static class KinematicSwiss
             { Scale = address == "C2" ? -1 : 1, Priority = Array.IndexOf(AxisRoles, role) + 1 };
         }
         var doc = new XDocument(new XElement("SCCollection", new XAttribute("ID", ""), machine));
+        KinematicLeads.Apply(machine, fields["leads"]);
         return new(doc, name, "Swiss", type, "LatheMilling", targets.Count, state.Elements().Count(), bindings, new());
     }
 

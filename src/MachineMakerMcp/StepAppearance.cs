@@ -12,16 +12,16 @@ internal sealed record StepAppearance(int ColoredTriangles, int DistinctColors, 
 {
     internal void Validate()
     {
-        if (ColoredTriangles is < 0 or > 300000 || DistinctColors < 0 || DistinctColors > ColoredTriangles ||
+        if (ColoredTriangles is < 0 or > StepWorker.TriangleLimit || DistinctColors < 0 || DistinctColors > ColoredTriangles ||
             (ColoredTriangles == 0) != (DistinctColors == 0) || Materials is not { Length: <= 4096 })
             throw new McpException("STEP_APPEARANCE");
         int end = 0;
-        if (Transparency is { Length: > 300000 }) throw new McpException("STEP_APPEARANCE");
+        if (Transparency is { Length: > StepWorker.TriangleLimit }) throw new McpException("STEP_APPEARANCE");
         foreach (var run in Transparency ?? [])
         {
             if (run == null || !double.IsFinite(run.Transparency) || run.Transparency is < 0 or > 1 ||
-                run.FirstTriangle < end || run.TriangleCount is < 1 or > 300000 ||
-                run.FirstTriangle > 300000 - run.TriangleCount)
+                run.FirstTriangle < end || run.TriangleCount is < 1 or > StepWorker.TriangleLimit ||
+                run.FirstTriangle > StepWorker.TriangleLimit - run.TriangleCount)
                 throw new McpException("STEP_APPEARANCE");
             end = run.FirstTriangle + run.TriangleCount;
         }
@@ -30,8 +30,8 @@ internal sealed record StepAppearance(int ColoredTriangles, int DistinctColors, 
         {
             if (m == null || m.BodyId == 0 || m.Name is { Length: > 1024 } ||
                 m.Name == null && m.DensityGcm3 == null || m.DensityGcm3 is { } density && (!double.IsFinite(density) || density <= 0) ||
-                m.FirstTriangle < end || m.TriangleCount is < 1 or > 300000 ||
-                m.FirstTriangle > 300000 - m.TriangleCount)
+                m.FirstTriangle < end || m.TriangleCount is < 1 or > StepWorker.TriangleLimit ||
+                m.FirstTriangle > StepWorker.TriangleLimit - m.TriangleCount)
                 throw new McpException("STEP_APPEARANCE");
             end = m.FirstTriangle + m.TriangleCount;
         }

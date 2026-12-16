@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using ModelContextProtocol.Server;
 using System.Text.Json;
 using System.Xml.Linq;
 
@@ -5,6 +7,22 @@ namespace MachineMakerMcp;
 
 public static partial class OsdTools
 {
+    [McpServerTool(Name = "convert_robot_joint_coordinates", ReadOnly = true, Idempotent = true),
+     Description("Преобразовать координаты суставов робота между панелью и явным деревом.")]
+    public static string ConvertRobotJointCoordinates(
+        [Description(TreeContract)] JsonElement definition,
+        [Description(RobotInputContract)] JsonElement robotInput,
+        JsonElement positions, string direction = "panelToInternal")
+    {
+        if (direction is not ("panelToInternal" or "internalToPanel" or "internalToMm19Panel"))
+            throw PreviewError("invalid joint conversion direction");
+        var tree = KinematicTree.ForPreview(definition, out var xml);
+        if (tree.Group != "Robot" || IsInternalInput(robotInput))
+            throw PreviewError("joint conversion requires a Robot tree and a panel model");
+        var frames = new TemplateFrames(xml.Root!.Element("SCType")!, default);
+        return JsonSerializer.Serialize(frames.ConvertJointCoordinates(robotInput, positions, direction), JsonSerializerOptions.Web);
+    }
+
     private const string RobotInputContract =
         "Для команд панели робота укажите {model:Robot6Axes|FanucCobot6|Palletizing,addresses?:[A1,A2,...]} с адресами в порядке суставов. " +
         "Для внутренних координат XML используйте {model:Internal}. Принимает углы в градусах. " +
@@ -68,7 +86,25 @@ public static partial class OsdTools
 
     private sealed partial class TemplateFrames
     {
-        private object ConvertRobotInput(JsonElement input, Dictionary<string,double> commands, Dictionary<string,bool> flags, bool path)
+        internal object ConvertJointCoordinates(JsonElement input, JsonElement positions, string direction)
+        {
+            ReadFrames();
+            if (positions.ValueKind != JsonValueKind.Object)
+                throw PreviewError("positions must be an object");
+            var commands = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var property in positions.EnumerateObject())
+            {
+                if (!axes.ContainsKey(property.Name) || property.Value.ValueKind != JsonValueKind.Number ||
+                    !property.Value.TryGetDouble(out double value) || !double.IsFinite(value) ||
+                    !commands.TryAdd(property.Name, value))
+                    throw PreviewError("invalid position for " + property.Name);
+            }
+            var settings = KinematicAssembly.Describe(machine) as Dictionary<string, bool> ?? [];
+            var conversion = ConvertRobotInput(input, commands, settings, false, direction);
+            return new { positions = commands, conversion };
+        }
+
+        private object ConvertRobotInput(JsonElement input, Dictionary<string,double> commands, Dictionary<string,bool> flags, bool path, string direction = "panelToInternal")
         {
             if (!isRobot) throw PreviewError("robotInput requires group Robot");
             var fields = KinematicTree.Fields(input, "robotInput", "model", "addresses", "couplings");
@@ -141,25 +177,45 @@ public static partial class OsdTools
                 if (flags.GetValueOrDefault("connectedJoints46")) j46 = Math.Sign(joints[5].Scale);
                 if (flags.GetValueOrDefault("connectedJoints56")) j56 = Math.Sign(joints[5].Scale);
             }
-            var panel = names.ToDictionary(id => id, id => commands[id], StringComparer.OrdinalIgnoreCase);
+            if (names.Any(name => !commands.ContainsKey(name)))
+                throw PreviewError("positions must contain every joint address");
+            bool forward = direction == "panelToInternal";
+            if (direction == "internalToMm19Panel" && explicitCouplings.ValueKind == JsonValueKind.Undefined && count == 6)
+            {
+                // MM19 export uses the signs of the contributing joints for J6.
+                if (flags.GetValueOrDefault("connectedJoints46")) j46 = Math.Sign(joints[3].Scale);
+                if (flags.GetValueOrDefault("connectedJoints56")) j56 = Math.Sign(joints[4].Scale);
+            }
+            var supplied = names.ToDictionary(id => id, id => commands[id], StringComparer.OrdinalIgnoreCase);
+            if (!forward) ValidateInternal();
             void Apply(int from, int to, double ratio)
             {
-                if (ratio != 0) commands[names[to]] += panel[names[from]] * ratio;
+                if (ratio == 0) return;
+                double source = forward ? supplied[names[from]] : commands[names[from]];
+                commands[names[to]] += source * (forward ? ratio : -ratio);
+                if (!double.IsFinite(commands[names[to]]))
+                    throw PreviewError("nonfinite converted position at " + names[to]);
             }
             Apply(1, 2, j23);
             Apply(2, 3, j34);
             Apply(3, 5, j46);
             Apply(4, 5, j56);
-            for (int i = 0; i < count; i++)
+            if (forward) ValidateInternal();
+
+            void ValidateInternal()
             {
-                double position = commands[names[i]];
-                if (!double.IsFinite(position) || position < joints[i].Min || position > joints[i].Max)
-                    throw PreviewError("converted position outside limits at " + names[i]);
+                for (int i = 0; i < count; i++)
+                {
+                    double position = commands[names[i]];
+                    if (position < joints[i].Min || position > joints[i].Max)
+                        throw PreviewError("converted position outside limits at " + names[i]);
+                }
             }
+
             return new
             {
-                model, scope = "machineMakerPanelToInternal", conversionApplied = true, addresses = names,
-                panelPositions = path ? null : panel,
+                model, scope = forward ? "machineMakerPanelToInternal" : direction, conversionApplied = true, addresses = names,
+                panelPositions = path ? null : forward ? supplied : names.ToDictionary(id => id, id => commands[id]),
                 coefficients = new { j23, j34, j46, j56 }, settings = flags,
                 metadataOnly = flags.Where(e => e.Value && (explicitCouplings.ValueKind != JsonValueKind.Undefined ||
                     e.Key == "connectedJoints34" || count == 3))

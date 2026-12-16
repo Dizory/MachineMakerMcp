@@ -40,6 +40,7 @@ internal static class KinematicMachineSettings
 
     internal static readonly Dictionary<string, Field[]> Groups = new(StringComparer.Ordinal)
     {
+        ["files"] = [new("postprocessor", "SPPFile", "reference"), new("interpreter", "SNCIFile", "reference")],
         ["assembly"] =
         [
             new("developer", "Developer", "text"), new("priority", "Priority", "integer"),
@@ -108,6 +109,8 @@ internal static class KinematicMachineSettings
         ],
         ["robot"] =
         [
+            new("moveWcsWithBase", Local + "MoveWCSwithRobotBase"),
+            new("wcsAxis", Local + "RobotBaseAxisID", "linearAxis"),
             new("wristToleranceDeg", Control + "Singularities/Wrist", "nonnegative"),
             new("redundantAxis", Control + "RedundantAxis", "enum", ["None", "KukaLBRiiwa", "NITIProgress", "NITIProgress3"]),
             new("swapToolAndWorkpieceFrames", Control + "ToolFrameOutput/SwapToolAndWorkpieceFrames")
@@ -137,6 +140,24 @@ internal static class KinematicMachineSettings
             {
                 if (group == "robot" && !KinematicAssembly.IsRobot(machine)) throw Invalid(group);
                 Write(machine, groups[group], group, fields);
+                if (group == "robot")
+                {
+                    var robot = groups[group];
+                    if (robot.TryGetProperty("moveWcsWithBase", out var moves) && moves.ValueKind == JsonValueKind.False)
+                    {
+                        if (robot.TryGetProperty("wcsAxis", out _)) throw Invalid("robot.wcsAxis");
+                        string path = Local + "RobotBaseAxisID";
+                        if (Resolve(machine, path, false) != null)
+                        {
+                            var current = Resolve(machine, path, true)!;
+                            if (current.HasElements || current.Attributes().Any(a => a.Name.LocalName is not
+                                ("ID" or "Type" or "DefaultValue" or "Caption"))) throw Invalid("robot.wcsAxis");
+                            current.Remove();
+                        }
+                    }
+                    else if (robot.TryGetProperty("wcsAxis", out _) && !robot.TryGetProperty("moveWcsWithBase", out _))
+                        Write(machine, JsonSerializer.SerializeToElement(new {moveWcsWithBase = true}), group, fields);
+                }
             }
         KinematicChuckSettings.Apply(machine, groups["chucks"]);
         if (groups["coolants"] is not { ValueKind: not JsonValueKind.Undefined } coolants) return;
@@ -152,6 +173,35 @@ internal static class KinematicMachineSettings
         }
     }
 
+    // These are portable references in the scheme. They are never opened, resolved or loaded by MCP.
+    private static bool ValidReference(string key, string value)
+    {
+        if (value.Length is 0 or > 512 || value.Any(char.IsControl)) return false;
+        var path = value.Replace('/', '\\');
+        foreach (var prefix in new[] { @"$(PROGRAM_PERSONAL)\", @"$(PROGRAM_COMMON_DOCUMENTS)\", @"$(SUPPLEMENT_FOLDER)\" })
+            if (path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                path = path[prefix.Length..];
+                break;
+            }
+        if (path.Contains('$') || path.Contains('[') || path.Contains(']')) return false;
+        try { LocalSnapshot.PathParts(@"C:\" + path, "REFERENCE"); }
+        catch (McpException) { return false; }
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        return key == "postprocessor" ? ext is ".sppx" or ".spp" or ".dll" : ext.Length > 1;
+    }
+
+    private static string LinearAxis(XElement root, string id)
+    {
+        var schema = Resolve(root, "Schema", false);
+        var axes = schema?.Descendants().Where(e => KinematicCollisions.Id(e) == id &&
+            (string?)Resolve(e, "AxisType", false)?.Attribute("DefaultValue") == "Linear").Take(2).ToArray();
+        if (axes is not [var axis] || axis.Ancestors().TakeWhile(e => e != schema)
+            .Any(e => (string?)Resolve(e, "AxisType", false)?.Attribute("DefaultValue") == "Rotary"))
+            throw Invalid("robot.wcsAxis");
+        return id;
+    }
+
     private static void Write(XElement root, JsonElement input, string group, Field[] fields, bool tube = false)
     {
         var keys = fields.Select(f => f.Key).ToList();
@@ -165,6 +215,9 @@ internal static class KinematicMachineSettings
             string name = group + "." + field.Key;
             string raw = field.Kind switch
             {
+                "reference" when value.ValueKind == JsonValueKind.String && ValidReference(field.Key, value.GetString()!) =>
+                    value.GetString()!.Replace('/', '\\'),
+                "linearAxis" when value.ValueKind == JsonValueKind.String => LinearAxis(root, KinematicTree.ReadText(value, name)),
                 "boolean" when value.ValueKind is JsonValueKind.True or JsonValueKind.False => value.GetBoolean().ToString(),
                 "integer" when value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var integer) =>
                     integer.ToString(CultureInfo.InvariantCulture),
@@ -224,6 +277,8 @@ internal static class KinematicMachineSettings
                 leaf.Attribute("DefaultValue") is not { } raw) continue;
             object? value = field.Kind switch
             {
+                "reference" when ValidReference(field.Key, raw.Value) => raw.Value,
+                "linearAxis" when !string.IsNullOrWhiteSpace(raw.Value) && raw.Value.Length <= 128 => raw.Value,
                 "boolean" when bool.TryParse(raw.Value, out var flag) => flag,
                 "integer" when int.TryParse(raw.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) => n,
                 "text" when !string.IsNullOrWhiteSpace(raw.Value) && raw.Value.Length <= 128 => raw.Value,

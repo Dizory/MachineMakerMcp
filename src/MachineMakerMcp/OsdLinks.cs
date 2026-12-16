@@ -9,7 +9,7 @@ namespace MachineMakerMcp;
 public static partial class OsdTools
 {
     private const int LinksXmlLimit = 4 * 1024 * 1024;
-    private const int LinksByteLimit = 64 * 1024 * 1024;
+    internal const int LinksByteLimit = 256 * 1024 * 1024;
     private const int LinksDepthLimit = 64;
     private const int LinksCountLimit = 512;
 

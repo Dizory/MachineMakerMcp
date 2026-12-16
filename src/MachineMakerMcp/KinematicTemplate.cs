@@ -164,19 +164,23 @@ public static partial class OsdTools
         machine.Elements("Image").Remove();
         root.Descendants("SCType").Where(e => (string?)e.Attribute("ID") == "CADFiles").Remove();
         var changes = new TemplateChanges(machine, schema, state, guid);
+        changes.RestoreBranchRecipes();
+        changes.RestoreValueBindings();
         if (fields["drawingDimensions"].ValueKind != JsonValueKind.Undefined)
             KinematicDrawing.Apply(schema, JsonSerializer.SerializeToElement(Array.Empty<int>()));
         changes.Apply(fields["edits"]);
         if (fields["equipmentSelections"].ValueKind != JsonValueKind.Undefined && type != "AbstractMachine")
             throw new McpException("KINEMATIC_STANDARD_PROFILE: expand before selecting equipment");
         KinematicEquipmentSelections.Apply(schema, fields["equipmentSelections"]);
+        ApplyTemplateDimensions(machine, fields["machineDimensions"]);
+        ApplyTemplateHolders(schema, fields["holders"]);
+        ApplyAxes(machine, state, fields["axes"], type == "AbstractMachine");
+        changes.UpdateValueBindings();
+        changes.MaterializeLinkedBranches();
+        ApplyTemplateSubmachines(machine, schema, fields["submachines"]);
         var (bindings, hulls) = framesOnly
             ? (new Dictionary<string, KinematicImage>(), new Dictionary<string, (string Path, string Hash)>())
             : BindTemplateGeometry(root, schema, fields, type, folder, generateCh, changes);
-        ApplyTemplateDimensions(machine, fields["machineDimensions"]);
-        ApplyTemplateHolders(schema, fields["holders"]);
-        ApplyTemplateSubmachines(machine, schema, fields["submachines"]);
-        ApplyAxes(machine, state, fields["axes"], type == "AbstractMachine");
         KinematicSettings.ToolChange(machine, fields["toolChange"]);
         KinematicCollisions.Apply(machine, definition);
         KinematicLatheConnectors.Apply(machine, fields["latheConnectors"]);
@@ -213,6 +217,7 @@ public static partial class OsdTools
             _ when KinematicStandard.IsRobotLayout(type) => "Robot",
             _ => "Inherited"
         };
+        changes.StoreBranchRecipes();
         if (editorReady) KinematicTemplateEditor.Validate(doc, id);
         return new(doc, name, type == "SwissLathe2ChannelTemplate" ? fallbackGroup : group ?? fallbackGroup, type, group,
             schema.DescendantsAndSelf().Count(e => e == schema || e.Element("ImageFile") != null ||

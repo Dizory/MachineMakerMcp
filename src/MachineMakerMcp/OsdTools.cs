@@ -13,7 +13,7 @@ public static partial class OsdTools
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static readonly double[] Identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
     private static readonly double[] Gray = [0.6, 0.6, 0.6];
-    private const int FileLimit = 32 * 1024 * 1024;
+    private const int FileLimit = StepWorker.ImageLimit;
     internal static string Hash(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
 
     internal static async Task<byte[]> Snapshot(string path, string? digest, CancellationToken token,

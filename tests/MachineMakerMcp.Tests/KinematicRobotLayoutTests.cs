@@ -5,6 +5,35 @@ namespace MachineMakerMcp.Tests;
 public sealed class KinematicRobotLayoutTests
 {
     [Fact]
+    public void PanelRoundTripUsesOriginalSourcesAcrossCoupledJoints()
+    {
+        var setup = JsonSerializer.SerializeToElement(new
+        {
+            joints = Enumerable.Range(0, 6).Select(i => new
+            {
+                point = new[] { 10 * i, 0, 0 }, direction = new[] { 0, 0, 1 }, min = -180, max = 180
+            }),
+            flange = new { point = new[] { 60, 0, 0 } }
+        });
+        using var layout = JsonDocument.Parse(OsdTools.GenerateRobotLayout("Coupled", setup, "Robot6Axes"));
+        var definition = layout.RootElement.GetProperty("draftArguments").GetProperty("definition");
+        var robotInput = JsonSerializer.SerializeToElement(new
+        {
+            model = "Robot6Axes", couplings = new { j23 = -0.5, j34 = 2, j46 = -1, j56 = 0.25 }
+        });
+        var panel = JsonSerializer.SerializeToElement(new { A1 = 1, A2 = 20, A3 = 30, A4 = 40, A5 = 50, A6 = 60 });
+        using var forward = JsonDocument.Parse(OsdTools.ConvertRobotJointCoordinates(definition, robotInput, panel));
+        var internalPositions = forward.RootElement.GetProperty("positions");
+        Assert.Equal(20, internalPositions.GetProperty("A3").GetDouble());
+        Assert.Equal(100, internalPositions.GetProperty("A4").GetDouble());
+        Assert.Equal(32.5, internalPositions.GetProperty("A6").GetDouble());
+        using var inverse = JsonDocument.Parse(OsdTools.ConvertRobotJointCoordinates(
+            definition, robotInput, internalPositions, "internalToPanel"));
+        foreach (var position in panel.EnumerateObject())
+            Assert.Equal(position.Value.GetDouble(), inverse.RootElement.GetProperty("positions").GetProperty(position.Name).GetDouble());
+    }
+
+    [Fact]
     public void RobotSpecCarriesDownstreamJointsThroughAlignment()
     {
         static object Joint(int x, int z, int[] direction) => new

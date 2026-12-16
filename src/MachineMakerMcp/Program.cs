@@ -71,6 +71,8 @@ builder.Services.AddMcpServer(options =>
         "В audit_machine_files смотрите collisionPairs. В create_kinematic_draft задавайте definition.collisionPairs " +
         "только для согласованных исключений. Не расширяйте их на потомков без явного указания. " +
         "Для автономной работы с OSD начните с inspect_osd_mesh и inspect_osd_snaps. " +
+        "Файл команды ImportGeometries импортируйте через import_geometries_manifest. Несколько OSD с размещениями объединяет group_osd. " +
+        "Для проекта .mma начните с inspect_mma_project. Отдельные модели выдаёт extract_mma_assets. Изменения по id и исходному значению записывает edit_mma_project в новую копию. " +
         "Используйте transform_osd для поворота и переноса без потери привязок, " +
         "export_osd_to_sc и import_sc_to_osd для сетки без плагинов. При возврате неизменённой геометрии " +
         "передавайте originalPath и originalSha256 для сохранения исходных привязок. " +
@@ -88,6 +90,8 @@ builder.Services.AddMcpServer(options =>
         "Последовательного робота задайте через generate_robot_layout. Для согласованных поз робота, рельса и позиционера используйте solve_robot_layout_path, для захвата — generate_parallel_gripper. Для команд панели передайте robotInput в предпросмотр и проверки CH. " +
         "Заменить штатные гнёзда одного револьвера можно через replaceExisting=true. " +
         "Для подвижных копий с общими адресами используйте clone с axes=shared или linkedCopies для одной оси без потомков. " +
+        "Для связанных ветвей используйте linkedBranchCopies, для зависимых свойств — bindValue. Перед сохранением явной схемы вызовите auto_setup_kinematics. Применяйте только выбранные fixIds. В leads.generateDefaults запрашивайте штатные правила подвода и отвода. " +
+        "Для пересчёта суставов используйте convert_robot_joint_coordinates. Калибровка по измеренным точкам доступна через fit_robot_base и fit_robot_tcp_from_points. Для паллетайзера с плоскими звеньями используйте solve_palletizing_wrist_position, для стандартного шестиосевого робота со сферическим запястьем solve_spherical_wrist_robot_pose. " +
         "Маршрут конвейера читайте через inspect_sectional_conveyor, новый комплект создавайте через create_sectional_conveyor. " +
         "Для расчёта положения TCP по замерам используйте calibrate_robot_tcp, для полной рамы с измеренными направлениями — calibrate_robot_tcp_frame. Каталог встроенных профилей TCP доступен через calculate_native_robot_tcp без аргументов. " +
         "Для штатной двухканальной схемы задайте definition.swiss вместо nodes. Для раздельной головки Swiss вызовите generate_split_swiss_layout с settings.mode=manual или independent. " +

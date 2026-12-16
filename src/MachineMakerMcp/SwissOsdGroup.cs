@@ -20,6 +20,14 @@ internal static class SwissOsdGroup
         bool rebaseOrientations, out double[][] translations, out double[][] rotations)
     {
         if (rebaseOrientations && !rebaseTranslations) throw new McpException("SWISS_OSD_TRANSLATIONS_REQUIRED");
+        if (rebaseOrientations && members.Any(HasFreeOrientation))
+        {
+            var grouped = OsdGrouping.Combine(members, null, token);
+            translations = grouped.RelativeMatrices.Select(m => new[] { m[3], m[7], m[11] }).ToArray();
+            rotations = grouped.RelativeMatrices
+                .Select(m => new[] { m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10] }).ToArray();
+            return grouped.Bytes;
+        }
         byte[] first = members[0];
         bool boxed = first[Header] == 6;
         int matrix = boxed ? Header + Box : Header;
@@ -81,6 +89,18 @@ internal static class SwissOsdGroup
             start += target.Length;
         }
         return output;
+    }
+
+    private static bool HasFreeOrientation(byte[] member)
+    {
+        int start = (member[Header] == 6 ? Header + Box : Header) + 1;
+        for (int col = 0; col < 3; col++)
+        for (int row = 0; row < 3; row++)
+        {
+            double value = BinaryPrimitives.ReadDoubleLittleEndian(member.AsSpan(start + (col * 4 + row) * sizeof(double)));
+            if (value is not (-1 or 0 or 1)) return true;
+        }
+        return false;
     }
 
     // A very remote origin can round away the separation of two independently localized

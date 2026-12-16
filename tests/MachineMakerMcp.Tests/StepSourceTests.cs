@@ -17,7 +17,7 @@ public sealed class StepSourceTests : IDisposable
         ENDSEC;
         """;
     private const string Footer = "END-ISO-10303-21;";
-    private const int SourceLimit = 64 * 1024 * 1024;
+    private const int SourceLimit = StepWorker.GeneralSourceLimit;
     private readonly DirectoryInfo folder = Directory.CreateTempSubdirectory("mm-step-source-");
 
     [Fact]

@@ -115,6 +115,7 @@ internal static partial class KinematicStandard
             }).ToArray(),
             settings = AxisSettings.Keys.ToArray(),
             properties = milling ? null : KinematicStandardProperties.Inspect(stock.Machine),
+            propertyMetadata = milling ? null : KinematicStandardProperties.InspectMetadata(stock.Machine),
             canExpand = !milling && !HasScaleConflict(stock.Machine),
             expansionConflicts = IsRobotLayout(id) ? ScaleConflicts(stock.Machine).ToArray() : [],
             geometryRoot = "Schema"

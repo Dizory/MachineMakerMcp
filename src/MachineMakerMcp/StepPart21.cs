@@ -21,7 +21,7 @@ internal static partial class StepPart21
         StepPlacements? placements = null, StepFacets? facets = null)
     {
         token.ThrowIfCancellationRequested();
-        var graph = new StepStructure();
+        var graph = new StepStructure(facets?.Polygons == true);
         var reader = new Reader(bytes, token, graph, placements, facets);
         if (reader.Scan() is null) throw new McpException("STEP_STRUCTURE_FORMAT");
         return graph;
@@ -29,7 +29,7 @@ internal static partial class StepPart21
 
     internal static StepFacets.Result ReadFacets(ReadOnlySpan<byte> bytes, CancellationToken token, bool polygons = false)
     {
-        var placements = new StepPlacements();
+        var placements = new StepPlacements(polygons);
         var facets = new StepFacets(polygons);
         var occurrences = Parse(bytes, token, placements, facets).Expand(token);
         var resolved = placements.Resolve(occurrences, token);
