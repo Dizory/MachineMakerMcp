@@ -119,7 +119,7 @@ public static partial class OsdTools
                     var matrix = SwissHulls.ValidateOsd(bytes, cancellationToken);
                     byte[] ch = await Snapshot(original.Path, original.Hash, cancellationToken, ".ch", limit: ChWorker.ChLimit);
                     ChStream.Summary summary;
-                    try { summary = SwissHulls.Verify(ch, matrix, cancellationToken, preset: null); }
+                    try { summary = SwissHulls.Verify(ch, matrix, cancellationToken, preset: null, editorRoundoff: editorReady); }
                     catch (McpException error) { throw new McpException($"{error.Message}: {nodeId}"); }
                     images.Write(nodeId + ".ch", ch, original.Hash);
                     hulls.Add(new($"Images/{nodeId}.ch", hash, original.Hash, summary));
