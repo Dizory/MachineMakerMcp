@@ -73,6 +73,8 @@ builder.Services.AddMcpServer(options =>
         "Для автономной работы с OSD начните с inspect_osd_mesh и inspect_osd_snaps. " +
         "Файл команды ImportGeometries импортируйте через import_geometries_manifest. Несколько OSD с размещениями объединяет group_osd. " +
         "Создавайте .mmm через create_mmm_mechanism, сборку .mma через create_mma_project. Для чтения механизма начните с inspect_mmm_mechanism. " +
+        "Исходное определение из архивов MCP восстанавливает reopen_archive_definition. После сохранения Swiss из .mma в XML через MM19 примените restore_swiss_archive_settings для возврата утраченных параметров осей. " +
+        "Форматы контроллеров описаны в inspect_robot_controller_formats. Для поиска по настроенному HTTP-каталогу PLM используйте search_plm_postprocessors. " +
         "Проверьте schemeOnly, чтобы сохранить отдельно параметры исходной XML-схемы. Для встроенной компоновки выберите autonomousId из inspect_standard_template. " +
         "Перед правкой копии связанных ветвей в редакторе используйте prepare_linked_editor_roundtrip, после правки — restore_linked_editor_roundtrip. " +
         "Для проекта .mma начните с inspect_mma_project. Отдельные модели выдаёт extract_mma_assets. Изменения по id и исходному значению записывает edit_mma_project в новую копию. " +

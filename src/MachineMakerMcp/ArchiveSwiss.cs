@@ -84,7 +84,7 @@ internal static partial class ArchiveGraph
 
     private static Part NewSwissPart(Unit owner, KinematicNode node) => new(owner, node);
 
-    private static void CompleteSwiss(Unit owner, KinematicTree tree, Dictionary<string, Part> nodes, XDocument xml)
+    private static void CompleteSwiss(Unit owner, KinematicTree tree, Dictionary<string, Part> nodes, XDocument xml, bool subAxial)
     {
         var swiss = (Swiss)owner;
         var dimensions = xml.Root!.Element("SCType")!.Element("MachineDimensions")!;
@@ -131,14 +131,23 @@ internal static partial class ArchiveGraph
 
         swiss.X1TurnBlockNode = ToolBlock(swiss.X1, "LatheTools", "ODTurnToolsBlock", 1, false);
         swiss.X1DriveBlockNode = ToolBlock(swiss.X1, "ODDriveTools", "ODDriveToolsBlock", 1, true);
-        swiss.BTools1BlockNode = ToolBlock(swiss.B, "AxialTools", "MainAxialTools", 1, false);
-        swiss.BTools2BlockNode = Attach(swiss.B, new SwissToolBlock(owner, Holder("SubAxialTools", 2)) { Enabled = false });
+        // AxialTools holds one set of seats. Thickness offsets the editor's
+        // paired preview, so it remains metadata on the Swiss mechanism.
+        swiss.BTools1BlockNode = subAxial
+            ? EmptyAxialBlock("MainAxialTools", 1)
+            : ToolBlock(swiss.B, "AxialTools", "MainAxialTools", 1, false);
+        swiss.BTools2BlockNode = subAxial
+            ? ToolBlock(swiss.B, "AxialTools", "SubAxialTools", 2, false)
+            : EmptyAxialBlock("SubAxialTools", 2);
         swiss.Y2SocketsBlockNode = ToolBlock(swiss.Y2, "CounterTools", "CounterToolsBlock", 2, true);
         swiss.Z2SocketsBlockNode = ToolBlock(swiss.Z2, "SubTools", "SubSpindleTools", 2, true);
         swiss.AxialToolsThickness = (double)dimensions.Element("AxialTools")!.Element("Thickness")!.Attribute("DefaultValue")!;
 
         Part GetOrCreateFixedAxis(string id, Part parent) =>
             nodes.TryGetValue(id, out var axis) ? axis : Attach(parent, new Part(owner, Holder(id, 0)));
+
+        SwissToolBlock EmptyAxialBlock(string id, int channel) =>
+            Attach(swiss.B, new SwissToolBlock(owner, Holder(id, channel)) { Enabled = false });
 
         SwissToolBlock ToolBlock(Part parent, string group, string id, int channel, bool socket)
         {
@@ -148,6 +157,7 @@ internal static partial class ArchiveGraph
                  group == "CounterTools" && !axes.ContainsKey("AxisY2")) && slots.Length != 0)
                 throw new McpException($"MMM_SWISS_TOOLS: {group} requires its authored axis");
 
+            bool reverseAxial = group == "AxialTools" && subAxial;
             var block = Attach(parent, new SwissToolBlock(owner, Holder(id, channel)) { Enabled = slots.Length != 0 });
             foreach (var slot in slots)
             {
@@ -156,6 +166,7 @@ internal static partial class ArchiveGraph
                 double[] origin = group switch
                 {
                     "LatheTools" or "ODDriveTools" => [-y, -z, x],
+                    "AxialTools" when reverseAxial => [-x, -y, z],
                     "AxialTools" => [-y, -x, -z],
                     "SubTools" => [-x, y, -z],
                     _ => [x, y, z]
@@ -170,7 +181,7 @@ internal static partial class ArchiveGraph
                     {
                         XAxisId = axisByAddress["X1"].Id,
                         YAxisId = axisByAddress["Y1"].Id,
-                        ZAxisId = axisByAddress["Z1"].Id
+                        ZAxisId = axisByAddress[reverseAxial ? "Z2" : "Z1"].Id
                     });
                     if (group == "LatheTools")
                         AddApplication(tool, "TLatheCutterHolder", [Use.LatheCutter]);

@@ -34,8 +34,13 @@ public static partial class OsdTools
         RestoreLinkedEditorMetadata(original, check);
         var id = Guid.NewGuid();
         _ = PrepareLocalEditorPlan(check, assets, path, id, editorReady: true);
+        return WriteLinkedEditorProject(path, bytes, Hash(bytes), pins).Project;
+    });
 
-        var project = new LinkedEditorProject(LinkedEditorSchema, Hash(bytes), pins);
+    private static (object Project, StepImageDirectory Directory) WriteLinkedEditorProject(
+        string path, byte[] bytes, string sha256, Dictionary<string, string> pins)
+    {
+        var project = new LinkedEditorProject(LinkedEditorSchema, sha256, pins);
         byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(project, JsonSerializerOptions.Web);
         if (manifest.Length > LinkedProjectLimit) throw LinkedEditorError("PROJECT_LIMIT");
         var dir = StepImageDirectory.CreateKinematicDraft();
@@ -48,9 +53,13 @@ public static partial class OsdTools
             dir.Write(filename, manifest, projectSha256);
         }
         catch { dir.Cleanup(); throw; }
-        return new { schema = LinkedEditorSchema, editorInput = path, projectPath, projectSha256,
-            restoreArguments = new { projectPath, projectSha256 } };
-    });
+        return (new { schema = LinkedEditorSchema, editorInput = path, projectPath, projectSha256,
+            restoreArguments = new { projectPath, projectSha256 } }, dir);
+    }
+
+    private static bool HasLinkedEditorMetadata(XDocument doc) =>
+        doc.Root?.Elements("SCType").SingleOrDefault(e => e.Element("Schema") != null)?.Element("Schema") is { } schema &&
+        TemplateChanges.LinkedEditorComments(schema).Length != 0;
 
     [McpServerTool(Name = "restore_linked_editor_roundtrip", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Вернуть связи и формулы после сохранения копии в MM19. Проверяет конфликт в вычисляемом поле, копии или её параметре. Выпускает отдельный комплект с пересчитанными значениями.")]
@@ -103,8 +112,9 @@ public static partial class OsdTools
 
     internal static void RestoreLinkedEditorMetadata(XDocument original, XDocument edited)
     {
-        var machine = EditorTransferMachine(original);
-        var target = EditorTransferMachine(edited);
+        var machine = LinkedEditorMachine(original);
+        var target = LinkedEditorMachine(edited);
+        if (TemplateXmlType(machine) != TemplateXmlType(target)) throw LinkedEditorError("IDENTITY");
         var schema = EditorTransferChild(machine, "Schema", required: true)!;
         var targetSchema = EditorTransferChild(target, "Schema", required: true)!;
         CheckGuid(machine, target, "GUID");
@@ -124,6 +134,11 @@ public static partial class OsdTools
         editedMetadata.Remove();
         targetSchema.Add(branches, formula);
     }
+
+    private static XElement LinkedEditorMachine(XDocument doc) =>
+        doc.Root?.Name == "SCCollection" &&
+        doc.Root.Elements("SCType").Where(e => e.Element("Schema") != null).Take(2).ToArray() is [var machine]
+            ? machine : throw LinkedEditorError("LAYOUT");
 
     private static bool SameLinkedEditorElement(XElement before, XElement after)
     {

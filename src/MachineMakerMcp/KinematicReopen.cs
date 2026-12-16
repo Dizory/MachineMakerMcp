@@ -92,11 +92,18 @@ public static partial class OsdTools
             if (info.metadataOnly) empty++;
             if (!images.TryAdd(key, new { path = osd.Path, sha256 = osd.Hash, allowEmptyAxis = info.metadataOnly }))
                 throw new McpException("KINEMATIC_TEMPLATE_BINDING: " + key);
+            // MM19 may keep the project filename for CH while renaming the OSD.
+            // Rebuilding only needs the OSD and must never open the old hull.
+            if (rebuildCh)
+            {
+                if (!string.IsNullOrEmpty(ch) && RelativeModel(ch, ".ch") == null)
+                    throw new McpException("KINEMATIC_EDITOR_IMAGE_LINK");
+                continue;
+            }
             if (string.IsNullOrEmpty(ch)) continue;
             if (info.metadataOnly || !string.Equals(Path.ChangeExtension(reference.Replace('\\','/'), ".ch"),
                     ch.Replace('\\','/'), StringComparison.OrdinalIgnoreCase))
                 throw new McpException("KINEMATIC_TEMPLATE_HULL_MISMATCH: " + key);
-            if (rebuildCh) continue;
             var hull = await Open(ch, ".ch");
             SwissHulls.Verify(hull.Data, SwissHulls.ValidateOsd(osd.Data, token), token, preset: null, editorRoundoff: true);
             hulls.Add(key, new { path = hull.Path, sha256 = hull.Hash });

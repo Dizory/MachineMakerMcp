@@ -59,13 +59,20 @@ public static partial class OsdTools
     [McpServerTool(Name = "apply_machine_property_editors", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Записать значения специализированных редакторов в новый комплект явной схемы. properties использует массив {path,value}, где value содержит editor и аргументы выбранного редактора.")]
     public static Task<string> ApplyMachinePropertyEditors(string path, string sourceSha256, JsonElement properties,
-        bool createArchive = false, CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
+        bool createArchive = false, CancellationToken cancellationToken = default) =>
+        ApplyMachinePropertyEditorsCore(path, sourceSha256, properties, createArchive, PlmHttpCatalog.FromEnvironment,
+            cancellationToken);
+
+    internal static Task<string> ApplyMachinePropertyEditorsCore(string path, string sourceSha256, JsonElement properties,
+        bool createArchive, Func<PlmHttpCatalog> createProvider, CancellationToken cancellationToken) =>
+        Run(cancellationToken, async () =>
     {
         if (properties.ValueKind != JsonValueKind.Array || properties.GetArrayLength() is < 1 or > 4)
             throw PropertyEditorError("PROPERTIES");
         var doc = await ReadPropertyEditorDocument(path, sourceSha256, cancellationToken);
         var machine = EditorTransferMachine(doc);
         var changed = new HashSet<string>(StringComparer.Ordinal);
+        PlmHttpCatalog.Artifact? remotePost = null;
         foreach (var request in properties.EnumerateArray())
         {
             var fields = KinematicTree.Fields(request, "properties", "path", "value");
@@ -85,7 +92,12 @@ public static partial class OsdTools
                     break;
                 case (PlmProperty, "PPPLMSelector"):
                     RequireEditorWritable(machine, PostprocessorProperty);
-                    ApplyFileSetting(machine, "postprocessor", await ResolveLocalPlm(value, cancellationToken));
+                    if (value.TryGetProperty("remote", out _))
+                    {
+                        remotePost = await ResolveRemotePlm(value, createProvider, cancellationToken);
+                        ApplyFileSetting(machine, "postprocessor", remotePost.Item.FileName);
+                    }
+                    else ApplyFileSetting(machine, "postprocessor", await ResolveLocalPlm(value, cancellationToken));
                     break;
                 case (WcsProperty, "RobotBaseAxisSelector"):
                     RequireEditorWritable(machine, WcsProperty);
@@ -110,9 +122,26 @@ public static partial class OsdTools
         var assets = await ReadDraftAssets(doc, path, cancellationToken);
         var guid = Guid.NewGuid();
         var (plan, definition) = PrepareLocalEditorPlan(doc, assets, path, guid, editorReady: true);
-        var draft = await WriteKinematicDraft(definition, false, createArchive, 1, true, 1, cancellationToken,
-            prepared: (guid, plan));
-        return new { schema = "mm.property-editor/1", properties = changed, draft };
+        StepImageDirectory? destination = null;
+        try
+        {
+            object? postprocessor = null;
+            Dictionary<string, string>? archiveFiles = null;
+            if (remotePost != null)
+            {
+                destination = StepImageDirectory.CreateKinematicDraft();
+                postprocessor = SavePlmFile(destination, remotePost);
+                archiveFiles = new Dictionary<string, string> { [remotePost.Item.FileName] = remotePost.Item.Sha256 };
+            }
+            var draft = await WriteKinematicDraft(definition, false, createArchive, 1, true, 1, cancellationToken,
+                destination: destination, prepared: (guid, plan), additionalArchiveFiles: archiveFiles);
+            return new { schema = "mm.property-editor/1", properties = changed, draft, postprocessor };
+        }
+        catch
+        {
+            destination?.Cleanup();
+            throw;
+        }
     });
 
     private static async Task<XDocument> ReadPropertyEditorDocument(string path, string sourceSha256, CancellationToken token)
