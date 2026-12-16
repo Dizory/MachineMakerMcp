@@ -97,6 +97,75 @@ public class OsdSurfaceReplacementTests
             }
         }
     }
+    [Fact]
+    public async Task TransfersColorsAcrossRetriangulatedScAndRejectsCrossingColorBoundary()
+    {
+        double[] pose = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        var original = new OsdMesh([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0], [2, 1, 0]],
+            [[0, 1, 2], [0, 2, 3], [1, 4, 5], [1, 5, 2]]);
+        double[] red = [1, 0, 0], blue = [0, 0, 1];
+        byte[] source = OsdMeshWriter.Encode(original, pose, "The CAM", red, default,
+            [red, red, blue, blue], writeWire: false);
+        double[][] shiftedVertices = original.Vertices.Select(p => new[] { p[0], p[1], 0.005 }).ToArray();
+        var changed = new OsdMesh(shiftedVertices, [[1, 4, 2], [4, 5, 2], [0, 1, 3], [1, 2, 3]]);
+        byte[] sc = OsdScContainer.Encode(changed, default);
+        string directory = Directory.CreateTempSubdirectory("osd-color-transfer-").FullName;
+        string? published = null;
+        try
+        {
+            string target = Path.Combine(directory, "source.osd");
+            string replacement = Path.Combine(directory, "replacement.sc");
+            await File.WriteAllBytesAsync(target, source);
+            await File.WriteAllBytesAsync(replacement, sc);
+            using var json = JsonDocument.Parse(await OsdTools.ReplaceSurface(target, OsdTools.Hash(source),
+                replacement, OsdTools.Hash(sc), "osd-local", "mm", colorToleranceMm: 0.01));
+            published = json.RootElement.GetProperty("path").GetString()!;
+            byte[] result = await File.ReadAllBytesAsync(published);
+
+            OsdExchange.Read(result, default, out int offset);
+            var vertexColors = new List<(float R, float G, float B)>();
+            (float R, float G, float B) current = default;
+            for (int i = MachineTools.NextRecord(result, offset); i < result.Length;
+                 i = MachineTools.NextRecord(result, i))
+            {
+                if (result[i] == 4)
+                    current = (BinaryPrimitives.ReadSingleLittleEndian(result.AsSpan(i + 1)),
+                        BinaryPrimitives.ReadSingleLittleEndian(result.AsSpan(i + 5)),
+                        BinaryPrimitives.ReadSingleLittleEndian(result.AsSpan(i + 9)));
+                if (result[i] == 3) vertexColors.Add(current);
+            }
+            Assert.Equal(Enumerable.Repeat((0f, 0f, 1f), 6).Concat(Enumerable.Repeat((1f, 0f, 0f), 6)),
+                vertexColors);
+
+            var crossing = new OsdMesh(original.Vertices, [[0, 4, 3]]);
+            OsdExchange.Read(source, default, out int sourceMatrix);
+            var error = Assert.Throws<ModelContextProtocol.McpException>(() => OsdSurfaceColors.Transfer(source,
+                MachineTools.NextRecord(source, sourceMatrix), crossing, 0.001, default));
+            Assert.Contains("OSD_SURFACE_COLOR_AMBIGUOUS triangleIndex=0", error.Message);
+
+            var striped = new OsdMesh(
+                [[0, 0, 0], [0.205, 0, 0], [0.215, 0, 0], [1, 0, 0],
+                    [0, 1, 0], [0.205, 1, 0], [0.215, 1, 0], [1, 1, 0]],
+                [[0, 1, 4], [1, 5, 4], [1, 2, 5], [2, 6, 5], [2, 3, 6], [3, 7, 6]]);
+            byte[] stripedOsd = OsdMeshWriter.Encode(striped, pose, "The CAM", red, default,
+                [red, red, blue, blue, red, red], writeWire: false);
+            var overStripe = new OsdMesh([[0, 0, 0.0005], [1, 0, 0.0005], [0, 1, 0.0005]], [[0, 1, 2]]);
+            OsdExchange.Read(stripedOsd, default, out int stripedMatrix);
+            var stripeError = Assert.Throws<ModelContextProtocol.McpException>(() => OsdSurfaceColors.Transfer(
+                stripedOsd, MachineTools.NextRecord(stripedOsd, stripedMatrix), overStripe, 0.001, default));
+            Assert.Contains("OSD_SURFACE_COLOR_AMBIGUOUS triangleIndex=0", stripeError.Message);
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+            if (published != null)
+            {
+                File.Delete(published);
+                Directory.Delete(Path.GetDirectoryName(published)!);
+            }
+        }
+    }
+
     private const string FacetedAssembly = """
         ISO-10303-21;
         HEADER;

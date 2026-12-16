@@ -247,7 +247,7 @@ internal static partial class ArchiveGraph
     }
 
     [DataContract(Name = "Robot6Axes", Namespace = Mechanisms, IsReference = true)]
-    private sealed class Arm : Robot
+    private class Arm : Robot
     {
         [DataMember] public Part Joint1 { get => Nodes[1]; set => throw new NotSupportedException(); }
         [DataMember] public Part Joint2 { get => Nodes[2]; set => throw new NotSupportedException(); }

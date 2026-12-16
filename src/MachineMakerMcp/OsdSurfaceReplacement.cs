@@ -10,14 +10,17 @@ public static partial class OsdTools
     [McpServerTool(Name = "replace_osd_surface", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Заменить поверхность OSD сеткой из .sc, .osd или фасетного .step/.stp. Matrix, линии и Snap остаются в системе исходника. " +
         "frame задаёт систему входной сетки: osd-local или osd-placed. Для .sc и STEP подтвердите units=mm. Для STEP с несколькими телами задайте stepPartIndex с нуля. " +
-        "Единый явный цвет исходника переносится автоматически. Для смешанных или неявных цветов " +
-        "укажите triangleColors, по одному RGB на треугольник входной сетки.")]
+        "Цвета исходника переносятся автоматически. Для нескольких цветов используется геометрическое соответствие с colorToleranceMm (по умолчанию 0.001 мм). " +
+        "Для близких параллельных граней учитывается площадь перекрытия. Для ручного назначения используйте triangleColors, по одному RGB на треугольник входной сетки.")]
     public static Task<string> ReplaceSurface(string path, string sourceSha256, string replacementPath,
         string replacementSha256, string frame, string? units = null, double[][]? triangleColors = null,
         int? stepPartIndex = null,
-        CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
+        CancellationToken cancellationToken = default, double? colorToleranceMm = null) => Run(cancellationToken, async () =>
     {
         if (frame is not ("osd-local" or "osd-placed")) throw new McpException("OSD_REPLACEMENT_FRAME");
+        double colorTolerance = colorToleranceMm ?? OsdSurfaceColors.DefaultToleranceMm;
+        if (!(colorTolerance > 0) || !double.IsFinite(colorTolerance * colorTolerance))
+            throw new McpException("OSD_SURFACE_COLOR_TOLERANCE: Specify a positive finite tolerance in millimeters.");
         byte[] source = await Snapshot(path, sourceSha256, cancellationToken);
         var original = OsdExchange.Read(source, cancellationToken, out int matrixOffset);
         if (string.IsNullOrEmpty(replacementPath)) throw new McpException("OSD_PATH");
@@ -81,12 +84,12 @@ public static partial class OsdTools
             }
             mesh = new OsdMesh(vertices, mesh.Triangles);
         }
-        byte[] result = ReplaceSurfaceRecords(source, matrixOffset, original, mesh, triangleColors, cancellationToken);
+        byte[] result = ReplaceSurfaceRecords(source, matrixOffset, original, mesh, triangleColors, colorTolerance, cancellationToken);
         return Result(result, "replace-surface", cancellationToken, sourceSha256, original.snapCount, rebuilt: true);
     });
 
     private static byte[] ReplaceSurfaceRecords(byte[] source, int matrixOffset, OsdExchange.Summary original,
-        OsdMesh mesh, double[][]? triangleColors, CancellationToken token)
+        OsdMesh mesh, double[][]? triangleColors, double colorTolerance, CancellationToken token)
     {
         int start = MachineTools.NextRecord(source, matrixOffset);
         using var output = new MemoryStream();
@@ -105,7 +108,7 @@ public static partial class OsdTools
             if (op == 4) colorOffset = i;
             if (op == 3 && mode >= 4)
             {
-                if (firstSurfaceColor < 0 && original.surfaceVertices > 0 && colorOffset >= 0 && !mixed)
+                if (firstSurfaceColor < 0 && original.surfaceVertices > 0 && colorOffset >= 0)
                     firstSurfaceColor = colorOffset;
                 if (firstSurfaceColor < 0 || colorOffset < 0 || !source.AsSpan(colorOffset, 13).SequenceEqual(
                         source.AsSpan(firstSurfaceColor, 13)))
@@ -120,7 +123,10 @@ public static partial class OsdTools
         }
 
         if (triangleColors == null && (mixed || firstSurfaceColor < 0))
-            throw new McpException("OSD_SURFACE_COLORS_REQUIRED");
+        {
+            if (firstSurfaceColor < 0) throw new McpException("OSD_SURFACE_COLORS_REQUIRED");
+            triangleColors = OsdSurfaceColors.Transfer(source, start, mesh, colorTolerance, token);
+        }
         double[] rgb = triangleColors == null
             ? [ReadCoordinate(source.AsSpan(firstSurfaceColor + 1)), ReadCoordinate(source.AsSpan(firstSurfaceColor + 5)),
                 ReadCoordinate(source.AsSpan(firstSurfaceColor + 9))]

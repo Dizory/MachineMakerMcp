@@ -19,12 +19,13 @@ internal static partial class KinematicStandard
         bool mill = id == "AbstractMillMachine" || IsMillingLayout(id);
         bool wire = id == "AbstractWireEDMMachine";
         bool swiss = id == "SwissLathe2ChannelTemplate";
+        bool lathe = KinematicLatheLayouts.Ids.Contains(id, StringComparer.Ordinal);
         bool robot = id == "AbstractArticulatedRobot" || IsRobotLayout(id) ||
             RobotTcpWorker.ProfileIds.Contains(id, StringComparer.Ordinal);
-        if (!mill && !wire && !swiss && !robot)
+        if (!mill && !wire && !swiss && !robot && !lathe)
             throw new McpException("KINEMATIC_STANDARD_ID");
 
-        string family = robot ? "Robot" : mill ? "Milling" : wire ? "WireEDM" : "Swiss";
+        string family = robot ? "Robot" : mill ? "Milling" : wire ? "WireEDM" : lathe ? "MillTurn" : "Swiss";
         // These are authored defaults for the autonomous contracts. They carry
         // through a derived profile unless the caller overrides the same leaf.
         var defaults = JsonNode.Parse(family switch
@@ -34,18 +35,43 @@ internal static partial class KinematicStandard
             "WireEDM" => """{"toolFrame":{"format":"NormalVector"}}""",
             _ => """{"toolFrame":{"format":"NormalVector"},"localCS":{"degrees":true}}"""
         })!.AsObject();
-        var inherited = parentProfile.HasValue ? ReadSettingsProfile(parentProfile.Value, selection) : defaults;
+        JsonObject? definition = parentProfile is { } saved && IsTemplateProfile(saved)
+            ? ReadTemplateProfile(saved, selection, family)
+            : null;
+        var inherited = defaults;
+        if (definition != null)
+        {
+            if (definition["machineSettings"] is not JsonObject savedSettings)
+                throw new McpException("Expected machineSettings in the autonomous template profile.");
+            inherited = new JsonObject();
+            MergeSettings(inherited, JsonSerializer.SerializeToElement(savedSettings));
+        }
+        else if (parentProfile.HasValue)
+        {
+            inherited = ReadSettingsProfile(parentProfile.Value, selection);
+        }
         var resolved = inherited.DeepClone().AsObject();
         if (properties.HasValue) MergeSettings(resolved, properties.Value);
         string? profile = robot && id != "AbstractArticulatedRobot" ? id : null;
-        JsonObject? definition = null;
+
         JsonElement? robotInput = null;
-        if (robot && setup.HasValue)
+        if (definition != null)
+        {
+            if (setup.HasValue) ApplyTemplateOverlay(definition, setup.Value);
+            if (name != null) definition["name"] = name;
+        }
+        else if (robot && setup.HasValue)
         {
             var generated = JsonSerializer.SerializeToElement(
                 KinematicRobotLayout.Generate(name ?? id, setup.Value, "Internal", profile), AutonomousJson);
             definition = JsonNode.Parse(generated.GetProperty("draftArguments").GetProperty("definition").GetRawText())!.AsObject();
             robotInput = generated.GetProperty("robotInput");
+        }
+        else if (lathe)
+        {
+            var generated = JsonSerializer.SerializeToElement(KinematicLatheLayouts.Generate(id, setup), AutonomousJson);
+            definition = JsonNode.Parse(generated.GetProperty("definition").GetRawText())!.AsObject();
+            if (name != null) definition["name"] = name;
         }
         else if (mill)
         {
@@ -85,6 +111,8 @@ internal static partial class KinematicStandard
             needsMeasuredRobotSetup = robot && definition == null, robotProfile = profile, robotInput,
             inheritedProperties = inherited, effectiveProperties = resolved, definition, sha256,
             settingsProfile = new { schema = AutonomousSettingsSchema, selection, machineSettings = resolved },
+            templateProfile = definition == null ? null : new { schema = AutonomousTemplateSchema, selection,
+                definition = PortableDefinition(definition) },
             draftArguments = definition == null ? null : new { definition }
         };
 
@@ -116,6 +144,11 @@ internal static partial class KinematicStandard
             throw new McpException("Expected autonomous machineSettings as a JSON object.");
         foreach (var group in properties.EnumerateObject())
         {
+            if (group.Name is "chucks" or "coolants" && group.Value.ValueKind == JsonValueKind.Array)
+            {
+                resolved[group.Name] = JsonNode.Parse(group.Value.GetRawText());
+                continue;
+            }
             if (group.Value.ValueKind != JsonValueKind.Object)
                 throw new McpException("Expected an object for machineSettings." + group.Name);
             if (resolved[group.Name] is not JsonObject target)

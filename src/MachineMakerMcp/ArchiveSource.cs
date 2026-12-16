@@ -137,7 +137,11 @@ internal sealed class ArchiveSource
     {
         // ForPreview only parses image metadata. Never open a path from the archive.
         foreach (var image in images.Values) image["path"] = "placeholder.osd";
-        try { return KinematicTree.ForPreview(ArchiveGraph.SchemeInput(JsonSerializer.SerializeToElement(definition), out _)); }
+        try
+        {
+            var input = ArchiveGraph.SchemeInput(JsonSerializer.SerializeToElement(definition), out _);
+            return KinematicTree.ForPreview(KinematicRobotLayout.DrivenFromArchive(input));
+        }
         finally { foreach (var image in images.Values) image.Remove("path"); }
     }
 
@@ -212,7 +216,7 @@ internal sealed partial class AssemblyArchive
         try
         {
             var definition = ExtractSource(source, folder, token);
-            var draft = ArchiveGraph.SchemeInput(definition, out var subAxial);
+            var draft = KinematicRobotLayout.DrivenFromArchive(ArchiveGraph.SchemeInput(definition, out var subAxial));
             _ = KinematicTree.ForPreview(draft);
             var assemblyOnly = new List<string>();
             if (definition.TryGetProperty("swiss", out _) && definition.TryGetProperty("submachines", out _))

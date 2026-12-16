@@ -6,6 +6,41 @@ namespace MachineMakerMcp;
 
 internal static partial class ArchiveGraph
 {
+    // MachineCore dispatches motions by the kind of the master connection. The
+    // linear dispatcher ignores rotary followers, even when Scale is supplied.
+    private static Dictionary<string, KinematicNode> LinkedArchiveDrives(KinematicTree tree)
+    {
+        var byId = tree.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        var links = new Dictionary<string, KinematicNode>(StringComparer.Ordinal);
+        foreach (var node in tree.Nodes)
+        {
+            if (node.Drive is not { } drive) continue;
+            var master = byId[drive.RootId];
+            if (drive.Nonlinear || !double.IsFinite(drive.RootRatio) || master.Drive != null ||
+                master.Address == null || master.Kind == "linear" && node.Kind != "linear")
+                throw new McpException("MMM_LINKED_MOTION: " + node.Id +
+                    ". This linkage requires the XML scheme with an explicit archivePose.");
+            links.Add(node.Id, master);
+        }
+        return links;
+    }
+
+    private static void ApplyLinkedArchiveDrives(Unit owner, Dictionary<string, Part> nodes,
+        Dictionary<string, KinematicNode> links, KinematicTree tree)
+    {
+        foreach (var node in tree.Nodes)
+        {
+            if (!links.TryGetValue(node.Id, out var master)) continue;
+            Part donor = nodes[master.Id], follower = nodes[node.Id];
+            // Keep the follower's image and sockets. Only the motion command is shared.
+            follower.AxisParameters = new(master, donor.AxisParameters!.Id) { Scale = node.XmlScale };
+            if (!owner.m_ClonedNodes.TryGetValue(donor, out var followers))
+                owner.m_ClonedNodes.Add(donor, followers = []);
+            followers.Add(follower);
+            owner.Nodes.Remove(follower);
+        }
+    }
+
     private static Dictionary<string, KinematicNode> NativeArchiveDrives(KinematicTree tree)
     {
         var result = new Dictionary<string, KinematicNode>(StringComparer.Ordinal);

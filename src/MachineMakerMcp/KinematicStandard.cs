@@ -56,7 +56,9 @@ internal static partial class KinematicStandard
             id, selection = "template.standard", inspectBeforeExpansion = true, requiresInstalledDeclarations = true, autonomousId = AutonomousPrefix + id
         }).ToArray(),
         autonomousLayouts = Resources.Keys.Concat(MillingLayouts).Concat(Robots.Keys).Concat(RobotTcpWorker.ProfileIds)
+            .Concat(KinematicLatheLayouts.Ids)
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(id => AutonomousPrefix + id).ToArray(),
+        autonomousTemplateProfiles = new { schema = AutonomousTemplateSchema, input = "parentProfile", output = "templateProfile" },
         autonomousSettingsProfiles = new { schema = AutonomousSettingsSchema, input = "parentProfile", output = "settingsProfile" },
         standaloneRoutes = new
         {
@@ -331,9 +333,9 @@ public static partial class OsdTools
         [Description("Начало страницы полей с нуля при expand=true.")] int offset = 0,
         [Description("Число полей на странице от 1 до 500 при expand=true.")] int limit = 100,
         [Description("Имя экземпляра для Autonomous/ ID.")] string? name = null,
-        [Description("Настройки generate_robot_layout или generate_split_swiss_layout для Autonomous/ ID.")] JsonElement? setup = null,
+        [Description("Настройки генератора робота, токарного станка или Swiss. С parentProfile формата templateProfile это локальные изменения явной схемы.")] JsonElement? setup = null,
         [Description("Переопределения полей machineSettings автономного профиля.")] JsonElement? properties = null,
-        [Description("Снимок settingsProfile из предыдущего ответа для того же Autonomous/ ID.")] JsonElement? parentProfile = null)
+        [Description("Снимок templateProfile или settingsProfile для того же Autonomous/ ID. При templateProfile параметр setup переопределяет поля явного definition.")] JsonElement? parentProfile = null)
     {
         if (offset < 0 || limit is < 1 or > 500) throw new McpException("KINEMATIC_TEMPLATE_PAGE");
         if (id == null && (expand || name != null || setup.HasValue || properties.HasValue || parentProfile.HasValue))

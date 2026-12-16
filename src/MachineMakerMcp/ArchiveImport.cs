@@ -73,6 +73,31 @@ internal sealed partial class AssemblyArchive
         if (version != 2) throw Error("TREE_REQUIRES_V2");
         XElement root = xml.Root!;
         string type = TypeName(root);
+        // The conventional single-axis importer cannot reconstruct unequal clone
+        // scales or a manufacturer's auxiliary joints from an unannotated graph.
+        if ((type is "Robot6AxesHeavyDuty" or "Robot6AxesFlexibleHeavyDuty" or "Palletizing" ||
+             Child(root, "m_ClonedNodes")?.HasElements == true) && files.ContainsKey(ArchiveSource.SchemeEntry(0)))
+        {
+            var source = SourceFor(sha, 0, out _);
+            if (source.CompiledScheme == null) throw Error("SOURCE_SCHEME_MISSING");
+            var extracted = StepImageDirectory.CreateKinematicDraft();
+            try
+            {
+                var authored = ExtractSource(source, extracted, token);
+                var driven = KinematicRobotLayout.DrivenFromArchive(authored);
+                var recovered = KinematicTree.ForPreview(driven);
+                if (!recovered.Nodes.Any(n => n.Image != null)) extracted.Cleanup();
+                return JsonSerializer.Serialize(new
+                {
+                    schema = "mm.mechanism-tree/1", sourceSha256 = digest, mechanismType = type,
+                    sourceNames = recovered.Nodes.ToDictionary(n => n.Id, n => n.Id),
+                    draftArguments = new { definition = driven },
+                    archiveArguments = new { definition = authored, includeScheme = true },
+                    projection = "authoredMechanism", nativeMetadataPreserved = false, editorVerified = false
+                }, Json);
+            }
+            catch { extracted.Cleanup(); throw; }
+        }
         string group = type switch
         {
             "MillingMachine" => "Milling",

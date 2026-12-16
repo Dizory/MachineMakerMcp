@@ -8,6 +8,12 @@ internal static partial class ArchiveGraph
     private static Unit NewRobot(KinematicTree tree, KinematicNode[] parts)
     {
         if (parts.Length == 1) return new Body();
+        if (SpecializedRobot(parts) is { } specialized)
+        {
+            specialized.Name = tree.Name;
+            specialized.Brand = "Generic";
+            return specialized;
+        }
         if (parts[0].Parent != null || parts[0].Kind != "base" ||
             parts.Skip(1).Where((part, i) => !string.Equals(part.Parent, parts[i].Id, StringComparison.OrdinalIgnoreCase) ||
                 part.Kind is not ("fixed" or "rotary" or "linear")).Any())
@@ -30,6 +36,11 @@ internal static partial class ArchiveGraph
         Dictionary<string, byte[]> assets, bool generateCh, ref long remaining, CancellationToken token)
     {
         if (owner is not Robot) return;
+        if (IsSpecializedRobot(owner))
+        {
+            CompleteSpecializedRobot(owner, tree, nodes, assets, generateCh, ref remaining, token);
+            return;
+        }
 
         var chain = tree.Nodes.Where(n => nodes.ContainsKey(n.Id)).ToArray();
         Part mounting = nodes[chain[0].Id];
@@ -112,7 +123,9 @@ internal static partial class ArchiveGraph
         fixedImages.Clear();
     }
 
-    private static Type[] AdditionalRobotTypes() => [typeof(ArchivedCobot7), typeof(ArchivedScara4)];
+    private static Type[] AdditionalRobotTypes() =>
+        [typeof(ArchivedCobot7), typeof(ArchivedScara4), typeof(ArchivedHeavyDuty),
+            typeof(ArchivedFlexibleHeavyDuty), typeof(ArchivedPalletizing)];
 
     [DataContract(Name = "Cobot", Namespace = Mechanisms, IsReference = true)]
     private abstract class ArchivedCobot : Robot;

@@ -15,6 +15,7 @@ public static partial class OsdTools
         var input = ArchiveGraph.SchemeInput(definition, out var subAxial);
         if (subAxial || definition.TryGetProperty("swiss", out _) && definition.TryGetProperty("submachines", out _))
             throw new McpException("MMM_SCHEME_SWISS: use an explicit tree for custom channels or a secondary axial block.");
+        input = KinematicRobotLayout.DrivenFromArchive(input);
         var plan = await PrepareKinematics(input, "MM_" + id.ToString("N"), id, generateCh, token, editorReady: true);
         var draft = JsonSerializer.SerializeToElement(await WriteKinematicDraft(input, generateCh, true,
             generateCh ? 2 : 1, true, 1, token, prepared: (id, plan)), JsonSerializerOptions.Web);
@@ -44,10 +45,13 @@ public static partial class OsdTools
     [McpServerTool(Name = "rebuild_archive_mechanism", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Заново создать один механизм из .mma/.mmm MCP в том же формате вместе с XML и ZIP. axes — изменения по адресам, например {B1:{max:70},B2:{min:0,max:90}}. Доступны min, max, home, design, control, increment, hasBrake. Для сложного привода archivePose меняет фиксированную позу. Остальные механизмы сборки и внешнее размещение не переносятся. index с нуля.")]
     public static async Task<string> RebuildArchiveMechanism(string path, string sourceSha256, CancellationToken cancellationToken,
-        JsonElement? axes = null, JsonElement? archivePose = null, int index = 0, bool? generateCh = null)
+        JsonElement? axes = null, JsonElement? archivePose = null, int index = 0, bool? generateCh = null,
+        [Description("Изменения machineSettings по группам. Поле null убирает переопределение. Массивы заменяются целиком.")] JsonElement? machineSettings = null,
+        [Description("Снять фиксацию archivePose и построить связанные оси, если их допускает граф MM19.")] bool restoreMotion = false)
     {
         var data = await AssemblyArchive.Load(path, cancellationToken, Path.GetExtension(path).Equals(".mmm", StringComparison.OrdinalIgnoreCase));
-        return await data.RebuildSource(sourceSha256, index, axes, archivePose, generateCh, cancellationToken);
+        return await data.RebuildSource(sourceSha256, index, axes, archivePose, generateCh, cancellationToken,
+            machineSettings, restoreMotion);
     }
 }
 
@@ -75,23 +79,27 @@ internal sealed partial class AssemblyArchive
             p.Key.EndsWith(".osd", StringComparison.OrdinalIgnoreCase)).Select(p => p.Value), folder, token);
 
     internal async Task<string> RebuildSource(string sha, int index, JsonElement? axes, JsonElement? archivePose,
-        bool? generateCh, CancellationToken token)
+        bool? generateCh, CancellationToken token, JsonElement? machineSettings = null, bool restoreMotion = false)
     {
+        if (restoreMotion && archivePose.HasValue) throw Error("POSE_CONFLICT");
         var source = SourceFor(sha, index, out _);
         var folder = StepImageDirectory.CreateKinematicDraft();
         try
         {
             var input = ExtractSource(source, folder, token);
+            if (machineSettings.HasValue) input = PatchMachineSettings(input, machineSettings.Value);
             if (axes.HasValue)
             {
                 var tree = KinematicTree.ForPreview(ArchiveGraph.SchemeInput(input, out _));
+                if (ArchiveGraph.IsSpecializedRobot(tree))
+                    tree = KinematicTree.Parse(KinematicRobotLayout.DrivenFromArchive(input));
                 var addresses = tree.Nodes.Where(n => n.Address != null).Select(n => n.Address!).ToArray();
                 var edits = KinematicTree.Fields(axes.Value, "axes", addresses);
                 var draft = JsonNode.Parse(input.GetRawText())!.AsObject();
                 foreach (var (address, edit) in edits.Where(pair => pair.Value.ValueKind != JsonValueKind.Undefined))
                 {
                     var fields = KinematicTree.Fields(edit, "axes." + address, "min", "max", "home", "design",
-                        "control", "increment", "hasBrake");
+                        "control", "increment", "hasBrake", "priority", "order");
                     var node = tree.NativeSwiss ? draft["swiss"]?["axes"]?[address] :
                         draft["nodes"]!.AsArray().SingleOrDefault(n => n?["address"]?.GetValue<string>() == address);
                     if (node == null) throw Error("AXIS_TARGET");
@@ -101,7 +109,7 @@ internal sealed partial class AssemblyArchive
                 input = JsonSerializer.SerializeToElement(draft);
             }
             bool hulls = generateCh ?? files.Keys.Any(k => Asset(Key(k)) && k.EndsWith(".ch", StringComparison.OrdinalIgnoreCase));
-            var pose = archivePose ?? source.FixedPose;
+            var pose = restoreMotion ? null : archivePose ?? source.FixedPose;
             return mechanism
                 ? await OsdTools.CreateMmmMechanism(input, token, hulls, true, pose)
                 : await OsdTools.CreateMmaProject(token, input, generateCh: hulls, includeScheme: true, archivePose: pose);

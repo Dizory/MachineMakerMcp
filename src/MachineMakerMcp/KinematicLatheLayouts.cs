@@ -54,6 +54,8 @@ internal static partial class KinematicLatheLayouts
         "Модели, геометрия патронов и кулачков, а также команды подхода, отвода и передачи заготовки задаются отдельно."
     ];
 
+    internal static IEnumerable<string> Ids => Layouts.Select(layout => layout.Id);
+
     internal static object Generate(string? layoutId, JsonElement? settings)
     {
         const string schema = "mm.lathe-layout/1";
