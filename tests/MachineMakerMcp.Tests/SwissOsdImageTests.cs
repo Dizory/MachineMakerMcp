@@ -698,8 +698,25 @@ public sealed class SwissOsdImageTests
 
     [Theory]
     [InlineData(0.6, -0.8, 0.8, 1)]
-    [InlineData(0, -1, 1, -1)]
     [InlineData(0, -0.9999999999999999, 1, 1)]
+    public void OrientationRebasingAcceptsRigidRotationsWithinTolerance(double cosine, double xy, double yx, double zz)
+    {
+        byte[] first = GroupMember(SourcePose);
+        byte[] second = GroupMember([cosine,xy,0,3, yx,cosine,0,-7, 0,0,zz,11, 0,0,0,1]);
+        var merged = SwissOsdGroup.Combine([first, second], default, true, true, out var offsets, out var rotations);
+        Assert.Equal([cosine,xy,0d, yx,cosine,0d, 0d,0d,zz], rotations[1]);
+        Assert.Equal([0d,0d,0d], offsets[1]);
+        var summary = OsdExchange.Read(merged, default, out _);
+        Assert.Equal(6, summary.surfaceVertices);
+        Assert.Equal(2, summary.snapCount);
+        Assert.Equal(SourcePose, summary.matrixRowMajor);
+    }
+
+    [Theory]
+    [InlineData(0, -1, 1, -1)]
+    [InlineData(0.6, -0.8, 0.8, -1)]
+    [InlineData(0, -0.999, 1, 1)]
+    [InlineData(0.6, -0.7, 0.8, 1)]
     public void OrientationRebasingRejectsUnsupportedRotations(double cosine, double xy, double yx, double zz)
     {
         byte[] first = GroupMember(SourcePose);

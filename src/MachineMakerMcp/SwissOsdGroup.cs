@@ -22,7 +22,10 @@ internal static class SwissOsdGroup
         if (rebaseOrientations && !rebaseTranslations) throw new McpException("SWISS_OSD_TRANSLATIONS_REQUIRED");
         if (rebaseOrientations && members.Any(HasFreeOrientation))
         {
-            var grouped = OsdGrouping.Combine(members, null, token);
+            OsdGrouping.Result grouped;
+            try { grouped = OsdGrouping.Combine(members, null, token); }
+            catch (McpException ex) when (ex.Message is "OSD_GROUP_MATRIX" or "OSD_GROUP_SIZE")
+            { throw new McpException("SWISS_" + ex.Message); }
             translations = grouped.RelativeMatrices.Select(m => new[] { m[3], m[7], m[11] }).ToArray();
             rotations = grouped.RelativeMatrices
                 .Select(m => new[] { m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10] }).ToArray();

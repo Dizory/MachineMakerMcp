@@ -116,7 +116,8 @@ public sealed class MillingFileCheckTests : IDisposable
             "{}", "null", raw.Replace("\"files\":", "\"files\":null,\"files\":"),
             raw.Replace("\"size\":236", "\"size\":1,\"size\":236"), raw.Replace("\"size\":236", "\"size\":true"),
             raw.Replace("\"size\":236", "\"size\":236.0"), raw.Replace("\"size\":236", "\"size\":0"),
-            raw.Replace("\"size\":236", "\"size\":33554433"), raw.Replace("\"path\":", "\"other\":2,\"path\":"),
+            raw.Replace("\"size\":236", $"\"size\":{MillingInventory.ImageLimit + 1}"),
+            raw.Replace("\"path\":", "\"other\":2,\"path\":"),
             raw.Replace("\"files\":", "\"extra\":0,\"files\":"), raw.Replace(row, "null"),
             raw.Replace(row, row + "," + row), raw.Replace("\"sha256\":", "\"sha256\":null,\"wrong\":"),
             raw.Replace("\"files\":", new string(' ', 65536) + "\"files\":")
