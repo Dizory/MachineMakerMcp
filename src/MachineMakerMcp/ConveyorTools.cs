@@ -11,9 +11,10 @@ namespace MachineMakerMcp;
 public static class ConveyorTools
 {
     [McpServerTool(Name = "inspect_sectional_conveyor", ReadOnly = true, Destructive = false, Idempotent = true),
-     Description("Извлечь маршрут из XML одного конвейера без загрузки OSD и MachineCore. Для создания новой версии измените creationArguments и передайте их в create_sectional_conveyor. Не переносит ручные правки геометрии и оформления.")]
+     Description("Извлечь встроенный маршрут из XML статической сборки MCP или прежнего нативного конвейера. " +
+         "Для новой версии измените creationArguments и передайте их в create_sectional_conveyor. Ручные правки OSD и оформления не переносятся.")]
     public static async Task<string> InspectSectionalConveyor(
-        [Description("Локальный XML со встроенным ConveyorDefinition v1.")] string path,
+        [Description("Локальный XML со встроенным определением маршрута ConveyorDefinition v1.")] string path,
         CancellationToken cancellationToken,
         [Description("Ожидаемый SHA-256 файла при повторном обращении.")] string? sourceSha256 = null)
     {
@@ -22,20 +23,7 @@ public static class ConveyorTools
         const string invalid = "CONVEYOR_XML_INVALID";
         try
         {
-            var doc = OsdTools.LoadDraftXml(bytes);
-            static XElement[] Fields(XElement parent, string id) =>
-                parent.Elements("SCType").Where(e => (string?)e.Attribute("ID") == id).ToArray();
-            if (doc.Root?.Name != "SCCollection" ||
-                doc.Root.Elements("SCType").Elements("Schema").Elements("SCType")
-                    .Where(e => Fields(e, "MechanismType") is [var type] &&
-                        (string?)type.Attribute("DefaultValue") == "Conveyor").ToArray() is not [var conveyor] ||
-                Fields(conveyor, "MechanismParameters") is not [var parameters] ||
-                Fields(parameters, "ConveyorDefinition") is not [var payload] ||
-                (string?)payload.Attribute("DefaultValue") is not { Length: > 0 } encoded)
-                throw new McpException(invalid);
-            using var json = JsonDocument.Parse(Convert.FromBase64String(encoded));
-            var job = new ConveyorWorker.Job((string?)conveyor.Attribute("Caption") ?? "Conveyor", json.RootElement);
-            ConveyorWorker.Validate(job);
+            var job = ReadEmbedded(OsdTools.LoadDraftXml(bytes));
             return JsonSerializer.Serialize(new
             {
                 sourceSha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)),
@@ -50,38 +38,43 @@ public static class ConveyorTools
     }
 
     [McpServerTool(Name = "create_sectional_conveyor", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Собрать нативный секционный конвейер MachineMaker из определения маршрута и сохранить новую XML-схему с OSD в изолированном каталоге.")]
-    public static async Task<string> CreateSectionalConveyor(
+     Description("Построить статическую сборку секционного конвейера из маршрута на C# и сохранить XML с OSD. " +
+         "Возвращает creationArguments для повторной правки. Приводы, зоны, датчики, станции, источники и приёмники сохраняются в определении как данные для редактирования.")]
+    public static Task<string> CreateSectionalConveyor(
         [Description("Название конвейера.")] string caption,
-        [Description("Объект ConveyorDefinition v1 с массивами sections, connections, drives, zones, sensors, stations, sources, sinks. Виды секций straightBelt, curvedBelt, inclinedBelt, roller. Размеры в мм, ориентация start.rotation в виде кватерниона [x,y,z,w].")] JsonElement definition,
+        [Description("Объект ConveyorDefinition v1 с массивами sections, connections, drives, zones, sensors, stations, sources, sinks. " +
+            "Виды секций straightBelt, curvedBelt, inclinedBelt, roller. Размеры в мм. Ориентация start.rotation — горизонтальный кватернион [x,y,z,w]; " +
+            "при единичном кватернионе маршрут идёт по +Y. Соединения требуют совпадения положения, направления и ширины.")] JsonElement definition,
         CancellationToken cancellationToken)
     {
-        var job = new ConveyorWorker.Job(caption, definition);
-        try { ConveyorWorker.Validate(job); }
-        catch (InvalidDataException) { throw new McpException(ConveyorWorker.InputError); }
-
-        return await DraftProcess.Run(false, job, TimeSpan.FromSeconds(90), cancellationToken, (text, workspace, token) =>
+        try
         {
-            token.ThrowIfCancellationRequested();
-            var result = JsonSerializer.Deserialize<ConveyorWorker.Receipt>(text);
-            if (result == null || result.Id.Length != 35 || !result.Id.StartsWith("MM_", StringComparison.Ordinal) ||
-                !Guid.TryParseExact(result.Id[3..], "N", out _) ||
-                result.Version is not ("19.0.0.5" or "20.0.1.7") || result.Images.Length == 0 ||
-                result.Images.Any(name => !name.EndsWith(".osd", StringComparison.Ordinal) ||
-                    !Guid.TryParseExact(name[..^4], "D", out _)))
-                throw new McpException("CONVEYOR_READBACK_FAILED");
+            var result = ConveyorWorker.Build(new(caption, definition), cancellationToken);
+            return Task.FromResult(JsonSerializer.Serialize(result, JsonSerializerOptions.Web));
+        }
+        catch (InvalidDataException ex) { throw new McpException(ex.Message); }
+    }
 
-            string directory = Path.Combine(workspace, result.Id);
-            string xml = Path.Combine(directory, result.Id + ".xml");
-            if (!File.Exists(xml) || result.Images.Any(name => !File.Exists(Path.Combine(directory, "Images", name))))
-                throw new McpException("CONVEYOR_READBACK_FAILED");
-            return Task.FromResult(JsonSerializer.Serialize(new
-            {
-                directory, xml, result.Id, editorVersion = result.Version, sectionCount = result.Sections,
-                images = result.Images, xmlSha256 = result.XmlSha256, readBack = true,
-                readBackScope = "definitionAndRebuiltGeometry", geometryRebuilt = true,
-                editorVerified = false, motionChecked = false
-            }, JsonSerializerOptions.Web));
-        });
+    internal static ConveyorWorker.Job ReadEmbedded(XDocument doc)
+    {
+        const string invalid = "CONVEYOR_XML_INVALID";
+        if (doc.Root?.Name != "SCCollection") throw new InvalidDataException(invalid);
+        var matches = new List<(XElement Owner, XElement Payload)>();
+        foreach (var node in doc.Root.Elements("SCType").Elements("Schema").Elements("SCType"))
+        {
+            matches.AddRange(Fields(node, ConveyorWorker.PayloadId).Select(value => (node, value)));
+            if (Fields(node, "MechanismType") is [var type] && (string?)type.Attribute("DefaultValue") == "Conveyor" &&
+                Fields(node, "MechanismParameters") is [var parameters])
+                matches.AddRange(Fields(parameters, "ConveyorDefinition").Select(value => (node, value)));
+        }
+        if (matches.Count != 1 || (string?)matches[0].Payload.Attribute("DefaultValue") is not { Length: > 0 } encoded)
+            throw new InvalidDataException(invalid);
+        using var json = JsonDocument.Parse(Convert.FromBase64String(encoded));
+        var job = new ConveyorWorker.Job((string?)matches[0].Owner.Attribute("Caption") ?? "Conveyor", json.RootElement.Clone());
+        ConveyorWorker.Validate(job);
+        return job;
+
+        static XElement[] Fields(XElement parent, string id) =>
+            parent.Elements("SCType").Where(e => (string?)e.Attribute("ID") == id).ToArray();
     }
 }

@@ -8,7 +8,7 @@ namespace MachineMakerMcp;
 public static partial class OsdTools
 {
     [McpServerTool(Name = "create_swiss_osd_draft", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Записать временный Swiss Type A (X2 - Y) через MachineCore и повторно прочитать его. " +
+     Description("Автономно записать временный Swiss Type A (X2 - Y) и проверить сохранённый XML. " +
         "Только контрольный пакет из двух OSD с привязками Snap. Те же аргументы, что у preview_swiss_osd_package. " +
         "Файлы в assembly-zero, мм. Гнёзда 7 и 11. Без проверки в редакторе и CAM.")]
     public static async Task<string> CreateSwissOsdDraft(
@@ -37,7 +37,7 @@ public static partial class OsdTools
 
 internal static class SwissOsdDraft
 {
-    // Only the synthetic pair built in verify_swiss_osd_package.py can reach MachineCore.
+    // This profile accepts only the pinned synthetic pair.
     internal const string ManifestPin = "2307f7ff420a7622164a48dac3d5c30d8f9ff786e06e589b083f01e374c27932";
     private const string ProfileError = "SWISS_DRAFT_PROFILE";
     private static readonly SwissTools.StepPart[] Parts =

@@ -14,7 +14,8 @@ public static partial class OsdTools
     public static Task<string> PreviewKinematicTemplate(
         [Description("Объект definition с template из inspect_kinematic_template или inspect_standard_template и правками create_kinematic_draft. Для наследуемых схем нужен expand. Имя необязательно, images и hulls игнорируются.")] JsonElement definition,
         [Description("Координаты по адресам, например {\"X\":12,\"B\":30}. Остальные параметры берутся из InitialValue или нуля. У направляющих робота без ParameterName метка previewOnlyAddress=true означает локальную координату предпросмотра. Для записи внешней оси используйте bindRail.")] JsonElement? positions = null,
-        CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
+        CancellationToken cancellationToken = default,
+        [Description(RobotInputContract)] JsonElement? robotInput = null) => Run(cancellationToken, async () =>
     {
         if (definition.ValueKind != JsonValueKind.Object || !definition.TryGetProperty("template", out _) ||
             definition.TryGetProperty("swiss", out _))
@@ -22,9 +23,7 @@ public static partial class OsdTools
         var plan = await PrepareKinematics(definition, "Preview", Guid.Empty, false, cancellationToken, framesOnly: true);
         if (plan.XmlType != "AbstractMachine") throw PreviewError("use an expanded template");
         var machine = plan.Doc.Root!.Elements("SCType").Single(e => e.Element("Schema") != null);
-        if (KinematicAssembly.Describe(machine) is Dictionary<string, bool> flags && flags.ContainsValue(true))
-            throw PreviewError("native robot joint couplings");
-        return new TemplateFrames(machine, cancellationToken).Solve(plan, positions);
+        return new TemplateFrames(machine, cancellationToken).Solve(plan, positions, robotInput);
     });
 
     private static McpException PreviewError(string detail) => new("KINEMATIC_TEMPLATE_PREVIEW: " + detail);
@@ -40,7 +39,7 @@ public static partial class OsdTools
         private readonly ILookup<string, XElement> parameters =
             TemplateChild(machine, "MachineStateParameters").Elements().ToLookup(KinematicCollisions.Id);
 
-        public object Solve(KinematicPlan plan, JsonElement? positions)
+        private void ReadFrames()
         {
             if (Child(machine, "MachineDimensions") is { } sizes)
                 foreach (var size in sizes.Elements().Where(s => !s.HasElements && s.Attribute("DefaultValueExpression") == null))
@@ -52,10 +51,25 @@ public static partial class OsdTools
             Visit(schema, null, "Schema", true, 0);
             if (schema.Descendants().Count(IsBranchElement) != nodes.Count - 1)
                 throw PreviewError("unsupported nested node");
+        }
+
+        internal (Dictionary<string,double> Commands, object? Report) CommandsForPose(JsonElement? positions, JsonElement? robotInput, bool path = false)
+        {
+            var flags = KinematicAssembly.Describe(machine) as Dictionary<string, bool> ?? [];
+            if (flags.ContainsValue(true) && robotInput == null)
+                throw PreviewError("native robot joint couplings require robotInput.model or Internal");
+            if (nodes.Count == 0) ReadFrames();
             var commands = KinematicPoses.ReadPositions(positions, axes);
             foreach (var (address, axis) in axes)
                 if (commands.TryAdd(address, axis.Home) && (axis.Home < axis.Min || axis.Home > axis.Max))
                     throw PreviewError("InitialValue outside limits, specify a position for " + address);
+            return (commands, robotInput == null ? null : ConvertRobotInput(robotInput.Value, commands, flags, path));
+        }
+
+        public object Solve(KinematicPlan plan, JsonElement? positions, JsonElement? robotInput)
+        {
+            var (commands, robotJointConversion) = CommandsForPose(positions, robotInput);
+            var schema = TemplateChild(machine, "Schema");
             var frames = new Dictionary<XElement, double[]>();
             var result = new List<object>(nodes.Count);
             foreach (var (source, node, path, active) in nodes)
@@ -84,7 +98,7 @@ public static partial class OsdTools
             {
                 plan.Name, plan.Group, scope = "xmlNodeFrames", units = "mm", angleUnits = "deg",
                 matrixLayout = "rowMajor", vectorConvention = "column", axisPositions = commands,
-                bakedImageFrames = plan.Transforms,
+                bakedImageFrames = plan.Transforms, robotJointConversion,
                 nodes = result, addedDrives = new { plan.RequiresExternalCoordination, plan.NonlinearDrives }
             };
         }

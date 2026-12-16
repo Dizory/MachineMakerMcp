@@ -6,8 +6,8 @@ namespace MachineMakerMcp.Tests;
 
 public sealed class KinematicEditorTests
 {
-    [SwissNativeFact]
-    public Task ReopensEditsAndSavesNewMachine() => SwissNativeServer.Run(async call =>
+    [Fact]
+    public Task RoundTripsStandaloneDraftXml() => SwissNativeServer.Run(async call =>
     {
         var request = JsonNode.Parse("""
           {"definition":{"name":"Проверка X","nodes":[
@@ -18,17 +18,26 @@ public sealed class KinematicEditorTests
           ]},"editorReady":true}
           """)!;
         var result = await call("create_kinematic_draft", request);
-        Assert.True(result["machineCoreVerified"]!.GetValue<bool>());
+        Assert.False(result["machineCoreVerified"]!.GetValue<bool>());
         Assert.False(result["editorVerified"]!.GetValue<bool>());
-        Assert.True(result["editorRoundTrip"]!["contentHashVerified"]!.GetValue<bool>());
+        Assert.False(result["editorRoundTrip"]!["contentHashVerified"]!.GetValue<bool>());
+        Assert.Equal("standaloneXml", (string?)result["editorRoundTrip"]!["scope"]);
+        Assert.Equal(5, (int)result["editorRoundTrip"]!["restoredNodes"]!);
         var xml = XDocument.Load(result["path"]!.GetValue<string>());
         Assert.Equal("Проверка X", (string?)xml.Root!.Element("SCType")!.Attribute("Caption"));
         Assert.Equal("X", (string?)Assert.Single(xml.Descendants("Address")).Attribute("DefaultValue"));
-        Assert.Single(xml.Descendants("SCType"), x => (string?)x.Attribute("ID") == "SchemeContentHash");
+        var axis = Assert.Single(xml.Descendants("SCType"), e => (string?)e.Attribute("ID") == "AxisX");
+        Assert.Equal("Schema", axis.Parent!.Name.LocalName);
+        Assert.Contains(axis.Elements("SCType"), e => (string?)e.Attribute("ID") == "Head");
+        var wrapper = Assert.Single(xml.Descendants("SCType"), e => (string?)e.Attribute("ID") == "TableWorkpieceWrapper");
+        Assert.Equal("Table", (string?)wrapper.Element("SCType")!.Attribute("ID"));
+        Assert.Equal("-50", (string?)Assert.Single(xml.Descendants("Min")).Attribute("DefaultValue"));
+        Assert.Equal("100", (string?)Assert.Single(xml.Descendants("Max")).Attribute("DefaultValue"));
+        Assert.DoesNotContain(xml.Descendants("SCType"), x => (string?)x.Attribute("ID") == "SchemeContentHash");
     });
 
-    [SwissNativeFact]
-    public Task ImportsTemplateAndWritesFreshEditorMetadata() => SwissNativeServer.Run(async call =>
+    [Fact]
+    public Task ImportsTemplateAndRemovesStaleEditorMetadata() => SwissNativeServer.Run(async call =>
     {
         var source = await call("create_kinematic_draft", JsonNode.Parse("""
             {"definition":{"name":"Template","nodes":[
@@ -61,14 +70,14 @@ public sealed class KinematicEditorTests
                 ["axes"] = JsonNode.Parse("""[{"id":"AxisXPos","min":-25}]""")
             }
         });
-        Assert.True(result["machineCoreVerified"]!.GetValue<bool>());
+        Assert.False(result["machineCoreVerified"]!.GetValue<bool>());
         var saved = XDocument.Load(result["path"]!.GetValue<string>());
         var savedMachine = saved.Root!.Element("SCType")!;
         Assert.Equal("Restored template", (string?)savedMachine.Attribute("Caption"));
         Assert.Equal("-25", (string?)Assert.Single(savedMachine.Descendants("Min")).Attribute("DefaultValue"));
-        Assert.NotEqual("0.0.0.0", (string?)Assert.Single(savedMachine.Elements("SCType"),
-            e => (string?)e.Attribute("ID") == "MachineMakerVersion").Attribute("DefaultValue"));
-        Assert.NotEqual("obsolete", (string?)Assert.Single(saved.Root.Elements("SCType"),
-            e => (string?)e.Attribute("ID") == "SchemeContentHash").Attribute("DefaultValue"));
+        Assert.DoesNotContain(savedMachine.Descendants("SCType"), e => (string?)e.Attribute("ID") == "MachineMakerVersion");
+        Assert.DoesNotContain(saved.Root.Elements("SCType"), e => (string?)e.Attribute("ID") == "SchemeContentHash");
+        Assert.Equal("X", (string?)Assert.Single(savedMachine.Descendants("Address")).Attribute("DefaultValue"));
+        Assert.Equal("100", (string?)Assert.Single(savedMachine.Descendants("Max")).Attribute("DefaultValue"));
     });
 }

@@ -304,6 +304,26 @@ public sealed class StepFacetTests : IDisposable
 
     private static int[] ReadIds(JsonElement list) => list.EnumerateArray().Select(value => value.GetInt32()).ToArray();
 
+    [Fact]
+    public async Task BuiltInExportRecordsPlacedOccurrencesInMillimeters()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (path, pin) = await WriteSource(Source);
+        File.Move(path, Path.Combine(folder.FullName, "pair.step"));
+        string output = Path.Combine(folder.FullName, "export");
+        StepStandalone.Export(Encoding.UTF8.GetBytes(Source), output);
+        var bytes = StepWorker.BuildManifest(folder.FullName, "builtin", pin, general: true);
+        var manifest = AssemblyTools.CheckStepManifest(bytes, confirmed: true);
+        Assert.Equal(2, manifest.Images.Count);
+        Assert.Equal(5, manifest.Nodes);
+        var first = File.ReadAllBytes(Path.Combine(output, manifest.Occurrences[0].Model));
+        var mesh = OsdExchange.Read(first, default, out _);
+        Assert.NotNull(mesh.min);
+        Assert.NotNull(mesh.max);
+        Assert.Equal(-18d, mesh.min[0], 5);
+        Assert.Equal(50d, mesh.max[2], 5);
+    }
+
     private async Task<(string Path, string Digest)> WriteSource(string source)
     {
         var bytes = Encoding.UTF8.GetBytes(source);

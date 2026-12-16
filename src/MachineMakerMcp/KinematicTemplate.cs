@@ -163,7 +163,7 @@ public static partial class OsdTools
         machine.Elements().Where(e => KinematicCollisions.Id(e) == "MachineMakerVersion").Remove();
         machine.Elements("Image").Remove();
         root.Descendants("SCType").Where(e => (string?)e.Attribute("ID") == "CADFiles").Remove();
-        var changes = new TemplateChanges(machine, schema, state);
+        var changes = new TemplateChanges(machine, schema, state, guid);
         if (fields["drawingDimensions"].ValueKind != JsonValueKind.Undefined)
             KinematicDrawing.Apply(schema, JsonSerializer.SerializeToElement(Array.Empty<int>()));
         changes.Apply(fields["edits"]);
@@ -172,7 +172,7 @@ public static partial class OsdTools
         KinematicEquipmentSelections.Apply(schema, fields["equipmentSelections"]);
         var (bindings, hulls) = framesOnly
             ? (new Dictionary<string, KinematicImage>(), new Dictionary<string, (string Path, string Hash)>())
-            : BindTemplateGeometry(root, schema, fields, type, folder, generateCh, changes.ReusedImages);
+            : BindTemplateGeometry(root, schema, fields, type, folder, generateCh, changes);
         ApplyTemplateDimensions(machine, fields["machineDimensions"]);
         ApplyTemplateHolders(schema, fields["holders"]);
         ApplyTemplateSubmachines(machine, schema, fields["submachines"]);
@@ -201,6 +201,7 @@ public static partial class OsdTools
                     throw new McpException("KINEMATIC_TEMPLATE_CLONE: a baked frame is referenced outside the image set");
             }
         }
+        foreach (var (key, matrix) in changes.MountedFrames) changes.BakedFrames.Add(key, matrix);
         string? group = (string?)machine.Element("Group")?.Attribute("DefaultValue");
         string fallbackGroup = type switch
         {
@@ -224,7 +225,7 @@ public static partial class OsdTools
 
     private static (Dictionary<string, KinematicImage>, Dictionary<string, (string Path, string Hash)>)
         BindTemplateGeometry(XElement root, XElement schema, Dictionary<string, JsonElement> fields,
-            string type, string folder, bool generateCh, IReadOnlyDictionary<string, string> reusedImages)
+            string type, string folder, bool generateCh, TemplateChanges changes)
     {
         // Never follow paths in a template. Only the caller's pinned local bindings are opened.
         if (fields["images"].ValueKind != JsonValueKind.Object) throw new McpException("KINEMATIC_TEMPLATE_IMAGES");
@@ -240,6 +241,10 @@ public static partial class OsdTools
         }
         if (type == "AbstractMachine" && (folder.Length == 0 || fields["template"].TryGetProperty("baseSha256", out _)))
             KinematicStandard.BindMillingImages(schema, fields["images"]);
+        foreach (var (key, image) in changes.MountedImages)
+            if (!available.Add(key) || !bindings.TryAdd(key, image))
+                throw new McpException("KINEMATIC_TEMPLATE_IMAGE: duplicate mounted binding " + key);
+        var reusedImages = changes.ReusedImages;
         if (reusedImages.Count > 0)
         {
             var targets = schema.Descendants("ImageFile").Select(e => KinematicCollisions.Id(e.Parent!))
@@ -260,7 +265,7 @@ public static partial class OsdTools
             foreach (var item in fields["hulls"].EnumerateObject())
             {
                 var pin = KinematicTree.Fields(item.Value, "hulls." + item.Name, "path", "sha256");
-                if (!bindings.ContainsKey(item.Name) || !hulls.TryAdd(item.Name,
+                if (changes.MountedImages.ContainsKey(item.Name) || !bindings.ContainsKey(item.Name) || !hulls.TryAdd(item.Name,
                     (KinematicTree.ReadText(pin["path"], "hulls.path"),
                      KinematicTree.ReadText(pin["sha256"], "hulls.sha256").ToLowerInvariant())))
                     throw new McpException("KINEMATIC_TEMPLATE_HULL: " + item.Name);

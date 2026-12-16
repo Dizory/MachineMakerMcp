@@ -14,7 +14,7 @@ public static partial class OsdTools
     [McpServerTool(Name = "check_swiss_ch_pair", ReadOnly = true, Destructive = false, Idempotent = true),
      Description("Swiss Type A (X2 - Y). Проверить по CH ожидаемый зазор и пересечение AxisX1 и AxisB " +
         "при двух заданных углах ручной B. Две статические позы в X1, без CAM и проверки траектории. " +
-        "Хеши XML, OSD и CH возьмите из audit_machine_files. Требуются CHMaker v1 с матрицами OSD.")]
+        "Хеши XML, OSD и CH возьмите из audit_machine_files. Требуются оболочки в формате CH v1 с матрицами OSD.")]
     public static Task<string> CheckSwissChPair(
         [Description("Локальный XML комплекта Swiss с относительными ссылками OSD и CH.")] string path,
         [Description("SHA-256 XML в нижнем регистре.")] string sourceSha256,

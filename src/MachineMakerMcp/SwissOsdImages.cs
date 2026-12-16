@@ -69,8 +69,8 @@ public static partial class OsdTools
 
     [McpServerTool(Name = "assemble_swiss_osd_package", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Собрать временный Swiss Type A (X2 - Y) из двух частей головки, с возможностью добавить " +
-        "модели шпинделей, основания и линейных осей. Для XML задайте MM19_HOME и MM_CAM_EXE от одной установки. " +
-        "MachineCore создаёт и читает каркас с контрольными моделями. Ваши модели размещаются отдельно в C#. " +
+        "модели шпинделей, основания и линейных осей. Встроенный генератор записывает и проверяет XML. " +
+        "Ваши модели сохраняются в локальных системах узлов. " +
         "Поле auditArguments содержит стартовые параметры audit_machine_files при наличии тел. " +
         "Если у X1 и B есть поверхности, передайте headAuditArguments в audit_machine_files для проверки " +
         "при 0°, начальном угле B и 90° без повторов. Таблица expectedAxes передаётся при уникальных axis. " +
@@ -106,8 +106,8 @@ public static partial class OsdTools
             "Массив {role,min,max}. Диапазон включает 0, Home и Design остаются нулевыми. " +
             "Обе границы должны точно сохраняться в Single и XML. Для сравнения отдельно задайте expectedAxes.")]
         JsonElement? linearLimitsMm = null,
-        [Description("Создать в Images оболочки CH для всех моделей с поверхностями через локальный " +
-            "CHMaker pmLow. Пустые оси сохраняются без CH. Проверяются файлы и матрицы, без симуляции.")]
+        [Description("Создать в Images оболочки CH для всех моделей с поверхностями через встроенный " +
+            "генератор CH. Пустые оси сохраняются без CH. Проверяются файлы и матрицы, без симуляции.")]
         bool generateCh = false,
         [Description("Позиция смены инструмента в мм {x1,z1,z2} в пределах ходов. " +
             "Без параметра остаются значения шаблона. Траектория смены не проверяется.")]
@@ -241,8 +241,7 @@ public static partial class OsdTools
                     await SwissHulls.Generate(subfolder!, chStems, placed, cancellationToken);
                 var inventory = await SwissOutput.Verify(output.Path, frame.Id, frame.Guid, frame.ReadBack.EditorVersion,
                     frame.Initial, frame.Design, frame.Center, frame.Thickness, placed, cancellationToken, frame.Holders,
-                    includeSpindles, roles, chStems, hulls);
-                // Unlike the native writer, this path must not round even the last bit of Matrix.
+                    includeSpindles, roles, chStems, hulls, builtIn: true);
                 if (inventory.Files.Single(f => f.Path == xml).Sha256 != frame.XmlSha256 ||
                     images.Any(image => inventory.Files.Single(f => f.Path == image.Model).Sha256 != image.Sha256) ||
                     spindles.Concat(nodes).Any(s => inventory.Files.Single(f =>
@@ -269,9 +268,11 @@ public static partial class OsdTools
                     skeleton = new
                     {
                         manifestSha256 = SwissOsdDraft.ManifestPin, frame.XmlSha256,
-                        machineCoreVerified = true, frame.ReadBack.KinematicChains, frame.ReadBack.HolderReadback,
+                        source = SwissNative.BuiltIn, xmlReadbackVerified = true, machineCoreVerified = false,
+                        frame.ReadBack.KinematicChains, frame.ReadBack.HolderReadback,
                         frame.ReadBack.X1ToBaseAtReadback
                     },
+                    source = SwissNative.BuiltIn, xmlReadbackVerified = true,
                     machineCoreVerified = false, editorVerified = false, camVerified = false,
                     motionChecked = false, chChecked = false
                 };
@@ -279,7 +280,7 @@ public static partial class OsdTools
                     ? SwissToolChange.Template.OutsideLimits(frame.ReadBack.KinematicChains!) : [];
                 if (hulls == null && toolChangeMm == null && warnings.Length == 0 &&
                     comparison == null && !includeSpindles && nodes.Length == 0 &&
-                    frame.ReadBack.HomeCoreSha256 == null) return result;
+                    !SwissHomeFrame.Confirmed(frame.ReadBack)) return result;
                 var response = JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web)!.AsObject();
                 AddSwissHomePose(response, frame.ReadBack, spec);
                 if (toolChangeMm.HasValue) response["toolChangeMm"] = JsonNode.Parse(toolChangeMm.Value.GetRawText());

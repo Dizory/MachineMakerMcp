@@ -1,0 +1,19 @@
+[package]
+name = "mm-step-geometry"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+solidcore = { path = "../../artifacts/step-0d753a903ace19a2d8c0ddee6f98d845df70b223/solidcore/crates/solidcore" }
+solidcore-step = { path = "../../artifacts/step-0d753a903ace19a2d8c0ddee6f98d845df70b223/solidcore/crates/solidcore-step" }
+solidcore-tess = { path = "../../artifacts/step-0d753a903ace19a2d8c0ddee6f98d845df70b223/solidcore/crates/solidcore-tess" }
+solidcore-record = { path = "../../artifacts/step-0d753a903ace19a2d8c0ddee6f98d845df70b223/solidcore/crates/solidcore-record" }
+solidcore-convert = { path = "../../artifacts/step-0d753a903ace19a2d8c0ddee6f98d845df70b223/solidcore/crates/solidcore-convert" }
+solidcore-ops = { path = "../../artifacts/step-0d753a903ace19a2d8c0ddee6f98d845df70b223/solidcore/crates/solidcore-ops" }
+serde_json = "1"
+
+[profile.release]
+opt-level = 2
+strip = "symbols"
+panic = "abort"

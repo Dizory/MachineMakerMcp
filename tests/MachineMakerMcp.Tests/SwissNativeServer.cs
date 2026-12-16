@@ -5,15 +5,6 @@ using ModelContextProtocol.Protocol;
 
 namespace MachineMakerMcp.Tests;
 
-internal sealed class SwissNativeFactAttribute : FactAttribute
-{
-    public SwissNativeFactAttribute()
-    {
-        if (Environment.GetEnvironmentVariable("MM_TEST_SWISS_NATIVE") != "1")
-            Skip = "Set MM_TEST_SWISS_NATIVE=1, MM19_HOME and MM_CAM_EXE to test installed MachineCore.";
-    }
-}
-
 internal static class SwissNativeServer
 {
     internal delegate Task<JsonNode> CallTool(string name, JsonNode args);
@@ -22,12 +13,12 @@ internal static class SwissNativeServer
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var token = timeout.Token;
-        var folder = Directory.CreateTempSubdirectory("mm-native-swiss-");
+        var folder = Directory.CreateTempSubdirectory("mm-standalone-tests-");
         try
         {
             await using var client = await McpClient.CreateAsync(new StdioClientTransport(new()
             {
-                Name = "Swiss native", Command = "dotnet", Arguments = [typeof(OsdTools).Assembly.Location],
+                Name = "MachineMaker MCP standalone", Command = "dotnet", Arguments = [typeof(OsdTools).Assembly.Location],
                 WorkingDirectory = folder.FullName,
                 EnvironmentVariables = new Dictionary<string, string?>
                 {

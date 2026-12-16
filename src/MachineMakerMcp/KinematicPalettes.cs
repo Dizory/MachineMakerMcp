@@ -23,26 +23,16 @@ internal static class KinematicPalettes
 
     internal static Palette[] Load()
     {
-        try
+        // Independent, portable colour schemes. The same names work for different machine groups.
+        static Palette Theme(Mode mode, string name, float[] baseColor, float[] accent, float[] panel)
+            => new(name, mode, baseColor, accent, panel, [baseColor, panel, accent, panel, panel, accent, accent],
+                [panel, panel, accent], baseColor, [accent, panel, accent]);
+        return new[] { Mode.Robot, Mode.Milling, Mode.LatheMilling }.SelectMany(mode => new[]
         {
-            string path = LocalSnapshot.LocalPath(Path.Combine(MachineTools.Root, "MachineMaker_Data", "Skins.settings"), Error + "_PATH");
-            using var stream = File.OpenRead(path);
-            if ((File.GetAttributes(stream.SafeFileHandle) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-                throw new McpException(Error + "_PATH");
-            if (stream.Length is < 1 or > MaxBytes) throw new McpException(Error + "_FORMAT");
-            var bytes = new byte[(int)stream.Length];
-            stream.ReadExactly(bytes);
-            if (stream.ReadByte() != -1) throw new McpException(Error + "_READ_FAILED");
-            return Parse(bytes);
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            throw new McpException(Error + "_NOT_FOUND");
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            throw new McpException(Error + "_READ_FAILED");
-        }
+            Theme(mode, "Graphite", [.17f,.20f,.24f], [.95f,.48f,.10f], [.68f,.71f,.73f]),
+            Theme(mode, "Marine", [.12f,.25f,.37f], [.05f,.58f,.64f], [.83f,.86f,.87f]),
+            Theme(mode, "Steel", [.27f,.32f,.38f], [.24f,.46f,.74f], [.74f,.79f,.84f])
+        }).ToArray();
     }
 
     internal static Palette[] Parse(ReadOnlyMemory<byte> bytes)
@@ -124,7 +114,7 @@ internal static class KinematicPalettes
 public static partial class OsdTools
 {
     [McpServerTool(Name = "list_visual_palettes", ReadOnly = true, Destructive = false, Idempotent = true),
-     Description("Прочитать названия палитр MachineMaker 19 из локальных настроек оформления. Используйте имя в visual.palette.")]
+     Description("Показать встроенные палитры MCP. Используйте имя в visual.palette.")]
     public static string ListVisualPalettes() => JsonSerializer.Serialize(new
     {
         palettes = KinematicPalettes.Load().Select(palette => new

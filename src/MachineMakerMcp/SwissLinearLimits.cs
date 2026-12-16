@@ -14,6 +14,9 @@ internal sealed class SwissLinearLimits
 
     internal bool IncludesY2 => ranges.Any(row => row.Role == "Y2");
 
+    internal (double Min, double Max) OrDefault(string role, double min, double max) =>
+        ranges.SingleOrDefault(range => range.Role == role) is { } range ? (range.Min, range.Max) : (min, max);
+
     internal static SwissLinearLimits Parse(JsonElement? input)
     {
         const string invalid = "SWISS_LINEAR_LIMITS_INVALID";

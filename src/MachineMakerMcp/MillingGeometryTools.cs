@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Xml;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
@@ -8,75 +10,134 @@ namespace MachineMakerMcp;
 public static partial class OsdTools
 {
     [McpServerTool(Name = "generate_milling_geometry", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Сгенерировать или пересчитать параметрическую геометрию штатной фрезерной компоновки MachineMaker. " +
-         "Возвращает OSD, итоговые размеры деталей и draftArguments для create_kinematic_draft. " +
-         "Каждый вызов создаёт новый временный комплект. Нет входных путей или плагинов. " +
-         "Ходы осей, обработка и столкновения этим инструментом не проверяются.")]
-    public static async Task<string> GenerateMillingGeometry(
+     Description("Сгенерировать или пересчитать упрощённую геометрию одной из 12 фрезерных компоновок. " +
+         "Автономно создаёт OSD, итоговые размеры и draftArguments с явным деревом для create_kinematic_draft. " +
+         "Каждый вызов создаёт новый временный комплект. Ходы осей, обработка и столкновения этим инструментом не проверяются.")]
+    public static Task<string> GenerateMillingGeometry(
         [Description("Имя нового станка.")] string name,
         [Description("ID из millingLayouts в ответе inspect_standard_template без id, например MillMachine_3d_Z_Tool_YX_Workpiece.")]
         string layout,
         [Description("Размеры в мм по ID детали, например {table:{width:500,length:1000,height:60},spindle:{diameter:120,length:90}}. " +
-            "Диапазон 1–100000 мм. Пропущенные размеры берутся из штатных правил. Для пересчёта передайте нужные размеры заново.")]
+            "Диапазон 1–100000 мм. Пропущенные размеры берутся из профиля компоновки. Для пересчёта передайте нужные размеры заново.")]
         JsonElement? dimensions = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        Run(cancellationToken, () =>
+            Task.FromResult(MillingGeometryGeneration.Publish(name, layout, dimensions, cancellationToken)));
+}
+
+internal static class MillingGeometryGeneration
+{
+    internal sealed record Model(string Id, string NodeId, string Owner, byte[] Bytes, OsdExchange.Summary Osd);
+
+    internal sealed record Plan(JsonObject Definition, Model[] Models,
+        Dictionary<string, Dictionary<string, double>> Dimensions);
+
+    internal static Plan Prepare(string name, string layoutId, JsonElement? input, CancellationToken token)
     {
-        var job = new MillingGeometryWorker.Job(name, layout, dimensions);
-        MillingGeometryWorker.CheckInput(job);
-        var result = await DraftProcess.Run(false, job, TimeSpan.FromSeconds(60), cancellationToken,
-            (text, folder, token) => ReadMillingGeometry(job, text, folder, token));
-        return JsonSerializer.Serialize(result, JsonSerializerOptions.Web);
+        token.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 120)
+            throw new McpException("MILLING_GEOMETRY_INPUT");
+        try { XmlConvert.VerifyXmlChars(name); }
+        catch (XmlException) { throw new McpException("MILLING_GEOMETRY_INPUT"); }
+
+        var layout = MillingGeometryProfile.Find(layoutId);
+        var dimensions = MillingGeometryProfile.ReadDimensions(input, layout);
+        var definition = MillingGeometryKinematics.Build(name, layout);
+        var poses = MillingGeometryKinematics.DesignPoses(definition);
+        var models = new List<Model>();
+        foreach (var part in layout.Parts)
+        {
+            token.ThrowIfCancellationRequested();
+            var size = dimensions[part.Id];
+            string owner = part.Owner switch { "Tool" => "ToolMount", "Workpiece" => "WPNode", _ => part.Owner };
+            byte[] raw = BuildModel(part, size, token);
+            double z = MillingGeometryProfile.Height(part.Z, dimensions);
+            var (sin, cos) = Math.SinCos(part.RotationZ * (Math.PI / 180));
+            double[] local =
+            [
+                cos, -sin, 0, part.X,
+                sin, cos, 0, part.Y,
+                0, 0, 1, z,
+                0, 0, 0, 1
+            ];
+            var world = KinematicPoses.Multiply(poses[part.Frame], local);
+            var pose = KinematicPoses.Multiply(MillingGeometryKinematics.Inverse(poses[owner]), world);
+            byte[] bytes = OsdRigid.SetPose(raw, pose, token);
+            models.Add(new(part.Id, "Geometry_" + part.Id, owner, bytes, OsdExchange.Read(bytes, token, out _)));
+        }
+        return new(definition, models.ToArray(), dimensions);
     }
 
-    private static async Task<object> ReadMillingGeometry(MillingGeometryWorker.Job job, string text,
-        string folder, CancellationToken token)
+    internal static object Publish(string name, string layout, JsonElement? input, CancellationToken token)
     {
+        var plan = Prepare(name, layout, input, token);
+        var nodes = plan.Definition["nodes"]!.AsArray();
+        var directory = StepImageDirectory.CreateKinematicDraft();
+        StepImageDirectory? images = null;
         try
         {
-            var receipt = JsonSerializer.Deserialize<MillingGeometryWorker.Receipt>(text, JsonSerializerOptions.Web);
-            if (receipt?.Parts is not { Length: >= 1 and <= MillingGeometryProfile.MaxParts } parts ||
-                receipt.MachineCoreVersion is not ("19.0.0.5" or "20.0.1.7"))
-                throw new InvalidDataException();
-            string path = Path.Combine(folder, MillingGeometryWorker.XmlName);
-            var xml = await Snapshot(path, receipt.XmlSha256, token, ".xml", limit: LinksXmlLimit);
-            var doc = LoadDraftXml(xml);
-            var schema = doc.Root?.Elements("SCType").SingleOrDefault(e => e.Element("Schema") != null)?.Element("Schema")
-                ?? throw new InvalidDataException();
+            images = directory.CreateImagesFolder();
             var models = new List<object>();
-            var bindings = new Dictionary<string, object>(StringComparer.Ordinal);
-            foreach (var part in parts)
+            foreach (var model in plan.Models)
             {
-                if (!MillingGeometryProfile.IsPartId(part.Id) || part.NodeId != "Geometry_" + part.Id)
-                    throw new InvalidDataException();
-                var target = schema.Descendants().SingleOrDefault(e => IsBranchElement(e) &&
-                    KinematicCollisions.Id(e) == part.NodeId);
-                if (target?.Parent == null || KinematicCollisions.Id(target.Parent) != part.ParentId)
-                    throw new InvalidDataException();
-                string modelPath = Path.Combine(folder, "Images", part.NodeId + ".osd");
-                var bytes = await Snapshot(modelPath, part.Sha256, token);
-                var osd = OsdExchange.Read(bytes, token, out _);
-                if (osd.metadataOnly || osd.surfaceVertices < 3 || !AssemblyTools.IsRigid(osd.matrixRowMajor) ||
-                    !bindings.TryAdd(part.NodeId, new { path = modelPath, part.Sha256 }))
-                    throw new InvalidDataException();
-                models.Add(new { part.Id, part.NodeId, part.ParentId, path = modelPath, part.Sha256,
-                    part.Dimensions, osd.surfaceVertices, osd.snapCount, osd.min, osd.max });
+                token.ThrowIfCancellationRequested();
+                string file = model.NodeId + ".osd";
+                string path = Path.Combine(images.Path, file);
+                var osd = model.Osd;
+                images.Write(file, model.Bytes, osd.sha256);
+                nodes.Add(new JsonObject
+                {
+                    ["id"] = model.NodeId, ["parent"] = model.Owner, ["kind"] = "fixed",
+                    ["image"] = new JsonObject { ["path"] = path, ["sha256"] = osd.sha256 }
+                });
+                models.Add(new
+                {
+                    model.Id, model.NodeId, parentId = model.Owner == "Base" ? "Schema" : model.Owner,
+                    ownerId = model.Owner, path, osd.sha256, dimensions = plan.Dimensions[model.Id],
+                    osd.surfaceVertices, osd.snapCount, osd.min, osd.max
+                });
             }
-            var definition = JsonSerializer.SerializeToElement(new
-            {
-                job.Name, template = new { path, sha256 = receipt.XmlSha256 }, images = bindings
-            }, JsonSerializerOptions.Web);
-            var draft = await PrepareKinematics(definition, "MM_GeometryValidation", Guid.Empty, false, token);
-            if (draft.Bindings.Count != parts.Length) throw new InvalidDataException();
+
+            var definition = JsonSerializer.SerializeToElement(plan.Definition);
+            _ = KinematicTree.ForPreview(definition);
+            token.ThrowIfCancellationRequested();
             return new
             {
-                schema = "mm.milling-geometry/1", job.Layout, units = "mm", folder,
-                receipt.MachineCoreVersion, models, dimensions = parts.ToDictionary(p => p.Id, p => p.Dimensions),
-                draftArguments = new { definition }, camVerified = false, motionChecked = false, chChecked = false
+                schema = "mm.milling-geometry/1", layout, units = "mm", folder = directory.Path,
+                profile = "standalone", geometry = "simplified", machineCoreVersion = (string?)null,
+                models, dimensions = plan.Dimensions, draftArguments = new { definition },
+                nativeVerified = false, camVerified = false, motionChecked = false, chChecked = false
             };
         }
-        catch (Exception ex) when (ex is McpException or InvalidDataException or InvalidOperationException or JsonException)
+        catch
         {
-            throw new McpException(MillingGeometryWorker.OutputError);
+            images?.Cleanup();
+            directory.Cleanup();
+            throw;
         }
+    }
+
+    private static byte[] BuildModel(MillingGeometryProfile.Part part, Dictionary<string, double> size,
+        CancellationToken token)
+    {
+        var mesh = new KinematicSolidMesh();
+        if (part.Cylinder)
+        {
+            mesh.Sleeve(size["diameter"] / 2, 0, size["length"]);
+        }
+        else
+        {
+            double height = size["height"];
+            mesh.Box([0, 0, part.Top ? -height / 2 : height / 2], [size["length"], size["width"], height]);
+        }
+        double[] color = part.Owner switch
+        {
+            "Base" => [0.35, 0.37, 0.40],
+            "Tool" => [0.59, 0.68, 0.75],
+            "Workpiece" => [0.72, 0.55, 0.45],
+            "AxisA" or "AxisB" or "AxisC" => [0.71, 0.65, 0.48],
+            _ => [0.55, 0.63, 0.53]
+        };
+        return mesh.Encode(color, token);
     }
 }

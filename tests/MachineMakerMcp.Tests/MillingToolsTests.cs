@@ -14,7 +14,7 @@ public class MillingToolsTests
     }
 
     [Fact]
-    public async Task DraftRequiresCamConfigurationAndDoesNotAcceptOutputPath()
+    public async Task DraftValidatesInputWithoutCamAndDoesNotAcceptOutputPath()
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await using var client = await McpClient.CreateAsync(new StdioClientTransport(new()
@@ -45,7 +45,7 @@ public class MillingToolsTests
             new Dictionary<string, object?> { ["path"] = "case.mm.json", ["layout"] = empty, ["poses"] = empty },
             cancellationToken: limit.Token);
         Assert.True(result.IsError);
-        Assert.Contains("CAM_PATH_REQUIRED", result.Content.OfType<TextContentBlock>().Single().Text);
+        Assert.Contains("MILLING_INPUT_REJECTED", result.Content.OfType<TextContentBlock>().Single().Text);
         Assert.Contains(await client.ListToolsAsync(cancellationToken: limit.Token), t => t.Name == tool.Name);
     }
 }

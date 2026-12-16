@@ -3,62 +3,6 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using MachineMakerMcp;
 
-if (args is ["--robot-tcp-worker"])
-{
-    try { await RobotTcpWorker.Run(); }
-    catch (Exception ex) when (ex is not OutOfMemoryException)
-    {
-        Console.Error.WriteLine(RobotTcpWorker.ErrorCode(ex.Message));
-        Environment.ExitCode = 1;
-    }
-    return;
-}
-
-if (args is ["--conveyor-worker"])
-{
-    try { await ConveyorWorker.Run(); }
-    catch (Exception ex) when (ex is not OutOfMemoryException)
-    {
-        Console.Error.WriteLine(ConveyorWorker.ErrorCode(ex.Message));
-        Environment.ExitCode = 1;
-    }
-    return;
-}
-
-if (args is ["--milling-geometry-worker"])
-{
-    try { await MillingGeometryWorker.Run(); }
-    catch (Exception ex) when (ex is not OutOfMemoryException)
-    {
-        Console.Error.WriteLine(MillingGeometryWorker.ErrorCode(ex.Message));
-        Environment.ExitCode = 1;
-    }
-    return;
-}
-
-if (args is ["--kinematic-editor-worker"])
-{
-    try { await KinematicEditor.Run(); }
-    catch (Exception ex) when (ex is not OutOfMemoryException)
-    {
-        Console.Error.WriteLine(KinematicEditor.ErrorCode(ex.Message));
-        Environment.ExitCode = 1;
-    }
-    return;
-}
-
-if (args is ["--ch-worker"])
-{
-    try { await ChWorker.Run(); }
-    catch (Exception ex) when (ex is not OutOfMemoryException)
-    {
-        Console.Error.WriteLine(ex is InvalidDataException e &&
-            e.Message is ChWorker.InstallationError or ChWorker.InputError ? e.Message : ChWorker.GenerationError);
-        Environment.ExitCode = 1;
-    }
-    return;
-}
-
 if (args is ["--step-worker" or "--step-osd-worker", var version, var digest])
 {
     Environment.ExitCode = StepWorker.Run(version, digest, args[0] == "--step-osd-worker");
@@ -139,12 +83,15 @@ builder.Services.AddMcpServer(options =>
         "тот же definition в create_kinematic_draft. STEP даёт геометрию, связи осей задаются отдельно. " +
         "Токарный станок по размерам создавайте через generate_lathe_geometry, ряды гнёзд через generate_turret_rows. " +
         "Для подвижных кулачков задайте dimensions.jawTravel. Для отдельного патрона используйте generate_lathe_chuck. " +
+        "Для инструментальной плиты используйте generate_tool_block, для стола с люлькой generate_workpiece_positioner. " +
+        "Для монтажа ветви с OSD в копию XML завершите edits операцией mount с parent и branch. " +
+        "Последовательного робота задайте через generate_robot_layout. Для команд панели передайте robotInput в предпросмотр и проверки CH. " +
         "Заменить штатные гнёзда одного револьвера можно через replaceExisting=true. " +
         "Для подвижных копий с общими адресами используйте clone с axes=shared или linkedCopies для одной оси без потомков. " +
         "Маршрут конвейера читайте через inspect_sectional_conveyor, новый комплект создавайте через create_sectional_conveyor. " +
-        "Для расчёта положения TCP по замерам используйте calibrate_robot_tcp. Каталог профилей ядра доступен через calculate_native_robot_tcp без аргументов. " +
+        "Для расчёта положения TCP по замерам используйте calibrate_robot_tcp. Каталог встроенных профилей TCP доступен через calculate_native_robot_tcp без аргументов. " +
         "Для штатной двухканальной схемы задайте definition.swiss вместо nodes. Для револьвера задайте stations, " +
-        "для съёмного узла equipment, для ведомой оси drive. При editorReady=true сохраните новую схему или копию автономного шаблона через MachineCore. " +
+        "для съёмного узла equipment, для ведомой оси drive. При editorReady=true MCP повторно читает XML и проверяет его структуру без запуска редактора. " +
         "Для копии существующей схемы используйте inspect_kinematic_template. Для штатной компоновки используйте inspect_standard_template. " +
         "Проверьте позу явного XML после правок в preview_kinematic_template. Для смены активной оснастки задайте equipmentSelections. " +
         "Передайте полученный template и привязки images в create_kinematic_draft. Явное дерево меняйте через definition.edits, каналы через submachines. " +

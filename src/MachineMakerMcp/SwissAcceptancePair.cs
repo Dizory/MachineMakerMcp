@@ -14,6 +14,9 @@ internal sealed record SwissAcceptancePair(string Path, string SourceSha256, ChP
     // MachineMaker19-Research/tools/verify_swiss_split_ch.py, IMAGE_SET.
     private const string ImageSet = "5d953d4b668cbfeaa4cf3982bfd95efad829f357de8de8d3e3a45309fe1ffaa5";
 
+    // Full 10 OSD + 10 CH inventory of the built-in Type A control generator.
+    private const string StandaloneImageSet = "dee75f39e27dd6e75128085506b2ffc5bb931e531854850ffd6d156daa0d70a8";
+
     internal static void AddToResponse(JsonObject response, string xmlPath, MillingInventory inventory,
         JsonElement request)
     {
@@ -24,7 +27,8 @@ internal sealed record SwissAcceptancePair(string Path, string SourceSha256, ChP
             response["controlChPairUnavailable"] = "axis_comparison_missing";
         else if (!matches)
             response["controlChPairUnavailable"] = "axis_mismatch";
-        else if (FromInventory(xmlPath, inventory, ImageSet) is { } pair)
+        else if ((FromInventory(xmlPath, inventory, StandaloneImageSet) ??
+                  FromInventory(xmlPath, inventory, ImageSet)) is { } pair)
             response["controlChPairArguments"] = JsonSerializer.SerializeToNode(pair, JsonSerializerOptions.Web);
         else
             response["controlChPairUnavailable"] = "image_set_mismatch";

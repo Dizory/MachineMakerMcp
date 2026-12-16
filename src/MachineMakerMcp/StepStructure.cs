@@ -31,10 +31,12 @@ internal sealed class StepStructure
         definitions.Add(id, new Definition(formation, context));
     }
 
-    internal void AddUsage(int id, int parent, int child)
+    private readonly Dictionary<int, string?> names = [];
+    internal void AddUsage(int id, int parent, int child, string? name = null)
     {
         if (usages.Count == MaxStructureItems) throw new McpException("STEP_STRUCTURE_LIMIT");
         usages.Add(new Usage(id, parent, child));
+        names.Add(id, name);
     }
 
     internal string Serialize(string sourceSha256, CancellationToken token)
@@ -110,7 +112,7 @@ internal sealed class StepStructure
 
             var children = childrenByDefinition[id];
             bool leaf = children.Count == 0;
-            occurrences.Add(new Occurrence(path[..depth], id, leaf));
+            occurrences.Add(new Occurrence(path[..depth], id, leaf) { Name = depth == 0 ? "Assembly" : names[path[depth-1]] });
 
             foreach (Usage usage in children)
             {
@@ -123,5 +125,8 @@ internal sealed class StepStructure
 
     private readonly record struct Definition(int Formation, int Context);
     private readonly record struct Usage(int Id, int Parent, int Child);
-    internal sealed record Occurrence(int[] Path, int DefinitionId, bool Leaf);
+    internal sealed record Occurrence(int[] Path, int DefinitionId, bool Leaf)
+    {
+        internal string? Name { get; init; }
+    }
 }

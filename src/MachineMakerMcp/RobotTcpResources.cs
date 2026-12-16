@@ -2,67 +2,144 @@ namespace MachineMakerMcp;
 
 internal static partial class RobotTcpWorker
 {
-    // Digests of MM19 installation TextAssets used to resolve exact template IDs.
-    private static readonly Dictionary<string, string> Pins = new(StringComparer.Ordinal)
+    internal enum NativeRotation { Ordered, Quaternion, RotationVector, NegativeRotationVector }
+
+    internal sealed record NativeProfile(string Template, string Brand, string Format, string[] RotationFields,
+        PoseRules? Rules, string MappingStatus = "Behaviour", NativeRotation Mode = NativeRotation.Ordered)
     {
-        ["FairinoTemplate"] = "c97ec330384c35f18d628e579f2350954cc316deaa4a69bc9e9243242e8b492c",
-        ["ManutecTemplate"] = "9e788a386a5fe9c5a5fb6fc91dd9efbba52c753213266f09cec0109f92f44584",
-        ["Cobot6AxesTemplate"] = "7c0d415cc35ff577aa54d032b10f5b6254caec80da31aeecaae9e2e8cfe6bf57",
-        ["EidosTemplate"] = "8748b7f7f14139054578278235a8c3579d65b5fbc5d384324d00c9848d07d4bf",
-        ["IIMTTemplate"] = "d1fa135acc4bc067161404ce80b99d51c4c16e59996785bfc400378356645618",
-        ["ComauTemplate"] = "096586d9b74b025b465a9152cb148efc52921cebaf72ae75e6fe4edceb53799f",
-        ["StaubliTemplate"] = "60b6abad10ed8c3a43ede8559ae035e77e2064af955dd2775af30e507bcc2a55",
-        ["EpsonTemplate"] = "d50f4f8c8e0d77ae638cfb49f059a287b239074dd3e6484478cfa4de00e34f9e",
-        ["AnninTemplate"] = "324c9af26e50658e00116ea99b357c336bfea9e325f7ba41b65560fadbebcc0d",
-        ["AbstractMachine"] = "43e269ce38267d009eeb571fbd093d9ee4e075881cd2a0b4ac7ce09bdcc44dc7",
-        ["EVSTemplate"] = "028b92eee45f7dc4e037a8e03ca056c0a739b7a3d325c84369daca4072c30809",
-        ["TechmanTemplate"] = "0cc5fe300bb755cd462c8184abe643b2df95d5cf7969fbe88ea65dab7b7f12aa",
-        ["PanasonicTemplate"] = "123f592d302338d6c8452294f41c72bdc5b2a0f446aeb1f773fe89fd93876339",
-        ["MokaTemplate"] = "594dd4187a87dfd33978e5b24b660667ed05939cde06fe10bd73aa2563349423",
-        ["EverTemplate"] = "11ae8226acdfe5a47339332275802341e69e07652b05f03720810e1da80dc9ca",
-        ["JakaTemplate"] = "295aaaba1f719b25a6972531e60b505e09321437a3b31c4661edc9e14949cd41",
-        ["FanucTemplate"] = "f15225d1d56902cdffe2f2c8f90b749070ed76bcc17af0db069bab35dd091035",
-        ["uFactoryTemplate"] = "44d3380112efe11998492547da1b48e5172f43247b6183120a5642d1b34802a6",
-        ["KawasakiTemplate"] = "f4d03c8043516bc87899d37c718edf1563aaaa444a5f53cdc363fa41b2ddf53b",
-        ["MotomanTemplate"] = "b0caf75473f2287b532555fc4a830a86e59d795c7ffab5db4953d1f52f65232c",
-        ["OmronTemplate"] = "a540ecebd73e805361446891bdd29f1290a0a3f15ce9d84ec20f4e98ba675b3a",
-        ["DeltaTemplate"] = "b6ae92b89832c9518dd1aefe2014f6737e7563dcc484d7ad12e0212fbc63b1c5",
-        ["HyundaiTemplate"] = "9c217cd5f995d2a1305db0f04285d8f0e3e9cfce445b41d1979b8510392f7170",
-        ["NewkerTemplate"] = "535ea7817870d5392abcfc35d0eccea50723422dbfb61241c6712b7b3c3bbd13",
-        ["DensoTemplate"] = "bf4aab96ed5c4a900199bc4867b3ebd5f3f4169e0c88463f37efcb0d50b0c9f5",
-        ["AbbTemplate"] = "df587fd4700a0555260076ce07857f435080ab7cbab25d33e20484c41db263b5",
-        ["Robot6AxesTemplate"] = "7530e0907aac45ad16f84df7e3dfe5ff34cfe19960209460849e9cbaa3359997",
-        ["SunLiFiaTemplate"] = "0856f3ad96dbfa9259a2bd4ea92966d2eb9dac3f5e553617d92012f0147f9bc6",
-        ["Scara4AxesTemplate"] = "02c8f093c4a8103741fe35f1d34c0e0fa5442114ae683e24eb758d60c9535bcf",
-        ["JHYTemplate"] = "6c015782b607a11ed36631fe6bef4826e2c5c04c1239dff196289153098eeeea",
-        ["CRPTemplate"] = "b45b914a01206ea20dc113059d7c3491a3e47e425cf0e1652561e4ce3da80330",
-        ["OTCDaihenTemplate"] = "6b557109418d0353bb2475aec761d554df9d25874b2eeb2338cc7c64f7ad2faf",
-        ["AITRONTemplate"] = "57692dd38e639596af8078717755b7f972054784a7b3e7cd935fc2853df370aa",
-        ["UniversalTemplate"] = "25bcfafa512f1a4a96bc0f84c150dd6a9c5fd21f2516df66d74f39aec5479a6b",
-        ["SiasunTemplate"] = "f868929207c0ec1b46937d361daa7af22f82dc085659afdeed26404f036cbf48",
-        ["CloosTemplate"] = "d796f1c6e98afbee4075035c04df117c343b1748b40d13bb3efffd82ad3280ba",
-        ["ROKAETemplate"] = "abac16aa7aa11ef3eb34363226c76378b47428ddd04931608d3de33d800a5f64",
-        ["KukaTemplate"] = "6f82bea948a04c0835ab65eb98a4fe8f60aacbda6c6488a978f48523caabdc75",
-        ["DobotTemplate"] = "c2cef8ec378f4cd773c3b4d4df4bf94d14a04f405191de08d819cfdbfe8998b3",
-        ["RegalTemplate"] = "c34a0f455ba2fa8aa04edbd1172108829c5cf4b1f9ec85a8cc7d6b1976df738f",
-        ["ChaifuTemplate"] = "e42da8bc241e68445ad2352524b45aa3d5144a9356de83f7a897299c5a857575",
-        ["Cobot7AxesTemplate"] = "f5941fc35b004fff46389475e0b18e85609bd9cab6dfe66aaa4a98849fa34229",
-        ["MitsubishiTemplate"] = "12df60e2646baad9325300caabffa4a8bd75430200c9b957239c9ee35046fa93",
-        ["HiwinTemplate"] = "160f76a3f8fbe12d82e77bae8f9edc753947c967baf6c78ed9d355f085cad803",
-        ["TurinTemplate"] = "21b331e941554c577d4b34f8d7d20498290280e600d910c91b17d592c22ef9ab",
-        ["AIMTemplate"] = "c6c8339e1e78ab4e958729f3f36c5cc78a6f69613d6835334e88ef032fc86fa3",
-        ["ToshibaTemplate"] = "0f9752f09bd627265cc15af26b929fcc47222a2ffc1268c674a20b3082d022ee",
-        ["HSRTemplate"] = "3dccb73cc91ae309ab300f4d2941cf550f66e8efb281f7460af3873726b7d8d3",
-        ["BorunteTemplate"] = "31ad0e535af984849d964ef0577ed1d038e61529f06b830dd9796427df202120",
-        ["AutonoxTemplate"] = "aa416b21e1dae11e3ae2bf182bfd4edd637c69a916e5b8b62ce3cee44f8741ba",
-        ["LNCTemplate"] = "14917b1b546a474d15fb3df83c969f54264a6a531e4b99ad93fe91c0c212752e",
-        ["TormachTemplate"] = "3dd7f4909213fa151c7bd7d87207b71c57c5c145290d9aeef1427a1351e57892",
-        ["EfortTemplate"] = "01f570f1174548513a695b1a4b467f4e83b84776a351dc3e63083bdae91f7dd9",
-        ["HansTemplate"] = "1ba5ba2944099c759daaaba49169fddadd46a073e6aa8c10e50ced1b54f1841f",
-        ["DoosanTemplate"] = "415c8a49e25d5e1269f022de49463126a484edab7f503d6d9880805b4af91506",
-        ["MABITemplate"] = "90b2892fe6ef074f909890122c56b54bd06fb1fe8b1962a64db2a8cc25380395",
-        ["BaykalTemplate"] = "b93cbc12535eabbd8fccad0a7248c23b577b2ada3759ca8942920938714a83b0",
-        ["PalletizingTemplate"] = "babe81e53ca532a836d1e4cc88ebe4e107e7007a4445718e46ff2700a1ef04d3",
-        ["NachiTemplate"] = "182adcb815890231a47f1de063af3b3530c1789dc7aaa8a34d7b27220aff6eec",
-    };
+        internal string RotationUnits => Format switch
+        {
+            "Quaternion" => "quaternion",
+            "AxisAngleRad" => "rad",
+            _ => "deg"
+        };
+    }
+
+    // Axis and field numbers start at 1 for X/Y/Z and the first three panel fields.
+    // The sign selects direction. A zero length-axis selects the orientation-specific default.
+    internal sealed record PoseRules(int[] Position, (int Axis, int Field)[] Turns, double[] AdditionalRotation,
+        int TemplateLengthAxis = 3, int DefaultLengthAxis = -3, int TurnedLengthAxis = -3,
+        bool OrientationFirst = false, bool LengthBeforeRotation = false, bool ApplyAdditionalToVisual = true,
+        double[]? Pivot = null);
+
+    private static readonly NativeProfile[] Profiles = BuildProfiles().OrderBy(item => item.Template, StringComparer.Ordinal).ToArray();
+
+    // Reduced pose parameters derived from the MM19 ToolBlock conventions. Turns below
+    // are in multiplication order for column vectors. No installation assets are read.
+    private static NativeProfile[] BuildProfiles()
+    {
+        var abbArm = new PoseRules([1, 2, 3], [], [0, 0, 0], TemplateLengthAxis: 0, TurnedLengthAxis: -1, ApplyAdditionalToVisual: false, Pivot: [180, 0, -90]);
+        var abbParallel = new PoseRules([2, 1, -3], [], [180, 0, 0], ApplyAdditionalToVisual: false, Pivot: [180, 0, -90]);
+        var aim = new PoseRules([1, 2, 3], [(1, 1), (2, 2), (3, 3)], [0, 0, 0]);
+        var aitron = new PoseRules([2, 1, -3], [(3, -1), (1, 2), (2, 3)], [180, 0, -270]);
+        var annin = new PoseRules([-2, -1, -3], [(2, -1), (1, -2), (3, -3)], [180, 0, -90]);
+        var aubo = new PoseRules([1, -2, -3], [(3, -3), (2, -2), (1, 1)], [180, 0, 0]);
+        var auctech = new PoseRules([-1, 2, -3], [(1, -1), (2, 2), (3, -3)], [0, 180, 0]);
+        var kukaArm = new PoseRules([-2, -1, -3], [(3, -1), (1, -2), (2, -3)], [180, 0, -90]);
+        var borunte = new PoseRules([2, 1, -3], [(3, -3), (1, -2), (2, -1)], [180, 0, -90]);
+        var evs = new PoseRules([1, -2, -3], [(1, 1), (2, -2), (3, -3)], [180, 0, 0]);
+        var doosan = new PoseRules([-2, -1, -3], [(3, -1), (1, -2), (3, -3)], [180, 0, -90]);
+        var fanuc = new PoseRules([2, 1, -3], [(3, -3), (1, 2), (2, 1)], [180, 0, 90]);
+        var estun = new PoseRules([-2, -1, -3], [(3, -3), (1, -2), (2, -1)], [180, 0, -90]);
+        var dobot = new PoseRules([-1, 2, -3], [(3, -3), (2, 2), (1, -1)], [0, 180, 0]);
+        var elite = new PoseRules([-1, 2, -3], [], [180, 0, -90]);
+        var epson = new PoseRules([2, 1, -3], [(1, 1), (2, 2), (3, 3)], [180, 0, 90], LengthBeforeRotation: true);
+        var ever = new PoseRules([2, 1, -3], [(3, -1), (1, 2), (3, -3)], [180, 0, 90]);
+        var toshiba = new PoseRules([-2, -1, -3], [], [180, 0, -90]);
+        var hiwin = new PoseRules([2, 1, -3], [(2, 1), (1, 2), (3, -3)], [180, 0, 90]);
+        var scara = new PoseRules([2, 1, -3], [(3, -1), (1, 3), (2, 2)], [180, 0, -90]);
+        var kukaPalletizing = new PoseRules([2, 1, -3], [], [180, 0, 0]);
+        var kukaDelta = new PoseRules([2, 1, -3], [(3, -1), (1, 3), (2, 2)], [180, 0, 0]);
+        var manutec = new PoseRules([1, -2, -3], [(1, -1), (2, -2), (3, -3)], [180, 0, -90]);
+        var moka = new PoseRules([2, 1, -3], [(2, 1), (1, 2), (3, 3)], [180, 0, 90]);
+        var panasonic = new PoseRules([-2, -1, -3], [(3, -1), (1, -2), (2, -3)], [0, 90, 90]);
+        var uFactory = new PoseRules([1, 2, 3], [], [180, 0, -90], TemplateLengthAxis: -3, ApplyAdditionalToVisual: false, Pivot: [180, 0, -90]);
+        var universal = new PoseRules([1, 2, 3], [], [180, 0, -90], TemplateLengthAxis: -3, OrientationFirst: true, ApplyAdditionalToVisual: false, Pivot: [180, 0, -90]);
+
+        return
+        [
+            new("AbbRobotTemplate", "Abb", "Quaternion", ["RX", "RY", "RZ", "RW"], abbArm, Mode: NativeRotation.Quaternion),
+            new("Abb_Palletizing_Template", "Abb", "Quaternion", ["RX", "RY", "RZ", "RW"], abbParallel, Mode: NativeRotation.Quaternion),
+            new("Abb_Delta_Template", "Abb", "Quaternion", ["RX", "RY", "RZ", "RW"], abbParallel, Mode: NativeRotation.Quaternion),
+            new("AIMRobotTemplate", "AIM", "EulerXYZ", ["A", "B", "C"], aim),
+            new("AITRONRobotTemplate", "AITRON", "FixedXYZ", ["A", "B", "C"], aitron, MappingStatus: "Contradictory"),
+            new("AnninRobotTemplate", "Annin", "EulerXYZ", ["Rx", "Ry", "Rz"], annin),
+            new("Aubo_Cobot6Axes_Template", "Aubo", "FixedXYZ", ["A", "B", "C"], aubo),
+            new("Auctech_Cobot6Axes_Template", "Auctech", "EulerXYZ", ["A", "B", "C"], auctech),
+            new("AutonoxRobotTemplate", "Autonox", "EulerZYX", ["A", "B", "C"], kukaArm),
+            new("BaykalRobotTemplate", "Baykal", "EulerZYX", ["A", "B", "C"], kukaArm),
+            new("BorunteRobotTemplate", "Borunte", "FixedXYZ", ["U", "V", "W"], borunte, MappingStatus: "Contradictory"),
+            new("CGXi_Cobot6Axes_Template", "CGXi", "EulerXYZ", ["A", "B", "C"], auctech),
+            new("ChaifuRobotTemplate", "Chaifu", "EulerZYX", ["A", "B", "C"], evs, MappingStatus: "Contradictory"),
+            new("CloosRobotTemplate", "Cloos", "EulerXYZ", ["A", "B", "C"], kukaArm, MappingStatus: "Contradictory"),
+            new("ComauRobotTemplate", "Comau", "EulerZYZ", ["Rz1", "Ry", "Rz2"], doosan),
+            new("CRPRobotTemplate", "CRP", "FixedXYZ", ["A", "B", "C"], fanuc),
+            new("DensoRobotTemplate", "Denso", "FixedXYZ", ["Rx", "Ry", "Rz"], estun),
+            new("DobotRobotTemplate", "Dobot", "FixedXYZ", ["Rx", "Ry", "Rz"], dobot),
+            new("DoosanRobotTemplate", "Doosan", "EulerZYZ", ["Rx", "Ry", "Rz"], doosan, MappingStatus: "Contradictory"),
+            new("EfortRobotTemplate", "Efort", "FixedXYZ", ["A", "B", "C"], dobot),
+            new("EidosRobotTemplate", "Eidos", "EulerZYX", ["Rx", "Ry", "Rz"], fanuc),
+            new("Elite_Cobot6Axes_Template", "Elite", "AxisAngleRad", ["Rx", "Ry", "Rz"], elite, MappingStatus: "Contradictory", Mode: NativeRotation.NegativeRotationVector),
+            new("EpsonRobotTemplate", "Epson", "FixedZYX", ["Rx", "Ry", "Rz"], epson, MappingStatus: "Contradictory"),
+            new("Estun_Robot6Axes_Template", "Estun", "FixedXYZ", ["A", "B", "C"], estun),
+            new("Estun_Cobot6Axes_Template", "Estun", "FixedXYZ", ["A", "B", "C"], estun),
+            new("Estun_Robot6AxesHeavyDuty_Template", "Estun", "FixedXYZ", ["A", "B", "C"], null, MappingStatus: "Contradictory"),
+            new("Estun_Robot6AxesFlexibleHeavyDuty_Template", "Estun", "FixedXYZ", ["A", "B", "C"], null, MappingStatus: "Contradictory"),
+            new("EverRobotTemplate", "Ever", "EulerZYZ", ["Rz1", "Ry", "Rz2"], ever),
+            new("EVSRobotTemplate", "EVS", "EulerXYZ", ["A", "B", "C"], evs),
+            new("FairinoRobotTemplate", "Fairino", "FixedXYZ", ["Rx", "Ry", "Rz"], dobot),
+            new("FanucRobotTemplate", "Fanuc", "FixedXYZ", ["W", "P", "R"], fanuc),
+            new("Fanuc_Cobot6Axes_Template", "Fanuc", "FixedXYZ", ["W", "P", "R"], fanuc),
+            new("Fanuc_Palletizing_Template", "Fanuc", "FixedXYZ", ["W", "P", "R"], fanuc),
+            new("Flexiv_Cobot7Axes_Template", "Flexiv", "Quaternion", ["RX", "RY", "RZ", "RW"], toshiba, MappingStatus: "Unmapped", Mode: NativeRotation.Quaternion),
+            new("GSK_Robot6Axes_Template", "GSK", "FixedXYZ", ["W", "P", "R"], fanuc),
+            new("GSK_Robot6AxesHeavyDuty_Template", "GSK", "FixedXYZ", ["W", "P", "R"], null, MappingStatus: "Contradictory"),
+            new("GSK_Robot6AxesFlexibleHeavyDuty_Template", "GSK", "FixedXYZ", ["W", "P", "R"], null, MappingStatus: "Contradictory"),
+            new("HansRobotTemplate", "Hans", "EulerXYZ", ["Rx", "Ry", "Rz"], evs),
+            new("Hanwha_Cobot6Axes_Template", "Hanwha", "EulerZYX", ["Rx", "Ry", "Rz"], estun),
+            new("HiwinRobotTemplate", "Hiwin", "FixedXYZ", ["A", "B", "C"], hiwin, MappingStatus: "Contradictory"),
+            new("HSRRobotTemplate", "HSR", "EulerZYX", ["A", "B", "C"], evs, MappingStatus: "Contradictory"),
+            new("HyundaiRobotTemplate", "Hyundai", "FixedXYZ", ["Rx", "Ry", "Rz"], estun),
+            new("IIMTRobotTemplate", "IIMT", "FixedXYZ", ["Rx", "Ry", "Rz"], estun),
+            new("JakaRobotTemplate", "Jaka", "FixedXYZ", ["Rx", "Ry", "Rz"], estun),
+            new("JHYRobotTemplate", "JHY", "EulerZYX", ["A", "B", "C"], kukaArm),
+            new("INOVANCE_Robot6Axes_Template", "INOVANCE", "EulerZYX", ["A", "B", "C"], kukaArm),
+            new("INOVANCE_Scara4Axes_Template", "INOVANCE", "EulerZYX", ["A", "B", "C"], scara, MappingStatus: "Contradictory"),
+            new("INOVANCE_Robot6AxesHeavyDuty_Template", "INOVANCE", "EulerZYX", ["A", "B", "C"], null, MappingStatus: "Contradictory"),
+            new("INOVANCE_Robot6AxesFlexibleHeavyDuty_Template", "INOVANCE", "EulerZYX", ["A", "B", "C"], null, MappingStatus: "Contradictory"),
+            new("KawasakiRobotTemplate", "Kawasaki", "EulerZYZ", ["O", "A", "T"], ever, MappingStatus: "Contradictory"),
+            new("KukaRobotTemplate", "Kuka", "EulerZYX", ["A", "B", "C"], kukaArm),
+            new("Kuka_Cobot7Axes_Template", "Kuka", "EulerZYX", ["A", "B", "C"], kukaArm),
+            new("Kuka_Palletizing_Template", "Kuka", "EulerZYX", ["A", "B", "C"], kukaPalletizing, MappingStatus: "Unmapped"),
+            new("Kuka_Delta_Template", "Kuka", "EulerZYX", ["A", "B", "C"], kukaDelta, MappingStatus: "Contradictory"),
+            new("LNCRobotTemplate", "LNC", "EulerXYZ", ["A", "B", "C"], aim),
+            new("MABIRobotTemplate", "MABI", "NormalVector", ["A", "B", "C"], kukaArm, MappingStatus: "Contradictory"),
+            new("ManutecRobotTemplate", "Manutec", "EulerZYX", ["Rx", "Ry", "Rz"], manutec, MappingStatus: "Contradictory"),
+            new("Mitsubishi_v2_RobotTemplate", "Mitsubishi", "FixedXYZ", ["Rx", "Ry", "Rz"], estun),
+            new("MotomanRobotTemplate", "Motoman", "FixedXYZ", ["Rx", "Ry", "Rz"], fanuc),
+            new("MOKARobotTemplate", "MOKA", "EulerXYZ", ["Rx", "Ry", "Rz"], moka, MappingStatus: "Contradictory"),
+            new("NachiRobotTemplate", "Nachi", "EulerZYX", ["A", "B", "C"], kukaArm, MappingStatus: "Contradictory"),
+            new("Nachi_Scara4Axes_Template", "Nachi", "EulerZYX", ["A", "B", "C"], scara, MappingStatus: "Contradictory"),
+            new("NewkerRobotTemplate", "Newker", "FixedXYZ", ["A", "B", "C"], fanuc),
+            new("OmronRobotTemplate", "Omron", "FixedXYZ", ["Rx", "Ry", "Rz"], dobot),
+            new("OTCDaihenRobotTemplate", "OTC_Daihen", "EulerZYX", ["A", "B", "C"], kukaArm, MappingStatus: "Contradictory"),
+            new("PanasonicRobotTemplate", "Panasonic", "EulerXYZ", ["Rx", "Ry", "Rz"], panasonic, MappingStatus: "Contradictory"),
+            new("Rainbow_Cobot6Axes_Template", "Rainbow", "EulerXYZ", ["Rx", "Ry", "Rz"], auctech),
+            new("RegalRobotTemplate", "Regal", "EulerXYZ", ["Rx", "Ry", "Rz"], moka, MappingStatus: "Contradictory"),
+            new("ROBOPRO_Cobot6Axes_Template", "ROBOPRO", "EulerXYZ", ["Rx", "Ry", "Rz"], auctech),
+            new("ROKAERobotTemplate", "ROKAE", "EulerXYZ", ["Rx", "Ry", "Rz"], evs),
+            new("Rozum_Cobot6Axes_Template", "Rozum", "EulerXYZ", ["Rx", "Ry", "Rz"], auctech),
+            new("Siasun_Robot6Axes_Template", "Siasun", "FixedXYZ", ["Rx", "Ry", "Rz"], fanuc),
+            new("SiasunRobotTemplate", "Siasun", "FixedXYZ", ["Rx", "Ry", "Rz"], fanuc),
+            new("StaubliRobotTemplate", "Staubli", "EulerXYZ", ["Rx", "Ry", "Rz"], evs),
+            new("STEPRobotTemplate", "STEP", "EulerXYZ", ["Rx", "Ry", "Rz"], null, MappingStatus: "Contradictory"),
+            new("SunLiFiaRobotTemplate", "SunLiFia", "FixedZXZ", ["A", "B", "C"], kukaArm, MappingStatus: "Contradictory"),
+            new("TechmanRobotTemplate", "Techman", "FixedXYZ", ["Rx", "Ry", "Rz"], dobot),
+            new("TormachRobotTemplate", "Tormach", "FixedXYZ", ["A", "B", "C"], fanuc),
+            new("ToshibaRobotTemplate", "Toshiba", "Quaternion", ["Rx", "Ry", "Rz", "W"], toshiba, MappingStatus: "Contradictory", Mode: NativeRotation.Quaternion),
+            new("TurinRobotTemplate", "Turin", "EulerZYX", ["Rx", "Ry", "Rz"], estun),
+            new("uFactoryRobotTemplate", "uFactory", "AxisAngleDeg", ["Roll", "Pitch", "Jaw"], uFactory, Mode: NativeRotation.RotationVector),
+            new("UniversalRobotTemplate", "Universal", "AxisAngleRad", ["Rx", "Ry", "Rz"], universal, Mode: NativeRotation.RotationVector),
+        ];
+    }
 }

@@ -25,30 +25,24 @@ internal static partial class KinematicStandard
 
     private static (XElement Machine, string Hash) ReadMillingLayout(string id, string? expectedHash = null)
     {
-        const string hash = MillingResources.ExtensionsHash;
+        var body = MillingGeometryKinematics.Build(id, MillingGeometryProfile.Find(id));
+        var definition = JsonSerializer.SerializeToElement(body);
+        var stock = KinematicXml.Build(KinematicTree.Parse(definition), definition, id, Guid.Empty);
+        string hash = OsdTools.Hash(KinematicEditor.Bytes(stock));
         if (expectedHash != null && !string.Equals(hash, expectedHash, StringComparison.OrdinalIgnoreCase))
             throw new McpException("KINEMATIC_STANDARD_HASH");
-        try
-        {
-            string root = MachineTools.Root;
-            if (!Path.IsPathFullyQualified(root) || Path.GetFullPath(root).StartsWith(@"\\", StringComparison.Ordinal))
-                throw new McpException("KINEMATIC_STANDARD_RESOURCE");
-            string source = MillingResources.LoadKinematicExtensions(root);
-            var doc = OsdTools.LoadDraftXml(Encoding.UTF8.GetBytes(source));
-            if (doc.Root is not { } collection || collection.Name != "SCCollection" ||
-                collection.Elements("SCType").Where(n => (string?)n.Attribute("ID") == id).ToArray() is not [var template] ||
-                TypeName(template) != "AbstractMachine") throw new McpException(Invalid);
-            return (template, hash);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException or ArgumentException or InvalidDataException)
-        {
-            throw new McpException("KINEMATIC_STANDARD_RESOURCE");
-        }
+        return (stock.Root!.Element("SCType")!, hash);
     }
 
     private static XDocument BuildMillingLayout(string id, string sha256, string name, string machineId, Guid guid,
-        JsonElement images) =>
-        ProjectMillingLayout(ReadMillingLayout(id, sha256).Machine, name, machineId, guid, images);
+        JsonElement images)
+    {
+        _ = ReadMillingLayout(id, sha256);
+        var input = JsonSerializer.SerializeToElement(MillingGeometryKinematics.Build(name, MillingGeometryProfile.Find(id)));
+        var doc = KinematicXml.Build(KinematicTree.Parse(input), input, machineId, guid);
+        BindMillingImages(doc.Root!.Element("SCType")!.Element("Schema")!, images);
+        return doc;
+    }
 
     internal static XDocument ProjectMillingLayout(XElement template, string name, string machineId, Guid guid,
         JsonElement images)

@@ -7,7 +7,7 @@ namespace MachineMakerMcp.Tests;
 [Collection(nameof(SwissNativeServer))]
 public sealed class SwissCustomHeadNativeTests
 {
-    [SwissNativeFact]
+    [Fact]
     public Task ReassemblesCustomHeadAndAuditsSavedModelsAgainstTheIndependentPreview() =>
         SwissNativeServer.Run(async Call =>
         {
@@ -76,14 +76,10 @@ public sealed class SwissCustomHeadNativeTests
             var images = await Call("create_swiss_osd_images", prepared["headImageArguments"]!);
             var reference = images["headReference"]!;
             string imageDirectory = (string)images["directory"]!;
-            var expectedHashes = new Dictionary<string, string>
-            {
-                ["AxisX1"] = "4666d716d631f3ce11bfe82b12a51311ed957d13286e7c36fabf05e585335a95",
-                ["AxisB"] = "00c89bbec620afd5a7412ddf79a2a606e0b1721e4599b670e3bceeb5c4a36c99"
-            };
-            foreach (var (parent, sha256) in expectedHashes)
-                Assert.Equal(sha256, Hash(Path.Combine(imageDirectory, parent + ".osd")));
-
+            string[] headParents = ["AxisX1", "AxisB"];
+            var expectedImages = headParents.ToDictionary(parent => parent,
+                parent => OsdExchange.Read(File.ReadAllBytes(Path.Combine(imageDirectory, parent + ".osd")), default, out _));
+            Assert.All(expectedImages.Values, image => Assert.True(image.surfaceVertices >= 3));
             var before = images["swissHeads"]!.AsArray();
             double[] angles = [0, 30, 90];
             Assert.Equal(angles, before.Select(pose => (double)pose!["angleDeg"]!));
@@ -96,7 +92,8 @@ public sealed class SwissCustomHeadNativeTests
                 var result = await Call("assemble_swiss_osd_package", assembly);
                 string directory = (string)result["directory"]!;
                 Assert.True(savedDirectories.Add(directory), directory);
-                Assert.True((bool)result["skeleton"]!["machineCoreVerified"]!);
+                Assert.True((bool)result["skeleton"]!["xmlReadbackVerified"]!);
+                Assert.False((bool)result["skeleton"]!["machineCoreVerified"]!);
                 Assert.True((bool)result["axisComparison"]!["matches"]!);
                 Assert.Equal(generateCh ? 21 : 11, result["inventory"]!["files"]!.AsArray().Count);
                 if (generateCh)
@@ -107,11 +104,15 @@ public sealed class SwissCustomHeadNativeTests
 
                 var arguments = result["headAuditArguments"]!.DeepClone();
                 Assert.Equal(Hash((string)arguments["path"]!), (string?)arguments["sourceSha256"]);
-                var pins = arguments["expectedImages"]!.AsArray().ToDictionary(row => (string)row!["parentId"]!);
-                foreach (var (parent, sha256) in expectedHashes)
+                foreach (var (parent, expected) in expectedImages)
                 {
-                    Assert.Equal(sha256, (string?)pins[parent]!["sha256"]);
-                    Assert.Equal(sha256, Hash(Path.Combine(directory, "Images", parent + ".osd")));
+                    var actual = OsdExchange.Read(File.ReadAllBytes(Path.Combine(directory, "Images", parent + ".osd")),
+                        default, out _);
+                    Assert.Equal(expected.surfaceVertices, actual.surfaceVertices);
+                    Assert.Equal(expected.snapCount, actual.snapCount);
+                    Assert.Equal(expected.min, actual.min);
+                    Assert.Equal(expected.max, actual.max);
+                    Assert.Equal(expected.matrixRowMajor, actual.matrixRowMajor);
                 }
                 arguments["expectedSwissHead"] = reference.DeepClone();
                 var audit = await Call("audit_machine_files", arguments);

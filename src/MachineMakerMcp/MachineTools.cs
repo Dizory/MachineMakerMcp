@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.ComponentModel;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using ModelContextProtocol;
@@ -12,34 +11,20 @@ namespace MachineMakerMcp;
 public static class MachineTools
 {
     public static string Version => typeof(MachineTools).Assembly.GetName().Version!.ToString(3);
-    internal static readonly string Root = Environment.GetEnvironmentVariable("MM19_HOME") ??
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-            "Sprut Technology", "SprutCAM", "Version 19", "MachineMaker");
-    static readonly string Managed = Path.Combine(Root, "MachineMaker_Data", "Managed");
-    static readonly string[] Libraries = ["MachineCore.Math.dll", "Newtonsoft.Json.dll", "MachineCore.dll"];
     static readonly SemaphoreSlim Gate = new(1, 1);
-    static readonly Lazy<MethodInfo> Reader = new(() =>
-    {
-        foreach (var lib in Libraries)
-            Assembly.LoadFrom(Path.Combine(Managed, lib));
-        var type = Assembly.LoadFrom(Path.Combine(Managed, "MachineCore.dll"))
-            .GetType("Assets.Scripts.Model.OSD.OSDReader", throwOnError: true)!;
-        return type.GetMethod("Read", [typeof(byte[]), typeof(CancellationToken)]) ??
-            throw new MissingMethodException("MachineCore OSDReader.Read");
-    });
 
     [McpServerTool(Name = "machine_status", ReadOnly = true),
-     Description("Проверить версию MCP и наличие библиотек MachineMaker 19 без запуска графического интерфейса.")]
+     Description("Получить версию MCP и доступность встроенного чтения OSD и модуля STEP BREP.")]
     public static string Status() => JsonSerializer.Serialize(new
     {
-        version = Version, installation = Root,
-        readerAvailable = Libraries.All(name => File.Exists(Path.Combine(Managed, name))),
-        osdMaker = File.Exists(Path.Combine(Root, "OSDMaker", "bin", "OSDMaker.dll")),
-        chMaker = File.Exists(Path.Combine(Root, "CHMaker", "CHMaker.dll"))
+        version = Version,
+        readerAvailable = true,
+        reader = "built-in",
+        stepBrepAvailable = StepStandalone.BrepAvailable
     });
 
     [McpServerTool(Name = "inspect_osd", ReadOnly = true),
-     Description("Прочитать локальную геометрию OSD v2 через MachineCore 19. Возвращает статистику сетки и матрицу по строкам. Для потока только с метаданными сообщает OSD_NO_PRIMITIVES. Справка в mm_knowledge по ID osd.no_primitives.")]
+     Description("Прочитать локальную геометрию OSD v2 встроенным чтецом MCP. Возвращает статистику сетки и матрицу по строкам. Для потока только с метаданными сообщает OSD_NO_PRIMITIVES. Справка в mm_knowledge по ID osd.no_primitives.")]
     public static async Task<string> Inspect(
         [Description("Полный локальный путь к существующему файлу .osd")] string path,
         CancellationToken cancellationToken)
@@ -88,29 +73,19 @@ public static class MachineTools
             ReadOsdBytes(bytes, expectedHash, cancellationToken, verify, verifyMetadata));
 
     // Called under WithOsd's gate, or in the single-job worker on its bounded output snapshot.
-    internal static async Task<string> ReadOsdBytes(byte[] bytes, string? expectedHash,
+    internal static Task<string> ReadOsdBytes(byte[] bytes, string? expectedHash,
         CancellationToken cancellationToken, Action<ReadOnlySpan<byte>>? verify = null, bool verifyMetadata = false)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (expectedHash != null && Convert.ToHexStringLower(SHA256.HashData(bytes)) != expectedHash)
             throw new McpException("OSD_DIGEST_MISMATCH");
-        if (IsMetadataOnly(bytes))
+        if (IsMetadataOnly(bytes, token: cancellationToken))
         {
             if (verifyMetadata) verify?.Invoke(bytes);
             throw new McpException("OSD_NO_PRIMITIVES: поток OSD содержит только метаданные без геометрии.");
         }
         verify?.Invoke(bytes);
-        var task = (Task)Reader.Value.Invoke(null, [bytes, cancellationToken])!;
-        await task.ConfigureAwait(false);
-        dynamic mesh = task.GetType().GetProperty("Result")!.GetValue(task)!;
-        var matrix = new double[16];
-        for (int i = 0; i < 16; i++) matrix[i] = mesh.Matrix[i / 4, i % 4];
-        return JsonSerializer.Serialize(new
-        {
-            version = (int)mesh.OGLVersion, vertices = (int)mesh.Vertices.Count,
-            normals = (int)mesh.Normals.Count, groups = (int)mesh.GroupedIndicesByColor.Count,
-            lines = (int)mesh.Lines.Count, snaps = (int)mesh.SnapObjects.Count,
-            matrixRowMajor = matrix
-        });
+        return Task.FromResult(OsdStandalone.Report(bytes, cancellationToken));
     }
 
     internal static int NextRecord(ReadOnlySpan<byte> data, int offset)
@@ -122,11 +97,11 @@ public static class MachineTools
         return offset + 1 + sizes[op];
     }
 
-    // Validate record boundaries before handing the stream to the native-format reader.
+    // Validate record boundaries and primitive structure shared by OSD inspection and exchange.
     internal static bool IsMetadataOnly(ReadOnlySpan<byte> data, OsdLines? lines = null, CancellationToken token = default)
     {
-        if (data[..100].IndexOf("OpenGL stream file (version 2.00)"u8) < 0 ||
-            (lines != null && BinaryPrimitives.ReadInt32LittleEndian(data[101..]) != 2))
+        if (data.Length < 105 || data[..100].IndexOf("OpenGL stream file (version 2.00)"u8) < 0 ||
+            BinaryPrimitives.ReadInt32LittleEndian(data[101..]) != 2)
             throw new InvalidDataException("Поддерживается OSD версии 2.");
         int mode = 0, vertices = 0, primitives = 0;
         bool metadataOnly = data.Length > 105;
@@ -161,8 +136,7 @@ public static class MachineTools
             i = end;
         }
         // Only report an empty stream after validating every record boundary.
-        if (metadataOnly && BinaryPrimitives.ReadInt32LittleEndian(data[101..]) == 2)
-            return true;
+        if (metadataOnly) return true;
         if (mode != 0 || primitives == 0) throw new InvalidDataException("Нет завершённой сетки OSD.");
         return false;
     }

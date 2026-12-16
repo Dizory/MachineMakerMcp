@@ -33,6 +33,25 @@ internal static class MillingImage
     internal const int MaxImages = 64;
     internal const long MaxTotalBytes = 128L * 1024 * 1024;
 
+    internal static byte[] WithPlacement(byte[] source, double[] matrix)
+    {
+        if (matrix.Length != 16 || !AssemblyTools.IsRigid(matrix)) throw new InvalidDataException("POSE_MISMATCH");
+        int offset = Locate(source).Matrix;
+        byte[] result;
+        if (offset >= 0) result = (byte[])source.Clone();
+        else
+        {
+            offset = Header;
+            result = new byte[CheckInput(source)];
+            source.AsSpan(0, Header).CopyTo(result);
+            result[offset] = 7;
+            source.AsSpan(Header).CopyTo(result.AsSpan(Header + MatrixSize));
+        }
+        for (int i = 0; i < 16; i++)
+            BinaryPrimitives.WriteDoubleLittleEndian(result.AsSpan(offset + 1 + sizeof(double) * ((i % 4) * 4 + i / 4)), matrix[i]);
+        return result;
+    }
+
     internal static void WriteCopy(Stream destination, ReadOnlySpan<byte> data)
     {
         // Without Box or Matrix, MachineCore 19/20 skips the requested pose during save.

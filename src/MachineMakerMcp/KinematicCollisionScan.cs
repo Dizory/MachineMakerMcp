@@ -21,7 +21,8 @@ public static partial class OsdTools
         [Description("Допуск вдоль оси проекции, мм.")] double toleranceMm = 0.001,
         [Description("Проверить участки между соседними позами при линейном изменении координат осей.")] bool continuous = false,
         [Description("Максимум записей о проблемных парах в ответе, от 0 до 256.")] int maxDetails = 64,
-        CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
+        CancellationToken cancellationToken = default,
+        [Description(RobotInputContract)] JsonElement? robotInput = null) => Run(cancellationToken, async () =>
     {
         if (definition.ValueKind != JsonValueKind.Object || samples.ValueKind != JsonValueKind.Array ||
             samples.GetArrayLength() is < 1 or > 256 || bodies == null || bodies.Length > 512 ||
@@ -33,6 +34,7 @@ public static partial class OsdTools
             throw new McpException("KINEMATIC_PATH_SEGMENT_REQUIRED");
 
         var tree = KinematicTree.ForCollision(definition, out var xml, out var normalization, out var usesXmlApproximation);
+        var mapper = new RobotCommands(tree, xml, robotInput);
         var byId = tree.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
         var active = tree.Nodes.Where(n => n.Image != null && !tree.Equipment.IsInactive(n.Id)).ToArray();
         var supplied = new Dictionary<string, KinematicPathBody>(StringComparer.Ordinal);
@@ -48,7 +50,7 @@ public static partial class OsdTools
             cancellationToken.ThrowIfCancellationRequested();
             if (sample.ValueKind != JsonValueKind.Object)
                 throw new McpException("KINEMATIC_PATH_SAMPLE: " + frames.Count);
-            var poses = KinematicPoses.Solve(tree, sample).ToDictionary(p => p.Node.Id, StringComparer.Ordinal);
+            var poses = KinematicPoses.Solve(tree, mapper.Convert(sample, path: true)).ToDictionary(p => p.Node.Id, StringComparer.Ordinal);
             frames.Add(poses);
             if (continuous)
                 waypoints.Add(poses.Values.Where(p => p.Position.HasValue).ToDictionary(p => p.Node.Id, p => p.Position!.Value));
@@ -145,7 +147,7 @@ public static partial class OsdTools
         return new
         {
             schema = "mm.kinematic-collisions/1", tree.Name, units = "mm", angleUnits = "deg", toleranceMm,
-            usesXmlApproximation,
+            usesXmlApproximation, robotJointConversion = mapper.Report,
             sampleCount = frames.Count, sampledOnly = !continuous, interpolated = continuous,
             coverageComplete,
             separationProven = coverageComplete && checkedPairs > 0 && separated == checkedPairs &&

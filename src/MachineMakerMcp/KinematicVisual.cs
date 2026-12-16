@@ -152,6 +152,31 @@ internal static class KinematicVisual
     {
         if (palette.AssemblyMode == KinematicPalettes.Mode.Robot)
         {
+            static bool FixedLink(XElement node) => KinematicTemplateEditor.Type(node) == "TMachineNode" ||
+                (KinematicTemplateEditor.Type(node) == "TMachineAxis" && node.Element("AxisType") == null);
+            if (candidates.Where(c => c.Parent == schema && KinematicCollisions.Id(c) == "RobotBase" &&
+                FixedLink(c)).ToArray() is [var mounting])
+            {
+                // generate_robot_layout uses a serial Joint1..JointN chain and a fixed terminal flange.
+                yield return (mounting, palette.First);
+                var parent = mounting;
+                for (int i = 1; i <= 125; i++)
+                {
+                    string key = "Joint" + i.ToString(CultureInfo.InvariantCulture);
+                    if (candidates.Where(c => c.Parent == parent && KinematicCollisions.Id(c) == key &&
+                        KinematicTemplateEditor.Type(c) == "TMachineAxis").ToArray() is not [var joint])
+                        throw new McpException(Error + ": missing serial robot joint " + key);
+                    yield return (joint, palette.RobotLink(i));
+                    if (candidates.Where(c => c.Parent == joint && KinematicCollisions.Id(c) == "Flange" &&
+                        FixedLink(c)).ToArray() is [var flange])
+                    {
+                        yield return (flange, palette.Last);
+                        yield break;
+                    }
+                    parent = joint;
+                }
+                throw new McpException(Error + ": missing serial robot flange");
+            }
             // Stock six-axis profiles can contain rails and tool attachments outside this chain.
             if (candidates.Where(candidate => KinematicCollisions.Id(candidate) == "RobotFrame" &&
                 KinematicTemplateEditor.Type(candidate) == "TMachineNode").ToArray() is not [var frame])

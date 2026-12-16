@@ -6,8 +6,8 @@ namespace MachineMakerMcp.Tests;
 
 public sealed class KinematicLinkedTests
 {
-    [SwissNativeFact]
-    public Task RadialSlidesRestoreOneAddressAndThreeNativeJoints() => SwissNativeServer.Run(async call =>
+    [Fact]
+    public Task RadialSlidesRestoreOneAddressAndThreeLinkedJoints() => SwissNativeServer.Run(async call =>
     {
         var source = await call("create_kinematic_draft", JsonNode.Parse("""
             {"definition":{"name":"Radial slide","nodes":[
@@ -21,7 +21,7 @@ public sealed class KinematicLinkedTests
         var definition = new { name = "Radial slides", template, images = new {},
             edits = new[] { new { op = "linkedCopies", id = "Slide", count = 2 } } };
         var draft = await call("create_kinematic_draft", JsonSerializer.SerializeToNode(new { definition, editorReady = true })!);
-        Assert.True((bool)draft["machineCoreVerified"]!);
+        Assert.False((bool)draft["machineCoreVerified"]!);
         var doc = XDocument.Load((string)draft["path"]!);
         Assert.Equal("Q", (string?)Assert.Single(doc.Descendants("Address")).Attribute("DefaultValue"));
         Assert.Equal(2, doc.Descendants().Attributes("IsClonedByNode").Count());
@@ -38,8 +38,8 @@ public sealed class KinematicLinkedTests
         }
     });
 
-    [SwissNativeFact]
-    public Task OffsetLeafMovesOnlyItsLocalImageBeforeNativeDuplication() => SwissNativeServer.Run(async call =>
+    [Fact]
+    public Task OffsetLeafMovesOnlyItsLocalImageBeforeLinkedDuplication() => SwissNativeServer.Run(async call =>
     {
         var mesh = new KinematicSolidMesh();
         mesh.Box([0, 0, 0], [4, 5, 6]);
@@ -61,7 +61,7 @@ public sealed class KinematicLinkedTests
         var definition = new { name = "Radial set", template, images = new { Jaw = image },
             edits = new[] { new { op = "linkedCopies", id = "Jaw", count = 2, bakeFrame = true } } };
         var draft = await call("create_kinematic_draft", JsonSerializer.SerializeToNode(new { definition, editorReady = true })!);
-        Assert.True((bool)draft["machineCoreVerified"]!);
+        Assert.False((bool)draft["machineCoreVerified"]!);
         Assert.Equal(3, draft["bakedImageFrames"]!.AsObject().Count);
         var xml = XDocument.Load((string)draft["path"]!);
         var nodes = xml.Descendants("SCType").Where(n => n.Element("ImageFile") != null).ToArray();
@@ -79,7 +79,7 @@ public sealed class KinematicLinkedTests
     });
 
     [Fact]
-    public async Task ResizesNativeCopySetInSeparateDraft()
+    public async Task ResizesLinkedCopySetInSeparateDraft()
     {
         var definition = JsonSerializer.SerializeToElement(new { name = "Fixture", nodes = new object[]
         {

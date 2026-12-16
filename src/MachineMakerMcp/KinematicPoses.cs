@@ -5,7 +5,7 @@ namespace MachineMakerMcp;
 
 internal static class KinematicPoses
 {
-    internal static object Preview(KinematicTree tree, JsonElement? positions)
+    internal static object Preview(KinematicTree tree, JsonElement? positions, object? robotJointConversion = null)
     {
         var commands = new Dictionary<string, double>();
         var nodes = Solve(tree, positions).Select(pose =>
@@ -53,7 +53,7 @@ internal static class KinematicPoses
             angleUnits = "deg",
             matrixLayout = "rowMajor",
             vectorConvention = "column",
-            axisPositions = commands,
+            axisPositions = commands, robotJointConversion,
             nodes
         };
     }

@@ -13,9 +13,18 @@ public static class MillingTools
         MillingInventory Inventory);
 
     [McpServerTool(Name = "check_milling_resources", ReadOnly = true),
-     Description("Проверить наличие и SHA-256 шаблона MillMachine_3d_Z_Tool_YX_Workpiece и MillingMachineExtensions в локальном resources.assets. Не проверяет входы, загрузку в CAM или запись схемы.")]
-    public static string CheckMillingResources() =>
-        JsonSerializer.Serialize(MillingResources.Inspect(MachineTools.Root), JsonSerializerOptions.Web);
+     Description("Проверить встроенные фрезерные компоновки MCP без установленного редактора.")]
+    public static string CheckMillingResources() => JsonSerializer.Serialize(new
+    {
+        schema = "mm.milling-resources/1", source = "built-in",
+        geometry = new { name = MillingResources.Template },
+        layouts = MillingGeometryProfile.Catalog.Select(layout =>
+        {
+            var definition = JsonSerializer.SerializeToElement(MillingGeometryKinematics.Build(layout.Id, layout));
+            var tree = KinematicTree.ForPreview(definition);
+            return new { id = layout.Id, axes = tree.Nodes.Count(n => n.IsMotion), parts = layout.Parts.Length };
+        }).ToArray()
+    });
 
     [McpServerTool(Name = "check_milling_files", ReadOnly = true),
      Description("Сравнить файлы перенесённого черновика Z/YX с исходным inventory по именам, размерам и SHA-256. " +
@@ -27,7 +36,7 @@ public static class MillingTools
         JsonSerializer.Serialize(await MillingFileCheck.Compare(path, inventory, cancellationToken), JsonSerializerOptions.Web);
 
     [McpServerTool(Name = "create_milling_draft", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Создать черновик трёхосевой схемы Base → Y → X и Base → Z в новой временной папке. Каждое обращение создаёт отдельную копию. Для проверки входов используйте check_milling_export, для проверки шаблона — check_milling_resources. Проверяется чтение в MachineCore, без запуска СПРУТКАМ, проверки движений и CH.")]
+     Description("Создать черновик трёхосевой схемы Base → Y → X и Base → Z в новой временной папке. Каждое обращение создаёт отдельную копию. Для проверки входов используйте check_milling_export, для проверки шаблона — check_milling_resources. Встроенная проверка XML и OSD, без запуска СПРУТКАМ, проверки движений и CH.")]
     public static async Task<string> CreateMillingDraft(
         [Description("Полный локальный путь к *.mm.json с units=mm и SHA-256 моделей")] string path,
         [Description("Объект с nodes и bindings как в check_milling_export." + AssemblyTools.PinDescription)] JsonElement layout,
@@ -91,7 +100,7 @@ public static class MillingTools
                 schema = "mm.milling-draft/1", template = MillingResources.Template,
                 draft.Id, draft.Guid, draft.Xml, draft.ImageCount, draft.ReadBack, draft.Inventory,
                 draft.EditorVersion, editorVersionStatus = draft.EditorVersion == null ? "unverified_build" : "written",
-                editorVerified = false,
+                editorVerified = false, machineCoreVerified = false, readBackScope = "standaloneXmlAndOsd",
                 temporary = true, camVerified = false, motionChecked = false, chChecked = false
             }, JsonSerializerOptions.Web);
             return Task.FromResult(result);

@@ -99,8 +99,6 @@ public sealed class MillingCollisionPairsTests
     [Fact]
     public async Task WritesAndReadsExplicitPairsThroughStdio()
     {
-        string? cam = Environment.GetEnvironmentVariable("MM_CAM_EXE");
-        if (string.IsNullOrEmpty(cam)) return;
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var folder = Directory.CreateTempSubdirectory("mm-pairs-test-");
         try
@@ -187,10 +185,9 @@ public sealed class MillingCollisionPairsTests
                     Assert.Equal("False", row.SelectSingleNode("Node2/WithChildren")!.InnerText);
                 });
                 if (pairs.Length == 0) Assert.Null(root.SelectSingleNode("Simulation/CDIgnoreList"));
-                Assert.Single(document.SelectNodes("/SCCollection/SCType[@ID='SchemeContentHash']")!.Cast<XmlNode>());
-                var core = Assembly.LoadFrom(Path.Combine(MachineTools.Root, "MachineMaker_Data", "Managed", "MachineCore.dll"));
-                var serializer = core.GetType("Assets.Scripts.Serialization.MachineScheme.MachineSchemeSerializer", true)!;
-                Assert.True((bool)serializer.GetMethod("CheckSchemeContentHash")!.Invoke(null, [document])!);
+                Assert.Null(document.SelectSingleNode("/SCCollection/SCType[@ID='SchemeContentHash']"));
+                Assert.False(response.GetProperty("machineCoreVerified").GetBoolean());
+                Assert.Equal("standaloneXmlAndOsd", response.GetProperty("readBackScope").GetString());
                 var inventory = response.GetProperty("inventory").GetProperty("files").EnumerateArray()
                     .Single(row => row.GetProperty("path").GetString() == Path.GetFileName(xml));
                 Assert.Equal(bytes.Length, inventory.GetProperty("size").GetInt32());

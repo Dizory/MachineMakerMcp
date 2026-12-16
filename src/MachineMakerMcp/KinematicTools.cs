@@ -28,7 +28,7 @@ public static partial class OsdTools
         "drawingDimensions:[{view:Front|Side|Top,orientation?:Auto|Horizontal|Vertical,first:[x,y,z],second:[x,y,z],offset?,lineColor?,textColor?,lineWidth?,textSize?}]. " +
         "leads:{approach?:[{name,command или avoidCollisions:true}],retract?:[...],heavyAxes?}. Для Robot assembly:{parallelJoints23?,connectedJoints34?,connectedJoints46?,connectedJoints56?}. " +
         "Револьвер: rotary со stations вместо min и max, адрес T. Позиции 0..stations-1. У tool укажите toolAxis (ID револьвера) и toolAxisValue (индекс). " +
-        "У оси допустимы scale (1 или -1), parameterId, у rotary unlimited:true вместо min/max. " +
+        "У оси допустимы scale (1 или -1, у независимых вращательных суставов Robot без stations также другие ненулевые коэффициенты), parameterId, у rotary unlimited:true вместо min/max. " +
         "В origin допустимы ссылки [MachineDimensions.Name] на числа из machineDimensions. " +
         "У tool задаются holderClass (TToolHolderNode, TMillToolHolder, TLatheCutterHolder) и toolAxis. " +
         "У держателя обязателен number (для TLatheCutterHolder необязателен), доступны spindleAxis (id оси), defaultClampId, inverseRotationDirection, holderType (LeftLatheSpindle или RightLatheSpindle). Для tool доступны xAxis, yAxis, zAxis. " +
@@ -52,10 +52,13 @@ public static partial class OsdTools
         "Не читает OSD, не запускает CAM и не моделирует переходы между позами.")]
     public static string PreviewMachineKinematics(
         [Description(TreeContract)] JsonElement definition,
-        [Description("Значения по адресам, например {\"X1\":15,\"B\":30}. Остальные оси в home.")] JsonElement? positions = null)
+        [Description("Значения по адресам, например {\"X1\":15,\"B\":30}. Остальные оси в home.")] JsonElement? positions = null,
+        [Description(RobotInputContract)] JsonElement? robotInput = null)
     {
-        var tree = KinematicTree.ForPreview(definition);
-        return JsonSerializer.Serialize(KinematicPoses.Preview(tree, positions), JsonSerializerOptions.Web);
+        var tree = KinematicTree.ForPreview(definition, out var xml);
+        var mapper = new RobotCommands(tree, xml, robotInput);
+        positions = mapper.Convert(positions);
+        return JsonSerializer.Serialize(KinematicPoses.Preview(tree, positions, mapper.Report), JsonSerializerOptions.Web);
     }
 
     [McpServerTool(Name = "create_kinematic_draft", ReadOnly = false, Destructive = false, Idempotent = false),
@@ -64,15 +67,15 @@ public static partial class OsdTools
         "технологические правила Swiss Type A. Не устанавливает станок и не проверяет его в CAM.")]
     public static Task<string> CreateKinematicDraft(
         [Description(TreeContract + " Или {name,template:{path,sha256,expand?,baseSha256?}|{standard,sha256,expand?},images:{ID:{path,sha256,allowEmptyAxis?}},properties?:[{path,value}],equipmentSelections?:[{id,activeNode}],edits?:[],axes?:[{id,min?,max?,home?,design?,control?,increment?,hasBrake?,priority?,order?,address?}],machineDimensions?,holders?,submachines?,toolChange?,collisionPairs?,floorCS?,visual?,assembly?,drawingDimensions?,leads?,latheConnectors?}. " +
-            "Получите template через inspect_kinematic_template или inspect_standard_template. Для явного AbstractMachine применяются по порядку edits с op add(parent,nodes с корнем Base), move(id,parent), remove(id,subtree?), frame(id,origin,rotation), dimensionLink(id,coordinate X/Y/Z,dimension Group.Name), bindRail(id,parameter ExtAxis1Pos..ExtAxis6Pos) для свободной направляющей робота, visualRotation(id,rotation [rx,ry,rz] в градусах для VisMatrix робота), axis(id,channel?,direction?,scale?,rapidFeed?), image(id,enabled), visibility(id,holder или null), clone(id,count,center?:{origin,rotation},axes?:shared или [{ID:shared либо {parameter,address}}] по одной карте на каждую подвижную копию,reuseImages?:true для переноса привязок OSD), linkedCopies(id,count,bakeFrame?) для конечной оси с нулевой матрицей и общим параметром или неподвижной детали (bakeFrame=true переносит позу детали или сдвиг ползуна в OSD последней правкой), caption(id,value), value(path,value из fields). " +
-            "В submachines задайте id и operation update (по умолчанию), add, replace или remove. Для штатных классов передайте properties по каталогу inspect_standard_template(id). Для числового value допустим объект {formula} с исходным x и ссылками [Путь] до правок. Для правок дерева используйте template из inspect_standard_template(id,expand:true). " +
+            "Получите template через inspect_kinematic_template или inspect_standard_template. Для явного AbstractMachine применяются по порядку edits с op add(parent,nodes без Base), mount(parent,branch) в конце для установки автономной ветви {name,group?,nodes с Base и image на потомках,equipment?} в системе родителя, move(id,parent), remove(id,subtree?), frame(id,origin,rotation), dimensionLink(id,coordinate X/Y/Z,dimension Group.Name), bindRail(id,parameter ExtAxis1Pos..ExtAxis6Pos) для свободной направляющей робота, visualRotation(id,rotation [rx,ry,rz] в градусах для VisMatrix робота), axis(id,channel?,direction?,scale?,rapidFeed?), image(id,enabled), visibility(id,holder или null), clone(id,count,center?:{origin,rotation},axes?:shared или [{ID:shared либо {parameter,address}}] по одной карте на каждую подвижную копию,reuseImages?:true для переноса привязок OSD), linkedCopies(id,count,bakeFrame?) для конечной оси с нулевой матрицей и общим параметром или неподвижной детали (bakeFrame=true переносит позу детали или сдвиг ползуна в OSD последней правкой), caption(id,value), value(path,value из fields). " +
+            "В submachines задайте id и operation update (по умолчанию), add, replace или remove. Для штатных классов передайте properties по каталогу inspect_standard_template(id). Для числового value допустим объект {formula} с исходным x и ссылками [Путь] до правок либо [new:Путь] после расчёта зависимостей этой пачки. В XML записывается число. Для правок дерева используйте template из inspect_standard_template(id,expand:true). " +
             "Доверенный XML AbstractMachine, AbstractMillMachine, AbstractWireEDMMachine, AbstractArticulatedRobot или SwissLathe2ChannelTemplate. ID родителя ImageFile, оси по ID параметра, holders и submachines по id. " +
             "Сохраняет исходные исключения при отсутствии collisionPairs. Для исходных CH нужен generateCh либо " +
             "hulls:{ID:{path,sha256}} для исходных пар OSD и CH без изменения геометрии.")] JsonElement definition,
-        [Description("Создать CH для поверхностей через локальный CHMaker. По умолчанию выключено.")] bool generateCh = false,
+        [Description("Создать CH для поверхностей встроенным генератором MCP. По умолчанию выключено.")] bool generateCh = false,
         [Description("Создать переносимый ZIP с XML и всеми его OSD и CH. По умолчанию выключено.")] bool createArchive = false,
-        [Description("Режим CHMaker при generateCh=true. 1 — низкая детализация, 2 — средняя.")] int chPreset = 1,
-        [Description("Сохранить схему через установленный MachineCore с повторным чтением и проверкой настроек. Для template разрешены только автономные проверенные схемы.")] bool editorReady = false,
+        [Description("Лимит вершин CH при generateCh=true. 1 — 128, 2 — 256.")] int chPreset = 1,
+        [Description("Дополнительная автономная проверка структуры и повторное чтение XML в MCP. Не запускает редактор и не присваивает подпись производителя.")] bool editorReady = false,
         CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
     {
         if (chPreset is not (1 or 2) || !generateCh && chPreset != 1)
@@ -130,8 +133,8 @@ public static partial class OsdTools
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            var native = editorReady ? await KinematicEditor.Save(definition, guid, doc, cancellationToken) : null;
-            var xml = native?.Xml ?? KinematicEditor.Bytes(doc);
+            var xml = KinematicEditor.Bytes(doc);
+            int? restoredNodes = editorReady ? KinematicEditor.Check(definition, guid, doc, xml) : null;
             string filename = id + ".xml", sha256 = Hash(xml);
             folder.Write(filename, xml, sha256);
             KinematicArchive.Result? archive = null;
@@ -152,9 +155,9 @@ public static partial class OsdTools
                 pathBodies = definition.TryGetProperty("template", out _) ? Array.Empty<KinematicPathBody>() :
                     hulls.Select(h => new KinematicPathBody(Path.GetFileNameWithoutExtension(h.Model),
                         Path.Combine(folder.Path, h.Model), h.Sha256, h.SourceOsdSha256)).ToArray(),
-                images = files, hulls, archive, machineCoreVerified = native != null, editorVerified = false,
-                editorRoundTrip = native == null ? null : new { native.Version, native.RestoredNodes,
-                    scope = "xmlAndMechanism", contentHashVerified = true, visualFilesLoaded = false },
+                images = files, hulls, archive, machineCoreVerified = false, editorVerified = false,
+                editorRoundTrip = editorReady ? new { restoredNodes, scope = "standaloneXml",
+                    contentHashVerified = false, visualFilesLoaded = false } : null,
                 camVerified = false, motionChecked = false
             };
         }
