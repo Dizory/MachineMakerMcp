@@ -40,6 +40,7 @@ public static partial class OsdTools
         private readonly Dictionary<XElement, XElement> driveParameters = [];
         internal List<object> Drives { get; } = [];
         internal Dictionary<string, double[]> BakedFrames { get; } = new(StringComparer.Ordinal);
+        internal Dictionary<string, string> ReusedImages { get; } = new(StringComparer.Ordinal);
         internal bool ExternalCoordination { get; private set; }
 
         private XElement Node(string id)
@@ -86,12 +87,13 @@ public static partial class OsdTools
                     "remove" => ["op", "id", "subtree"],
                     "frame" => ["op", "id", "origin", "rotation"],
                     "dimensionLink" => ["op", "id", "coordinate", "dimension"],
+                    "bindRail" => ["op", "id", "parameter"],
                     "visualRotation" => ["op", "id", "rotation"],
                     "caption" => ["op", "id", "value"],
                     "value" => ["op", "path", "value"],
                     "image" => ["op", "id", "enabled"],
                     "visibility" => ["op", "id", "holder"],
-                    "clone" => ["op", "id", "count", "center", "axes"],
+                    "clone" => ["op", "id", "count", "center", "axes", "reuseImages"],
                     "linkedCopies" => ["op", "id", "count", "bakeFrame"],
                     _ => throw Error("unknown op " + op)
                 };
@@ -134,6 +136,11 @@ public static partial class OsdTools
                 }
 
                 var node = Node(Text("id"));
+                if (op == "bindRail")
+                {
+                    BindRobotRail(machine, state, node, Text("parameter"));
+                    continue;
+                }
                 if (op == "visualRotation")
                 {
                     ApplyRobotVisualRotation(machine, node, f["rotation"]);
@@ -177,7 +184,7 @@ public static partial class OsdTools
                         var delta = f["bakeFrame"].ValueKind != JsonValueKind.Undefined &&
                             TemplateBool(f["bakeFrame"], "edits.linkedCopies.bakeFrame") == "True"
                             ? KinematicClones.DetachImageFrame(branch, f["count"]) : null;
-                        KinematicClones.Linked(schema, branch, f["count"], removed);
+                        KinematicClones.Linked(schema, branch, f["count"], removed, state);
                         if (delta != null)
                         {
                             BakedFrames.Add(Id(branch), delta);
@@ -185,10 +192,22 @@ public static partial class OsdTools
                                 BakedFrames.Add(Id(copy), delta);
                         }
                     }
-                    else KinematicClones.Apply(schema, branch, f, removed, state, removedAddresses);
+                    else
+                    {
+                        bool reuse = f["reuseImages"].ValueKind != JsonValueKind.Undefined &&
+                            TemplateBool(f["reuseImages"], "edits.clone.reuseImages") == "True";
+                        KinematicClones.Apply(schema, branch, f, removed, state, removedAddresses, reuse ? ReusedImages : null);
+                    }
                     continue;
                 }
-                if (op == "axis") EditAxis(node, f);
+                if (op == "axis")
+                {
+                    var copies = node.ElementsAfterSelf().Where(e => (string?)e.Attribute("IsClonedByNode") == Id(node)).ToArray();
+                    foreach (var copy in copies)
+                        if (KinematicClones.Donor(copy) != node) throw Error("ambiguous linked axis " + Id(node));
+                    EditAxis(node, f);
+                    foreach (var copy in copies) EditAxis(copy, f);
+                }
                 else if (op == "move")
                 {
                     var dest = Parent(Text("parent"));

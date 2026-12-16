@@ -172,7 +172,7 @@ public static partial class OsdTools
         KinematicEquipmentSelections.Apply(schema, fields["equipmentSelections"]);
         var (bindings, hulls) = framesOnly
             ? (new Dictionary<string, KinematicImage>(), new Dictionary<string, (string Path, string Hash)>())
-            : BindTemplateGeometry(root, schema, fields, type, folder, generateCh);
+            : BindTemplateGeometry(root, schema, fields, type, folder, generateCh, changes.ReusedImages);
         ApplyTemplateDimensions(machine, fields["machineDimensions"]);
         ApplyTemplateHolders(schema, fields["holders"]);
         ApplyTemplateSubmachines(machine, schema, fields["submachines"]);
@@ -184,6 +184,8 @@ public static partial class OsdTools
         KinematicVisual.Apply(machine, fields["visual"]);
         KinematicLeads.Apply(machine, fields["leads"]);
         changes.Validate(definition);
+        if (type == "AbstractMachine" && (framesOnly || fields["edits"].ValueKind != JsonValueKind.Undefined))
+            KinematicClones.ValidateMotionLinks(schema);
         KinematicFloor.Apply(machine, fields["floorCS"]);
         KinematicAssembly.Apply(machine, fields["assembly"]);
         if (changes.BakedFrames.Count != 0)
@@ -222,7 +224,7 @@ public static partial class OsdTools
 
     private static (Dictionary<string, KinematicImage>, Dictionary<string, (string Path, string Hash)>)
         BindTemplateGeometry(XElement root, XElement schema, Dictionary<string, JsonElement> fields,
-            string type, string folder, bool generateCh)
+            string type, string folder, bool generateCh, IReadOnlyDictionary<string, string> reusedImages)
     {
         // Never follow paths in a template. Only the caller's pinned local bindings are opened.
         if (fields["images"].ValueKind != JsonValueKind.Object) throw new McpException("KINEMATIC_TEMPLATE_IMAGES");
@@ -238,6 +240,17 @@ public static partial class OsdTools
         }
         if (type == "AbstractMachine" && (folder.Length == 0 || fields["template"].TryGetProperty("baseSha256", out _)))
             KinematicStandard.BindMillingImages(schema, fields["images"]);
+        if (reusedImages.Count > 0)
+        {
+            var targets = schema.Descendants("ImageFile").Select(e => KinematicCollisions.Id(e.Parent!))
+                .ToHashSet(StringComparer.Ordinal);
+            foreach (var (target, donor) in reusedImages)
+            {
+                if (!targets.Contains(target)) continue;
+                if (!bindings.TryGetValue(donor, out var image) || !bindings.TryAdd(target, image) || !available.Add(target))
+                    throw new McpException("KINEMATIC_TEMPLATE_CLONE: reuseImages requires only the original binding for " + donor);
+            }
+        }
         KinematicClones.BindLinked(schema, bindings, available);
         var hulls = new Dictionary<string, (string Path, string Hash)>(StringComparer.Ordinal);
         if (fields["hulls"].ValueKind != JsonValueKind.Undefined)

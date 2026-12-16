@@ -11,7 +11,8 @@ internal static partial class KinematicClones
     private static readonly string[] HolderReferenceFields = ["ToolAxisID", "XAxisID", "YAxisID", "ZAxisID"];
 
     internal static void Apply(XElement schema, XElement source, IReadOnlyDictionary<string, JsonElement> fields,
-        IReadOnlySet<string> retired, XElement? state = null, IReadOnlySet<string>? retiredAddresses = null)
+        IReadOnlySet<string> retired, XElement? state = null, IReadOnlySet<string>? retiredAddresses = null,
+        Dictionary<string, string>? reusedImages = null)
     {
         if (source == schema || source.Parent == null || !source.Ancestors().Contains(schema) ||
             source.AncestorsAndSelf().Any(node => Id(node) == CenterWrapper))
@@ -23,7 +24,9 @@ internal static partial class KinematicClones
         prototype.Descendants().Where(node => Id(node) == CenterWrapper).Remove();
         var prototypeNodes = BranchNodes(prototype);
         if (prototypeNodes.Length == 0 || prototypeNodes[0] != prototype || prototypeNodes.Any(node => !Supported(node)))
-            throw Error("only ordinary frames, independent axes and holders can be cloned");
+            throw Error("only ordinary frames, axes and holders can be cloned");
+        if (prototypeNodes.Select(Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() != prototypeNodes.Length)
+            throw Error("ambiguous source IDs");
         var count = fields["count"];
         if (count.ValueKind != JsonValueKind.Number || !count.TryGetInt32(out int copies) ||
             copies < 1 || copies > 512 / prototypeNodes.Length)
@@ -34,9 +37,6 @@ internal static partial class KinematicClones
         var usedIds = schema.DescendantsAndSelf().Where(node => node == schema || OsdTools.IsBranchElement(node))
             .Select(Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         usedIds.UnionWith(retired);
-        var originalIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var node in prototypeNodes)
-            if (!originalIds.Add(Id(node))) throw Error("ambiguous source ID " + Id(node));
         var usedNumbers = new HashSet<int>();
         foreach (var number in schema.Descendants().Where(IsTool).SelectMany(NumberFields))
             if (int.TryParse(Value(number), NumberStyles.None, CultureInfo.InvariantCulture, out int used) && used > 0)
@@ -63,6 +63,8 @@ internal static partial class KinematicClones
                 if (node.Elements("ImageFile").ToArray() is [var image])
                 {
                     if (!string.IsNullOrEmpty(Value(image))) image.SetAttributeValue("DefaultValue", $@"Images\{id}.osd");
+                    if (!string.IsNullOrEmpty(Value(image)) && reusedImages != null)
+                        reusedImages.Add(id, reusedImages.GetValueOrDefault(originalId, originalId));
                     image.Attribute("CHFileName")?.Remove();
                 }
                 if (IsTool(node) && NumberFields(node).ToArray() is { Length: > 0 } numbers)
@@ -104,19 +106,23 @@ internal static partial class KinematicClones
     // frame references, R * F * p is unchanged when F is carried by the local OSD.
     internal static double[] DetachImageFrame(XElement source, JsonElement count)
     {
+        bool slide = IsMoving(source) && Value(Field(source, "AxisType")!) == "Linear";
         if (count.ValueKind != JsonValueKind.Number || !count.TryGetInt32(out int copies) || copies < 1 ||
             !CanLink(source) || source.Elements("ImageFile").ToArray() is not [var file] ||
             string.IsNullOrEmpty(Value(file)) || source.Elements("Matrix").ToArray() is not [var frame] ||
-            !frame.HasElements || source.Elements().Any(e => e.Name.LocalName is not
-                ("Matrix" or "ImageFile" or "AxisType" or "VisualProperties")) ||
+            !frame.HasElements || IsMoving(source) && !slide || source.Elements().Any(e => e.Name.LocalName is not
+                ("Matrix" or "ImageFile" or "AxisType" or "VisualProperties") &&
+                !(slide && e.Name.LocalName is "ParameterName" or "Channel" or "Direction" or "Scale" or "RapidFeed")) ||
             source.Descendants().Any(e => Id(e) == "VisMatrix") ||
             source.Attributes().Any(a => a.Name.LocalName is not ("ID" or "Caption" or "Type" or "Enabled")))
-            throw Error("bakeFrame needs a fixed visual leaf with a local image, a literal frame and count > 0");
+            throw Error("bakeFrame needs a fixed or linear visual leaf with a local image, a literal frame and count > 0");
         string[] order = ["TRotateX", "TRotateY", "TRotateZ", "TTranslateX", "TTranslateY", "TTranslateZ"];
         int last = -1;
         foreach (var transform in frame.Elements())
         {
             int index = Array.IndexOf(order, KinematicTemplateEditor.Type(transform));
+            if (slide && index < 3)
+                throw Error("only translations commute with arbitrary slider motion");
             if (index <= last || transform.Attribute("Enabled")?.Value.Equals("False", StringComparison.OrdinalIgnoreCase) == true)
                 throw Error("bakeFrame requires explicit XYZ rotations followed by XYZ translations");
             last = index;
@@ -128,13 +134,13 @@ internal static partial class KinematicClones
 
     // The generic MM19 loader recognizes linked TMachineAxis siblings by donor ID.
     // It recreates them about parent Z at the origin, regardless of the stored matrices.
-    internal static void Linked(XElement schema, XElement source, JsonElement count, HashSet<string> retired)
+    internal static void Linked(XElement schema, XElement source, JsonElement count, HashSet<string> retired, XElement state)
     {
         if (count.ValueKind != JsonValueKind.Number || !count.TryGetInt32(out int copies) || copies is < 0 or > 512 ||
             !CanLink(source) || source.Attribute("IsClonedByNode") != null ||
             schema.Descendants().Count(n => OsdTools.IsBranchElement(n) &&
                 Id(n).Equals(Id(source), StringComparison.OrdinalIgnoreCase)) != 1)
-            throw Error("linkedCopies requires a unique fixed leaf and count 0..512");
+            throw Error("linkedCopies requires a unique axis leaf and count 0..512");
         // PrepareNodes creates clones before applying the donor's XML Matrix.
         // An offset donor would reopen with a different pose on the generated copies.
         if (copies != 0 && source.Elements("Matrix").Any(m => m.HasElements))
@@ -156,14 +162,16 @@ internal static partial class KinematicClones
         previous.Remove();
         if (copies == 0) return;
         var fields = new Dictionary<string, JsonElement> { ["count"] = count, ["center"] = default };
-        Apply(schema, source, fields, retired);
+        if (IsMoving(source)) fields["axes"] = JsonSerializer.SerializeToElement("shared");
+        Apply(schema, source, fields, retired, state);
         foreach (var sibling in source.ElementsAfterSelf().Take(copies))
             sibling.SetAttributeValue("IsClonedByNode", donor);
     }
 
     private static bool CanLink(XElement node) => KinematicTemplateEditor.Type(node) == "TMachineAxis" &&
         !node.Descendants().Any(OsdTools.IsBranchElement) &&
-        node.Element("ParameterName") == null && (string?)node.Element("AxisType")?.Attribute("DefaultValue") is null or "Fixed" &&
+        (node.Element("ParameterName") == null && (string?)node.Element("AxisType")?.Attribute("DefaultValue") is null or "Fixed" ||
+            IsMoving(node) && Field(node, "ParameterName") is { } parameter && Value(parameter) is { Length: > 0 }) &&
         node.Element("Matrix")?.Elements().Where(e => KinematicTemplateEditor.Type(e)?.StartsWith("TRotate", StringComparison.Ordinal) == true)
             .GroupBy(KinematicTemplateEditor.Type).Any(g => g.Skip(1).Any()) != true;
 
@@ -173,7 +181,21 @@ internal static partial class KinematicClones
         if (!CanLink(node) || node.ElementsBeforeSelf().Where(e => Id(e) == id && CanLink(e) &&
                 e.Attribute("IsClonedByNode") == null).ToArray() is not [var donor])
             throw Error("missing donor before linked copy " + Id(node));
+        if (IsMoving(donor) || IsMoving(node))
+            foreach (string key in new[] { "ParameterName", "AxisType", "Scale", "Channel", "Direction", "RapidFeed" })
+                if (!XNode.DeepEquals(Field(donor, key), Field(node, key)))
+                    throw Error("linked copy must retain the donor's " + key + " at " + Id(node));
         return donor;
+    }
+
+    internal static void ValidateMotionLinks(XElement schema)
+    {
+        foreach (var node in schema.Descendants().Where(n => n.Attribute("IsClonedByNode") != null && IsMoving(n) && CanLink(n)))
+        {
+            var donor = Donor(node);
+            if (donor.Elements("Matrix").Any(m => m.HasElements))
+                throw Error("offset donor on linked copy " + Id(node));
+        }
     }
 
     internal static void BindLinked(XElement schema, Dictionary<string, KinematicImage> bindings, HashSet<string> available)

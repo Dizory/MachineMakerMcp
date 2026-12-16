@@ -63,6 +63,24 @@ internal static partial class KinematicTemplateEditor
                 dynamic linked = copy;
                 if (!ReferenceEquals(linked.GetParent(), parent) || !linked.IsClonedNode ||
                     matches.Values.Any(n => ReferenceEquals(n, copy))) throw new InvalidDataException(unsupported);
+                if (Value(expected, "ParameterName") is { Length: > 0 } shared)
+                {
+                    dynamic source = original;
+                    var parameterNode = state.Elements().SingleOrDefault(e => Id(e) == shared);
+                    if (parameterNode == null || Value(parameterNode, "Address") is not { Length: > 0 } sharedAddress ||
+                        (string?)linked.AxisParameters?.Address != sharedAddress ||
+                        (string)linked.GetIncomingConnectionType().ToString() != Value(expected, "AxisType") ||
+                        linked.AxisParameters.Channel != source.AxisParameters.Channel ||
+                        linked.AxisParameters.Scale != source.AxisParameters.Scale)
+                        throw new InvalidDataException(unsupported);
+                    dynamic joint = (object?)linked.GetIncomingMovableConnection() ?? throw new InvalidDataException(unsupported);
+                    dynamic donorJoint = (object?)source.GetIncomingMovableConnection() ?? throw new InvalidDataException(unsupported);
+                    if (joint.Min != donorJoint.Min ||
+                        joint.Max != donorJoint.Max || joint.Home != donorJoint.Home ||
+                        joint.DesignTimeValue != donorJoint.DesignTimeValue ||
+                        joint.IsInverted != donorJoint.IsInverted || !joint.DirectionD.Equals(donorJoint.DirectionD))
+                        throw new InvalidDataException(unsupported);
+                }
                 var pose = KinematicClones.Matrix(expected);
                 dynamic actual = linked.Location.MatrixD;
                 for (int i = 0; i < 12; i++)

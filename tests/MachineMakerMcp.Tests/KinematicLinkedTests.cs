@@ -7,6 +7,38 @@ namespace MachineMakerMcp.Tests;
 public sealed class KinematicLinkedTests
 {
     [SwissNativeFact]
+    public Task RadialSlidesRestoreOneAddressAndThreeNativeJoints() => SwissNativeServer.Run(async call =>
+    {
+        var source = await call("create_kinematic_draft", JsonNode.Parse("""
+            {"definition":{"name":"Radial slide","nodes":[
+              {"kind":"base","id":"Base"},
+              {"kind":"linear","id":"Slide","parent":"Base","direction":[1,0,0],"address":"Q","min":0,"max":25},
+              {"kind":"tool","id":"Head","parent":"Base","number":1},
+              {"kind":"workpiece","id":"Table","parent":"Base","number":1}
+            ]}}
+            """)!);
+        var template = new { path = (string)source["path"]!, sha256 = (string)source["sourceSha256"]! };
+        var definition = new { name = "Radial slides", template, images = new {},
+            edits = new[] { new { op = "linkedCopies", id = "Slide", count = 2 } } };
+        var draft = await call("create_kinematic_draft", JsonSerializer.SerializeToNode(new { definition, editorReady = true })!);
+        Assert.True((bool)draft["machineCoreVerified"]!);
+        var doc = XDocument.Load((string)draft["path"]!);
+        Assert.Equal("Q", (string?)Assert.Single(doc.Descendants("Address")).Attribute("DefaultValue"));
+        Assert.Equal(2, doc.Descendants().Attributes("IsClonedByNode").Count());
+        var reopened = new { path = (string)draft["path"]!, sha256 = (string)draft["sourceSha256"]! };
+        var preview = await call("preview_kinematic_template", JsonSerializer.SerializeToNode(new
+            { definition = new { template = reopened }, positions = new { Q = 12 } })!);
+        var slides = preview["nodes"]!.AsArray().Where(n => (string?)n!["address"] == "Q").ToArray();
+        Assert.Equal(3, slides.Length);
+        for (int i = 0; i < slides.Length; i++)
+        {
+            var p = slides[i]!["coordinatesMm"]!;
+            Assert.Equal(12 * Math.Cos(i * 2 * Math.PI / 3), (double)p[0]!, 7);
+            Assert.Equal(12 * Math.Sin(i * 2 * Math.PI / 3), (double)p[1]!, 7);
+        }
+    });
+
+    [SwissNativeFact]
     public Task OffsetLeafMovesOnlyItsLocalImageBeforeNativeDuplication() => SwissNativeServer.Run(async call =>
     {
         var mesh = new KinematicSolidMesh();

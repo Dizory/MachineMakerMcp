@@ -17,7 +17,7 @@ public static partial class OsdTools
         [Description("ID из generate_lathe_layout, например LatheMillingMachine_ZX_Turret_B_Tailstock.")] string layout,
         [Description("Размеры в мм: centerDistance, centerHeight, bedWidth, bedHeight, spindleDiameter, spindleLength, " +
             "chuckDiameter, chuckLength, boreDiameter, gripDiameter, turretRadius, turretThickness, radialClearance. " +
-            "Также jawCount (2–8) и stations (2–240). Для первого расчёта можно опустить объект.")] JsonElement? dimensions = null,
+            "Также jawCount (2–8), stations (2–240) и jawTravel (радиальный ход одного кулачка, 0 оставляет кулачки неподвижными, больше 0 добавляет ручные оси ChuckJaw и при наличии противошпинделя SubChuckJaw).")] JsonElement? dimensions = null,
         [Description("Правки ходов осей по адресам как в generate_lathe_layout.settings.axes.")] JsonElement? axes = null,
         CancellationToken cancellationToken = default) => Run(cancellationToken, () =>
             Task.FromResult(KinematicLatheLayouts.Geometry(name, layout, dimensions, axes, cancellationToken)));
@@ -37,7 +37,7 @@ internal static partial class KinematicLatheLayouts
         var fields = KinematicTree.Fields(input ?? JsonSerializer.SerializeToElement(new { }), "dimensions",
             "centerDistance", "centerHeight", "bedWidth", "bedHeight", "spindleDiameter", "spindleLength",
             "chuckDiameter", "chuckLength", "boreDiameter", "gripDiameter", "jawCount", "stations",
-            "turretRadius", "turretThickness", "radialClearance");
+            "turretRadius", "turretThickness", "radialClearance", "jawTravel");
         var dimensions = new Dictionary<string, double>();
         double Read(string key, double fallback, double min = 1, double max = 100000)
         {
@@ -58,6 +58,7 @@ internal static partial class KinematicLatheLayouts
         double housing = Read("spindleLength", 320);
         double bore = Read("boreDiameter", Math.Min(chuck,spindle)*0.6, 0)/2;
         double grip = Read("gripDiameter", chuck*0.5, 1)/2;
+        double travel = Read("jawTravel", 0, 0);
         if (bore >= Math.Min(chuck, spindle)) throw DimensionError("boreDiameter");
         if (grip >= 0.9*chuck) throw DimensionError("gripDiameter");
         double r = Read("turretRadius", 120, 10), t = Read("turretThickness", 65, 5);
@@ -130,21 +131,39 @@ internal static partial class KinematicLatheLayouts
                 m.Sleeve(spindle,-housing-nose,-nose,bore);
                 m.Box([0,-(h+spindle)/2,-nose-housing/2],[1.6*spindle,h-spindle,housing]);
             }
-            void Chuck(KinematicSolidMesh m)
+            var jawCommands = new List<object>();
+            void Chuck(string spindleId, string address, int channel)
             {
-                m.Sleeve(chuck,-nose,0,bore);
                 double outer = chuck*0.95, depth = Math.Min(0.35*chuck,0.5*nose);
                 double jawWidth = Math.Min(0.26*chuck,1.6*grip*Math.Sin(Math.PI/jaws));
-                for (int i = 0; i < jaws; i++)
+                Put(spindleId, steel, m =>
                 {
-                    double angle = Math.Tau*i/jaws;
-                    var (s,c) = Math.SinCos(angle);
-                    double center = (grip+outer)/2;
-                    m.Box([center*c,center*s,depth/2],[outer-grip,jawWidth,depth],angle);
+                    m.Sleeve(chuck,-nose,0,bore);
+                    if (travel > 0) return;
+                    for (int i = 0; i < jaws; i++)
+                    {
+                        double angle = Math.Tau*i/jaws;
+                        var (s,c) = Math.SinCos(angle);
+                        double center = (grip+outer)/2;
+                        m.Box([center*c,center*s,depth/2],[outer-grip,jawWidth,depth],angle);
+                    }
+                });
+                if (travel == 0) return;
+                var spec = KinematicChuck.ReadDimensions(JsonSerializer.SerializeToElement(new
+                {
+                    bodyDiameter = 2*chuck, bodyLength = nose, boreDiameter = 2*bore, jawCount = jaws,
+                    jawInnerRadius = grip, jawLength = outer-grip, jawWidth, jawHeight = depth, jawTravel = travel
+                }));
+                var parts = KinematicChuck.AddJaws(definition["nodes"]!.AsArray(), spindleId, spec, address, channel);
+                foreach (var (jawId, angle, jaw) in parts)
+                {
+                    nodes.Add(jawId, jaw);
+                    Put(jawId, steel, m => m.Box([0,0,0], [outer-grip,jawWidth,depth], angle));
                 }
+                jawCommands.Add(new { spindleId, address, channel, min = 0, max = travel, source = parts[0].Id });
             }
             Put("MainChuckMount", slide, Housing);
-            Put("AxisC", steel, Chuck);
+            Chuck("AxisC", "ChuckJaw", 1);
             if (layout.HasSubSpindle)
             {
                 // Housing rides ZB but does not rotate with the counterspindle.
@@ -153,7 +172,7 @@ internal static partial class KinematicLatheLayouts
                     m.Sleeve(spindle,nose,nose+housing,bore);
                     m.Box([0,-(h+spindle)/2,nose+housing/2],[1.6*spindle,h-spindle,housing]);
                 });
-                Put("AxisC2", steel, Chuck);
+                Chuck("AxisC2", "SubChuckJaw", layout.Dual ? 2 : 1);
             }
             else
             {
@@ -198,10 +217,11 @@ internal static partial class KinematicLatheLayouts
             return new
             {
                 schema = "mm.lathe-geometry/1", layout = layout.Id, units = "mm", dimensions, folder = directory.Path,
-                models, draftArguments = new { definition = result },
+                models, jawCommands, draftArguments = new { definition = result },
                 notes = new[] { "Упрощённая параметрическая геометрия MCP. Сверьте установочные размеры и ходы по чертежу.",
                     "Торец основного патрона на Z=0, встречный торец или конец пиноли на Z=centerDistance в проектном положении.",
-                    "Кулачки неподвижны относительно патрона. Проверка столкновений и движения не выполнялась." }
+                    travel > 0 ? "Ход кулачка задаётся по радиусу. Проверка столкновений и движения не выполнялась." :
+                        "Кулачки неподвижны относительно патрона. Проверка столкновений и движения не выполнялась." }
             };
         }
         catch

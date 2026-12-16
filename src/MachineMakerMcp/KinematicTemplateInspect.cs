@@ -90,7 +90,7 @@ public static partial class OsdTools
             }).ToArray(),
             axes = state.Elements().Where(IsTemplateAxis).Select(e => new
             {
-                id = KinematicCollisions.Id(e), address = Value(e, "Address"), min = Value(e, "Min"),
+                id = KinematicCollisions.Id(e), address = Value(e, "Address"), enabled = Value(e, "Enabled"), min = Value(e, "Min"),
                 max = Value(e, "Max"), home = Value(e, "InitialValue"), design = Value(e, "DesignTimeValue"),
                 control = Value(e, "AxisControl"), increment = Value(e, "Incr"), hasBrake = Value(e, "HasBrake"),
                 priority = Value(e, "Priority"), order = Value(e, "Order")

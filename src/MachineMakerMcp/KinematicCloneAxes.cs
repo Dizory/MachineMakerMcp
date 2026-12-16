@@ -17,9 +17,11 @@ internal static partial class KinematicClones
             .Select(_ => new Dictionary<string, XElement>(StringComparer.Ordinal)).ToArray();
         var moving = prototype.Where(IsMoving).ToArray();
         if (moving.Length == 0 && supplied.ValueKind == JsonValueKind.Undefined) return result;
-        if (moving.Length == 0 || state == null || supplied.ValueKind != JsonValueKind.Array ||
-            supplied.GetArrayLength() != copies)
-            throw Error("axes must have one mapping object per copy of a moving branch");
+        static bool Shared(JsonElement item) => item.ValueKind == JsonValueKind.String && item.GetString() == "shared";
+        bool shareAll = Shared(supplied);
+        if (moving.Length == 0 || state == null || !shareAll &&
+            (supplied.ValueKind != JsonValueKind.Array || supplied.GetArrayLength() != copies))
+            throw Error("axes must be shared or have one mapping object per copy of a moving branch");
 
         // Refuse expression-based offsets until their axis dependencies can be remapped.
         foreach (var node in prototype)
@@ -43,19 +45,24 @@ internal static partial class KinematicClones
                 KinematicTemplateEditor.Type(axis) != "TMachineStateParameter" ||
                 axis.Descendants().Any(e => e.Attribute("DefaultValueExpression") != null ||
                     Value(e)?.Contains('[') == true) ||
-                axis.Elements("Address").ToArray() is not [var address] || Value(address) is not { Length: > 0 } ||
-                schema.Descendants("ParameterName").Count(field =>
-                    string.Equals(Value(field), parameter, StringComparison.OrdinalIgnoreCase)) != 1)
-                throw Error("expected an independent addressed parameter on " + Id(node));
+                axis.Elements("Address").ToArray() is not [var address] || Value(address) is not { Length: > 0 })
+                throw Error("expected an addressed parameter on " + Id(node));
             return axis;
         }).ToArray();
 
+        if (shareAll) return result;
+        var uses = schema.Descendants("ParameterName").Select(Value).OfType<string>()
+            .ToLookup(name => name, StringComparer.OrdinalIgnoreCase);
         for (int copy = 0; copy < copies; copy++)
         {
             var map = KinematicTree.Fields(supplied[copy], "edits.clone.axes", axisIds);
             for (int index = 0; index < axisIds.Length; index++)
             {
                 string context = "edits.clone.axes." + axisIds[index];
+                // A shared joint keeps both its ParameterName and any SpindleParamID references.
+                if (Shared(map[axisIds[index]])) continue;
+                if (uses[Id(originals[index])].Count() != 1)
+                    throw Error("cannot split a dependent parameter on " + axisIds[index] + " use shared");
                 var values = KinematicTree.Fields(map[axisIds[index]], context, "parameter", "address");
                 string parameter = KinematicTree.ReadText(values["parameter"], context + ".parameter");
                 string address = KinematicTree.ReadText(values["address"], context + ".address");
