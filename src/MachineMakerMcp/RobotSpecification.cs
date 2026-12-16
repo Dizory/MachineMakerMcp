@@ -10,18 +10,26 @@ namespace MachineMakerMcp;
 public static partial class OsdTools
 {
     [McpServerTool(Name = "create_robot_spec", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Создать JSON для штатной команды загрузки параметров Generic Robot того же класса в MachineMaker. " +
-        "Проверяет параметры и рассчитывает каноническую позу автономно. Файлы геометрии и схему CAM не создаёт.")]
+     Description("Создать JSON для загрузки параметров Generic Robot того же класса в MachineMaker " +
+        "или подготовить явное дерево для Robot4Axes и Robot5Axes.")]
     public static string CreateRobotSpec(
         [Description("Объект {name, class, brand?, model?, plane?:ZX|ZY, baseAtJ2?, joints, tcp?}. " +
             "class: Robot6Axes, Robot6AxesHeavyDuty, Robot6AxesFlexibleHeavyDuty, Cobot6Axes, Cobot7Axes, Scara4Axes или Palletizing. " +
             "joints в порядке осей класса, каждый {axis:{point:[x,y,z],direction:[x,y,z]},min,max,home?,designTime?,limits?}. " +
             "Координаты от базы в мм, направления со знаком, ходы в градусах или мм. tcp — правила MM19 " +
             "{convention?,additional?,captions?,axes?}. Допустим повторный ввод specification из ответа. " +
-            "Сверьте adjustedJoints и specification перед импортом.")] JsonElement specification,
-        CancellationToken cancellationToken = default)
+            "Сверьте adjustedJoints и specification перед импортом. Для explicitTree: " +
+            "{name,class:Robot4Axes|Robot5Axes,base?,joints,flange:{point,rotation?,image?},tcp?}. " +
+            "В этом режиме base, flange и tcp имеют формат generate_robot_layout, joint может задавать address и image.")]
+        JsonElement specification,
+        CancellationToken cancellationToken = default,
+        [Description("genericRobot (по умолчанию) сохраняет штатный JSON. explicitTree возвращает draftArguments для Robot4Axes или Robot5Axes.")]
+        string outputFormat = "genericRobot")
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (outputFormat == "explicitTree")
+            return KinematicRobotAxisSpec.Create(specification);
+        if (outputFormat != "genericRobot") throw new McpException("ROBOT_SPEC_INVALID: outputFormat");
         var input = RobotSpecification.Validate(specification);
         var saved = RobotSpecification.Canonical(input);
         RobotSpecification.Compare(input, saved, out var changes);
@@ -78,7 +86,10 @@ internal static class RobotSpecification
         Require(!Has("format") || Text(fields["format"]) == "generic-robot-spec", "format");
         Require(!Has("version") || fields["version"].ValueKind == JsonValueKind.Number &&
             fields["version"].TryGetInt32(out int version) && version == 1, "version");
-        Require(Text(fields["class"]) is "Robot6Axes" or "Robot6AxesHeavyDuty" or "Robot6AxesFlexibleHeavyDuty" or
+        string robotClass = Text(fields["class"]);
+        if (robotClass is "Robot4Axes" or "Robot5Axes")
+            throw new McpException($"ROBOT_SPEC_ABSTRACT_CLASS: {robotClass} is abstract and cannot be loaded as Generic Robot. Use outputFormat=explicitTree.");
+        Require(robotClass is "Robot6Axes" or "Robot6AxesHeavyDuty" or "Robot6AxesFlexibleHeavyDuty" or
             "Cobot6Axes" or "Cobot7Axes" or "Scara4Axes" or "Palletizing", "class");
         Require(!string.IsNullOrWhiteSpace(Text(fields["name"])), "name");
         foreach (var key in new[] { "brand", "model" }) if (Has(key)) Text(fields[key]);
@@ -113,7 +124,7 @@ internal static class RobotSpecification
                 else Text(value);
             }
         }
-        int expected = Text(fields["class"]) switch { "Palletizing" or "Scara4Axes" => 4, "Cobot7Axes" => 7, _ => 6 };
+        int expected = robotClass switch { "Palletizing" or "Scara4Axes" => 4, "Cobot7Axes" => 7, _ => 6 };
         Require(fields["joints"].ValueKind == JsonValueKind.Array && fields["joints"].GetArrayLength() == expected,
             "expected " + expected + " joints");
         foreach (var item in fields["joints"].EnumerateArray())

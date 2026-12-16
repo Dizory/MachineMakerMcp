@@ -15,7 +15,8 @@ public static class AssemblyTools
 {
     internal sealed record Manifest(string Schema, string Units, Node[] Nodes, Asset[] Models, Diagnostic[] Diagnostics);
     internal sealed record Node(string Id, string? Parent, string? Name, string? Model);
-    internal sealed record Asset(string Path, string? Sha256, string Ch);
+    internal sealed record Asset(string Path, string? Sha256, string Ch,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] StepAppearance? Appearance = null);
     internal sealed record Diagnostic(string Code, int? Line);
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -44,7 +45,10 @@ public static class AssemblyTools
     }
 
     internal sealed record StepManifest(int Nodes, int Diagnostics, Dictionary<string, string> Images,
-        (string NodeId, string Model)[] Occurrences);
+        (string NodeId, string Model)[] Occurrences)
+    {
+        internal Dictionary<string, StepAppearance?> Appearance { get; init; } = [];
+    }
 
     internal static StepManifest CheckStepManifest(byte[] bytes, bool confirmed = false)
     {
@@ -54,7 +58,8 @@ public static class AssemblyTools
             throw new McpException("STEP_OUTPUT_INVALID");
         return new StepManifest(doc.Nodes.Length, doc.Diagnostics.Length,
             doc.Models.ToDictionary(m => m.Path, m => m.Sha256!, StringComparer.Ordinal),
-            doc.Nodes.Where(n => n.Model != null).Select(n => (n.Id, n.Model!)).ToArray());
+            doc.Nodes.Where(n => n.Model != null).Select(n => (n.Id, n.Model!)).ToArray())
+            { Appearance = doc.Models.ToDictionary(m => m.Path, m => m.Appearance, StringComparer.Ordinal) };
     }
 
     internal static void ValidateGeneratedManifest(byte[] bytes) => _ = ParseManifest(bytes);
@@ -627,6 +632,7 @@ public static class AssemblyTools
                     s.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
                     Regex.IsMatch(s, @"^(?:con|nul|prn|aux|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)", RegexOptions.IgnoreCase)))
                 throw new McpException("ASSEMBLY_MODEL");
+            asset.Appearance?.Validate();
             unused.Add(asset.Path);
         }
         var keys = new HashSet<string>(unused, StringComparer.Ordinal);

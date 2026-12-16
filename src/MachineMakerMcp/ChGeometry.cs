@@ -18,8 +18,14 @@ internal sealed class ChGeometry(double[] osdMatrix)
         // CHMaker copies the column-major OSD Matrix into each hull header. Its vertices
         // are already expressed in the parent's frame. Applying this matrix again would move them twice.
         for (int i = 0; i < 16; i++)
-            if (BinaryPrimitives.ReadDoubleLittleEndian(data[(8 * i)..]) != osdMatrix[4 * (i % 4) + i / 4])
+        {
+            double actual = BinaryPrimitives.ReadDoubleLittleEndian(data[(8 * i)..]);
+            double expected = osdMatrix[4 * (i % 4) + i / 4];
+            // MM19 normalizes rotations on save, leaving the CH header unchanged.
+            // cos(90°) can go from 6.12e-17 to 2.22e-16. Keep translations exact.
+            if (actual != expected && !(i / 4 < 3 && i % 4 < 3 && Math.Abs(actual - expected) <= 1e-15))
                 throw new McpException("CH_MATRIX_MISMATCH");
+        }
         matrixPending = true;
     }
 

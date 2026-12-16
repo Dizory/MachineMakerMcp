@@ -22,14 +22,15 @@ internal static partial class StepPart21
             {
                 if (!FacetLabel() || !ReferenceList(out var bounds) || !Take(',') ||
                     !Reference(out int plane) || !Take(',')) return false;
-                if (bounds.Length != 1 || !Match(".T."u8)) throw new McpException("STEP_FACET_FORMAT");
+                if (bounds.Length != 1) throw new McpException("STEP_FACET_FORMAT");
+                ReadSense(target, id);
                 if (!Take(')')) return false;
                 target.Face(id, bounds[0], plane);
             }
             else if (type.SequenceEqual("FACE_OUTER_BOUND"u8))
             {
                 if (!FacetLabel() || !Reference(out int loop) || !Take(',')) return false;
-                if (!Match(".T."u8)) throw new McpException("STEP_FACET_FORMAT");
+                ReadSense(target, id);
                 if (!Take(')')) return false;
                 target.Bound(id, loop);
             }
@@ -45,6 +46,13 @@ internal static partial class StepPart21
             }
             else return Arguments();
             return true;
+        }
+
+        private void ReadSense(StepFacets target, int id)
+        {
+            if (Match(".T."u8)) return;
+            if (!target.Polygons || !Match(".F."u8)) throw new McpException("STEP_FACET_FORMAT");
+            target.Reverse(id);
         }
 
         private bool FacetLabel() => Take('(') && TextField() && Take(',');

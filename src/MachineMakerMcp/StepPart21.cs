@@ -27,10 +27,10 @@ internal static partial class StepPart21
         return graph;
     }
 
-    internal static StepFacets.Result ReadFacets(ReadOnlySpan<byte> bytes, CancellationToken token)
+    internal static StepFacets.Result ReadFacets(ReadOnlySpan<byte> bytes, CancellationToken token, bool polygons = false)
     {
         var placements = new StepPlacements();
-        var facets = new StepFacets();
+        var facets = new StepFacets(polygons);
         var occurrences = Parse(bytes, token, placements, facets).Expand(token);
         var resolved = placements.Resolve(occurrences, token);
         return new(resolved.SourceToMm, facets.Resolve(placements, occurrences[0].DefinitionId, resolved, token),

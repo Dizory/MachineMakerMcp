@@ -5,6 +5,18 @@ internal static class ConveyorMesh
     private const int RollerSegments = 12;
     private const int MaxTotalTriangles = 1_000_000;
 
+    internal static byte[] BuildLoad(ConveyorMotion.Load load, CancellationToken token)
+    {
+        double x = load.Width / 2, y = load.Length / 2, z = load.Height;
+        double[][] vertices = [[-x, -y, 0], [x, -y, 0], [x, y, 0], [-x, y, 0],
+            [-x, -y, z], [x, -y, z], [x, y, z], [-x, y, z]];
+        int[][] triangles = [[0, 3, 2], [0, 2, 1], [4, 5, 6], [4, 6, 7],
+            [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5],
+            [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
+        return OsdMeshWriter.Encode(new(vertices, triangles),
+            [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "SprutCAM", [.78, .5, .2], token);
+    }
+
     internal static byte[] Build(ConveyorRoute.Section section, ref int totalTriangles, CancellationToken token)
     {
         bool rollers = section.Kind == "roller";

@@ -12,19 +12,24 @@ internal static class StepStandalone
     {
         public string Name { get; } = name ?? "";
         public string? Model { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public StepAppearance? Appearance { get; set; }
         public List<Entry> Items { get; } = [];
     }
 
     internal static void Export(byte[] input, string output, bool splitBodies = false)
     {
         StepFacets.Result geometry;
-        try { geometry = StepPart21.ReadFacets(input, default); }
+        try { geometry = StepPart21.ReadFacets(input, default, polygons: true); }
         catch (McpException) when (BrepAvailable)
         {
-            ExportBrep(output, splitBodies);
+            RunKernel(output, splitBodies);
             return;
         }
         if (geometry.Parts.Count is < 1 or > 256) throw new McpException("STEP_FACET_LIMIT");
+        var styles = BrepAvailable && (input.AsSpan().IndexOf("STYLED_ITEM"u8) >= 0 ||
+            input.AsSpan().IndexOf("PROPERTY_DEFINITION_REPRESENTATION"u8) >= 0)
+            ? RunKernel(output, false, appearanceOnly: true) : null;
         var stack = new List<Entry>();
         int index = 0;
         long total = 0;
@@ -41,7 +46,14 @@ internal static class StepStandalone
             var part = geometry.Parts[index++];
             if (!node.Path.SequenceEqual(part.Path) || part.DefinitionId != node.DefinitionId)
                 throw new InvalidDataException();
-            byte[] bytes = StepFacetImage.Encode(part, default);
+            var look = styles == null ? null : new StepStyles.Model(styles, part.Triangles.Length);
+            if (look != null)
+            {
+                for (int j = 0; j < part.Triangles.Length; j++)
+                    look.Add(j, (ulong)part.Triangles[j].FaceId, (ulong)part.SolidId, (ulong)part.DefinitionId);
+                item.Appearance = look.Finish();
+            }
+            byte[] bytes = StepFacetImage.Encode(part, default, colors: look?.Colors);
             if (bytes.Length > StepWorker.ImageLimit || (total += bytes.Length) > 256L * 1024 * 1024)
                 throw new McpException("STEP_FACET_LIMIT");
             item.Model = Guid.NewGuid().ToString("N") + ".OSD";
@@ -56,7 +68,7 @@ internal static class StepStandalone
     internal static bool BrepAvailable => File.Exists(Module);
     private static string Module => Path.Combine(AppContext.BaseDirectory, "mm-step-geometry.exe");
 
-    private static void ExportBrep(string output, bool splitBodies)
+    private static StepStyles? RunKernel(string output, bool splitBodies, bool appearanceOnly = false)
     {
         var info = new ProcessStartInfo(Module)
         {
@@ -64,19 +76,25 @@ internal static class StepStandalone
             RedirectStandardOutput = true, RedirectStandardError = true,
             WorkingDirectory = Environment.CurrentDirectory
         };
-        if (splitBodies) info.ArgumentList.Add("--split-bodies");
+        if (appearanceOnly) info.ArgumentList.Add("--appearance");
+        else if (splitBodies) info.ArgumentList.Add("--split-bodies");
         using var module = Process.Start(info) ?? throw new McpException("STEP_GEOMETRY_START");
         var errors = module.StandardError.BaseStream.CopyToAsync(Stream.Null);
         try
         {
             using var stream = new BinaryReader(module.StandardOutput.BaseStream);
             Directory.CreateDirectory(output);
-            var root = Decode(stream, output);
+            if (!appearanceOnly && stream.ReadUInt32() != 0x32534d4d) throw new InvalidDataException();
+            var styles = StepStyles.Read(stream);
+            var root = appearanceOnly ? null : Decode(stream, output, styles);
+            if (appearanceOnly && stream.BaseStream.ReadByte() != -1) throw new InvalidDataException();
             module.WaitForExit();
             errors.GetAwaiter().GetResult();
             if (module.ExitCode != 0) throw new McpException("STEP_GEOMETRY_UNSUPPORTED");
+            if (appearanceOnly) return styles;
             using var tree = new FileStream(Path.Combine(output, "pair.step.JSON"), FileMode.CreateNew);
             JsonSerializer.Serialize(tree, root, new JsonSerializerOptions { MaxDepth = 96 });
+            return null;
         }
         catch (EndOfStreamException) { throw new McpException("STEP_GEOMETRY_UNSUPPORTED"); }
         finally
@@ -90,9 +108,9 @@ internal static class StepStandalone
         }
     }
 
-    private static Entry Decode(BinaryReader reader, string output)
+    private static Entry Decode(BinaryReader reader, string output, StepStyles styles)
     {
-        if (reader.ReadUInt32() != 0x31534d4d) throw new InvalidDataException();
+
         int count = reader.ReadInt32();
         if (count is < 1 or > 256) throw new McpException("STEP_GEOMETRY_COUNT");
         var root = new Entry("Assembly");
@@ -123,13 +141,18 @@ internal static class StepStandalone
             if (size is < 1 or > 300000 || (total += 240L + 52L * size) > 256L * 1024 * 1024)
                 throw new McpException("STEP_GEOMETRY_LIMIT");
             var faces = new StepFacets.Triangle[size];
+            var look = new StepStyles.Model(styles, size);
             for (int f = 0; f < size; f++)
             {
+                look.Add(f, reader.ReadUInt64(), reader.ReadUInt64(), reader.ReadUInt64());
                 var points = new double[3][];
                 for (int v = 0; v < 3; v++) points[v] = [reader.ReadDouble(), reader.ReadDouble(), reader.ReadDouble()];
                 faces[f] = new(f, [], points);
             }
-            byte[] bytes = StepFacetImage.Encode(new([], i, i, faces), default);
+            parent.Appearance = look.Finish();
+            byte[] bytes = StepFacetImage.Encode(new([], i, i, faces), default, colors: look.Colors);
+            if ((total += bytes.Length - (240L + 52L * size)) > 256L * 1024 * 1024)
+                throw new McpException("STEP_GEOMETRY_LIMIT");
             parent.Model = Guid.NewGuid().ToString("N") + ".OSD";
             using var file = new FileStream(Path.Combine(output, parent.Model), FileMode.CreateNew);
             file.Write(bytes);

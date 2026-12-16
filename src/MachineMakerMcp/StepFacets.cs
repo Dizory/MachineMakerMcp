@@ -5,11 +5,14 @@ namespace MachineMakerMcp;
 
 // Triangle and convex quadrilateral subset. This resolves the referenced loops, without trying
 // to tessellate curved surfaces or infer a closed body from a shell name.
-internal sealed class StepFacets
+internal sealed class StepFacets(bool polygons = false)
 {
     private const int MaxRecords = 100_000;
     internal const int MaxTriangles = 4096;
     internal const int MaxParts = 256;
+    internal bool Polygons => polygons;
+    private readonly HashSet<int> reversed = [];
+    internal void Reverse(int id) => reversed.Add(id);
     private readonly Dictionary<int, int> solids = [];
     private readonly Dictionary<int, int[]> shells = [];
     private readonly Dictionary<int, Surface> faces = [];
@@ -26,7 +29,7 @@ internal sealed class StepFacets
 
     internal void Loop(int id, int[] points)
     {
-        if (points.Length is not (3 or 4)) throw new McpException("STEP_FACET_FORMAT");
+        if (points.Length < 3 || points.Length > (polygons ? 256 : 4)) throw new McpException("STEP_FACET_FORMAT");
         for (int i = 1; i < points.Length; i++)
             if (Array.IndexOf(points, points[i], 0, i) >= 0)
                 throw new McpException("STEP_FACET_LINK");
@@ -91,7 +94,23 @@ internal sealed class StepFacets
                 int[] pointIds = Link(loops, loop);
                 var points = Array.ConvertAll(pointIds, p => model.FacetVector(p, true));
                 var plane = model.FacetPlane(Link(planes, face.Plane));
-                var transformed = StepTriangle.Transform(points, plane.Origin, plane.Z, plane.X,
+                var normal = reversed.Contains(faceId) ? plane.Z.Select(v => -v).ToArray() : plane.Z;
+                if (reversed.Contains(face.Bound))
+                {
+                    pointIds = pointIds.Reverse().ToArray();
+                    Array.Reverse(points);
+                }
+                if (polygons && pointIds.Length >= 4)
+                {
+                    foreach (var (a,b,c) in StepPolygon.Split(points, normal, token))
+                    {
+                        var vertices = StepTriangle.Transform([points[a],points[b],points[c]], plane.Origin,
+                            normal, plane.X, resolved.SourceToMm, placement.Matrix);
+                        triangles[triangleIndex++] = new(faceId, [pointIds[a],pointIds[b],pointIds[c]], vertices);
+                    }
+                    continue;
+                }
+                var transformed = StepTriangle.Transform(points, plane.Origin, normal, plane.X,
                     resolved.SourceToMm, placement.Matrix);
                 if (pointIds.Length == 3)
                 {
@@ -137,9 +156,9 @@ internal sealed class StepFacets
         {
             token.ThrowIfCancellationRequested();
             if (faces.TryGetValue(faceId, out var face) && bounds.TryGetValue(face.Bound, out int loop) &&
-                loops.TryGetValue(loop, out var pointIds) && pointIds.Length == 4)
+                loops.TryGetValue(loop, out var pointIds) && pointIds.Length >= 4)
             {
-                if (++triangleCount > remaining) throw new McpException("STEP_FACET_LIMIT");
+                if ((triangleCount += pointIds.Length - 3) > remaining) throw new McpException("STEP_FACET_LIMIT");
             }
         }
 

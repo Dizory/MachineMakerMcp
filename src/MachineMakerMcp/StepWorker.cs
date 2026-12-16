@@ -161,10 +161,11 @@ internal static class StepWorker
             new JsonDocumentOptions { MaxDepth = general ? 96 : 16, AllowDuplicateProperties = false });
         var nodes = new List<object>(nodeCount);
         var orderedModels = new List<FileInfo>(modelCount);
+        var looks = new Dictionary<string, StepAppearance>();
         void Visit(JsonElement entry, string id, string? parent)
         {
             if (nodes.Count >= nodeCount || entry.ValueKind != JsonValueKind.Object ||
-                entry.EnumerateObject().Any(p => p.Name is not ("Name" or "Model" or "Items")))
+                entry.EnumerateObject().Any(p => p.Name is not ("Name" or "Model" or "Items") && !(millimeters && p.Name == "Appearance")))
                 throw new InvalidDataException();
             string? name = entry.GetProperty("Name").GetString();
             string? model = entry.GetProperty("Model").GetString();
@@ -176,6 +177,13 @@ internal static class StepWorker
                 if (!models.Remove(model, out var file))
                     throw new InvalidDataException();
                 orderedModels.Add(file);
+            }
+            if (entry.TryGetProperty("Appearance", out var value))
+            {
+                if (model == null || value.Deserialize<StepAppearance>() is not { } appearance)
+                    throw new InvalidDataException();
+                appearance.Validate();
+                looks.Add(model, appearance);
             }
             nodes.Add(new { id, parent, name, model });
             var children = entry.GetProperty("Items");
@@ -193,11 +201,12 @@ internal static class StepWorker
         foreach (var (_, file) in logs.OrderBy(log => log.Order)
                      .ThenBy(log => log.File.Name, StringComparer.OrdinalIgnoreCase))
             CollectErrors(file, diagnostics);
-        var assets = orderedModels.Select(file => new
+        var assets = orderedModels.Select(file =>
         {
-            path = file.Name,
-            sha256 = Digest(Read(file.FullName, general ? ImageLimit : FileLimit)),
-            ch = "not_requested"
+            string sha256 = Digest(Read(file.FullName, general ? ImageLimit : FileLimit));
+            return looks.TryGetValue(file.Name, out var appearance)
+                ? (object)new { path = file.Name, sha256, ch = "not_requested", appearance = JsonSerializer.SerializeToElement(appearance, JsonSerializerOptions.Web) }
+                : new { path = file.Name, sha256, ch = "not_requested" };
         }).ToArray();
         byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(
             new { schema = "mm.assembly/1", units = millimeters ? "mm" : "unknown", nodes, models = assets, diagnostics });

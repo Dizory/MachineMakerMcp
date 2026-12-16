@@ -13,51 +13,53 @@ public static partial class OsdTools
     public static string AssembleKinematicCell(
         [Description("Название ячейки.")] string name,
         [Description("Группа ячейки. Группа каждого модуля должна совпадать.")] string group,
-        [Description("Массив {namespace,definition,parent?,mount?,origin?,rotation?,addresses}. parent — ID ранее собранного узла, mount — локальный ID монтажной точки. Оба по умолчанию Base. origin в мм, rotation XYZ в градусах. addresses явно отображает каждый адрес модуля в адрес ячейки.")] JsonElement modules) =>
-        JsonSerializer.Serialize(KinematicCell.Assemble(name, group, modules), JsonSerializerOptions.Web);
+        [Description(KinematicCell.ModuleContract)] JsonElement modules,
+        [Description(KinematicCell.LinkContract)] JsonElement? links = null) =>
+        JsonSerializer.Serialize(KinematicCell.Assemble(name, group, modules, links).Response, JsonSerializerOptions.Web);
 }
 
-internal static class KinematicCell
+internal static partial class KinematicCell
 {
-    internal static object Assemble(string name, string group, JsonElement modules)
+    internal sealed record Result(JsonElement Definition, IReadOnlyList<object> Modules)
     {
-        if (modules.ValueKind != JsonValueKind.Array || modules.GetArrayLength() is < 1 or > 32)
-            throw Error("required 1 to 32 modules");
+        internal object Response => new
+        {
+            schema = "mm.kinematic-cell/1", modules = Modules, draftArguments = new { definition = Definition }
+        };
+    }
+
+    internal static Result Assemble(string name, string group, JsonElement modules, JsonElement? links = null)
+    {
         var nodes = new JsonArray(new JsonObject { ["id"] = "Base", ["kind"] = "base" });
         var equipment = new JsonArray();
         var collisions = new JsonArray();
         var submachines = new JsonArray();
+        var latheConnectors = new JsonArray();
         var dimensions = new JsonObject();
-        var namespaces = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var available = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Base"] = null };
         var collisionSubtrees = new HashSet<string>(StringComparer.Ordinal);
         var parameters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var holders = new HashSet<(string Kind, int Channel, int Number)>();
         var report = new List<object>();
 
-        foreach (var module in modules.EnumerateArray())
+        var records = ReadModules(modules, group);
+        var connectors = IndexConnectors(records);
+        foreach (var module in OrderModules(records, connectors, available))
         {
-            var fields = KinematicTree.Fields(module, "module", "namespace", "definition", "parent", "mount", "origin", "rotation", "addresses");
-            string prefix = KinematicTree.ReadText(fields["namespace"], "module.namespace");
-            KinematicTree.CheckId(prefix, "module.namespace");
-            if (!namespaces.Add(prefix)) throw Error("duplicate namespace " + prefix);
+            var fields = module.Fields;
+            string prefix = module.Namespace;
             string Id(string key) => prefix + "_" + key;
-            string parent = KinematicTree.ReadText(fields["parent"], "module.parent", "Base");
-            string mount = KinematicTree.ReadText(fields["mount"], "module.mount", "Base");
-            if (!available.ContainsKey(parent)) throw Error("unknown or forward parent " + parent);
+            string parent = module.Connection == null ? module.Parent : connectors[module.Connection.Host].CellNode;
+            string mount = module.Connection == null ? module.Mount : module.Connectors[module.Connection.Mount].Node;
             for (string? ancestor = parent; ancestor != null; ancestor = available[ancestor])
                 if (collisionSubtrees.Contains(ancestor))
                     throw Error(prefix + ": mounting here would extend a collision exclusion from " + ancestor);
-            var definition = fields["definition"];
-            var parts = KinematicTree.Fields(definition, prefix + ".definition", "name", "group", "nodes", "machineDimensions",
-                "equipment", "collisionPairs", "submachines");
-            var tree = KinematicTree.ForPreview(definition);
-            if (tree.Group != group) throw Error(prefix + ": group must match " + group);
+            var parts = module.Parts;
+            var tree = module.Tree;
             var byId = tree.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
             if (!byId.ContainsKey(mount)) throw Error(prefix + ": unknown mounting point " + mount);
-            for (string? ancestor = mount; ancestor != null; ancestor = byId[ancestor].Parent)
-                if (byId[ancestor].Kind is not ("fixed" or "base") || byId[ancestor].OriginExpressions != null)
-                    throw Error(prefix + ": mounting point must have a fixed chain with numeric offsets");
+            if (!IsFixedMount(mount, byId))
+                throw Error(prefix + ": mounting point must have a fixed chain with numeric offsets");
 
             var addresses = tree.Nodes.Select(node => node.Address ?? node.Drive?.OutputAddress).OfType<string>().ToArray();
             var map = KinematicTree.Fields(fields["addresses"], prefix + ".addresses", addresses)
@@ -106,7 +108,6 @@ internal static class KinematicCell
                     node["origin"] = JsonSerializer.SerializeToNode(offset);
                     node["rotation"] = JsonSerializer.SerializeToNode(rotation);
                 }
-                else node["parent"] = Id(source.Parent!);
                 Rewrite(node, Id, "spindleAxis", "toolAxis", "visibleWithTool", "xAxis", "yAxis", "zAxis");
                 if (source.Address is { } address)
                 {
@@ -138,6 +139,18 @@ internal static class KinematicCell
                 var branches = entry["branches"]!.AsArray();
                 for (int i = 0; i < branches.Count; i++) branches[i] = Id(branches[i]!.GetValue<string>());
             });
+            Append("latheConnectors", latheConnectors, entry =>
+            {
+                Rewrite(entry, Id, "id", "selector");
+                Rewrite(entry, owner => owner switch
+                {
+                    "Base" or "Schema" => Id("Base"),
+                    _ when owner.StartsWith("Schema/", StringComparison.Ordinal) =>
+                        "Schema/" + attachmentId + "/" + Id("Base") + "/" +
+                        string.Join('/', owner.Split('/').Skip(1).Select(Id)),
+                    _ => Id(owner)
+                }, "owner");
+            });
             Append("collisionPairs", collisions, entry =>
             {
                 Rewrite(entry, Id, "node1", "node2");
@@ -158,13 +171,21 @@ internal static class KinematicCell
                             string address = rule[i]!.GetValue<string>();
                             if (address == "XY")
                             {
-                                if (map["X"] != "X" || map["Y"] != "Y")
+                                if (map.GetValueOrDefault("X") != "X" || map.GetValueOrDefault("Y") != "Y")
                                     throw Error(prefix + ": cannot remap the combined XY motion rule");
                             }
                             else rule[i] = map[address];
                         }
             });
-            report.Add(new { @namespace = prefix, parent, mount = Id(mount), root = Id("Base"), addresses = map });
+            report.Add(new
+            {
+                @namespace = prefix, parent, mount = Id(mount), root = Id("Base"), addresses = map,
+                connection = module.Connection,
+                connectors = module.Connectors.Values.Select(port => new
+                {
+                    id = port.Key, node = Id(port.Node), port.Kind, port.Role
+                }).ToArray()
+            });
 
             void Append(string key, JsonArray destination, Action<JsonObject> remap)
             {
@@ -178,12 +199,16 @@ internal static class KinematicCell
             }
         }
 
-        var result = JsonSerializer.SerializeToElement(new
+        ApplyLinks(links, records, nodes, submachines);
+        var output = new JsonObject
         {
-            name, group, nodes, equipment, collisionPairs = collisions, submachines, machineDimensions = dimensions
-        });
+            ["name"] = name, ["group"] = group, ["nodes"] = nodes, ["equipment"] = equipment,
+            ["collisionPairs"] = collisions, ["submachines"] = submachines, ["machineDimensions"] = dimensions
+        };
+        if (latheConnectors.Count > 0) output["latheConnectors"] = latheConnectors;
+        var result = JsonSerializer.SerializeToElement(output);
         _ = KinematicTree.ForPreview(result);
-        return new { schema = "mm.kinematic-cell/1", modules = report, draftArguments = new { definition = result } };
+        return new(result, report);
     }
 
     private static JsonNode Copy(JsonElement element) => JsonNode.Parse(element.GetRawText())!;

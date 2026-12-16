@@ -79,7 +79,12 @@ public sealed class KinematicEditorTests
         var savedMachine = saved.Root!.Element("SCType")!;
         Assert.Equal("Restored template", (string?)savedMachine.Attribute("Caption"));
         Assert.Equal("-25", (string?)Assert.Single(savedMachine.Descendants("Min")).Attribute("DefaultValue"));
-        Assert.DoesNotContain(savedMachine.Descendants("SCType"), e => (string?)e.Attribute("ID") == "MachineMakerVersion");
+        var version = Assert.Single(savedMachine.Descendants("SCType"), e => (string?)e.Attribute("ID") == "MachineMakerVersion");
+        Assert.Same(savedMachine, version.Parent);
+        Assert.Equal("19.0.0.5", (string?)version.Attribute("DefaultValue"));
+        Assert.Equal("False", (string?)version.Attribute("IsNightBuildVersion"));
+        Assert.Equal("False", (string?)version.Attribute("Enabled"));
+        Assert.Equal("String", (string?)version.Attribute("Type"));
         Assert.Equal("match", SchemeDigest.Inspect(File.ReadAllBytes((string)result["path"]!)).Status);
         Assert.Single(saved.Root.Elements("SCType"), e => (string?)e.Attribute("ID") == "SchemeContentHash");
         Assert.Equal("X", (string?)Assert.Single(savedMachine.Descendants("Address")).Attribute("DefaultValue"));

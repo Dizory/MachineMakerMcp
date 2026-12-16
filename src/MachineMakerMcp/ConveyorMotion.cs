@@ -1,5 +1,7 @@
 using System.ComponentModel;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
@@ -12,10 +14,11 @@ public static class ConveyorMotionTools
      Description("Автономно рассчитывает движение грузов по ConveyorDefinition v1 для заданных моментов времени.")]
     public static string PreviewConveyorMotion(
         [Description("Существующее определение секционного конвейера ConveyorDefinition v1.")] JsonElement definition,
-        [Description("Сценарий {startSectionId,times,fallbackSpeed?,loads,stationDwells?}. " +
+        [Description("Сценарий {startSectionId,times,fallbackSpeed?,loads,stationDwells?,axisMode?}. " +
             "startSectionId — первая секция расчётного маршрута. times — возрастающие секунды. " +
-            "loads — [{id,startTime?,startDistance?,length,width}], размеры в мм. " +
-            "fallbackSpeed — мм/с вне зон, stationDwells — объект {ID станции: секунды}.")] JsonElement scenario,
+            "loads — [{id,startTime?,startDistance?,length,width,height?}], размеры в мм. " +
+            "fallbackSpeed — мм/с вне зон, stationDwells — объект {ID станции: секунды}. " +
+            "axisMode для экспорта в XML: externalAxisPositions (по умолчанию) или routeAxis.")] JsonElement scenario,
         CancellationToken cancellationToken = default)
     {
         try
@@ -28,7 +31,7 @@ public static class ConveyorMotionTools
 
 internal static partial class ConveyorMotion
 {
-    private sealed record Segment(ConveyorRoute.Section Section, double Start)
+    private sealed record Segment(ConveyorRoute.Section Section, double Start, double Yaw)
     {
         internal double End => Start + Section.PathLength;
     }
@@ -38,24 +41,40 @@ internal static partial class ConveyorMotion
 
     private sealed record Station(string Id, double Position, double Dwell);
     private sealed record Sensor(string Id, double Position);
-    private sealed record Load(string Id, double StartTime, double Distance, double Length, double Width);
+    internal sealed record Load(string Id, double StartTime, double Distance, double Length, double Width, double Height);
     private sealed record Phase(double EndTime, double StartTime, double Distance, double Speed, string State);
+    internal sealed record LoadFrame(double[] Position, double[] Rotation, double Yaw, double Pitch);
+    internal sealed record Placement(Load Load, LoadFrame InitialFrame);
+    internal sealed record LoadPosition(string LoadId, string SectionId, double SectionDistance, double RouteDistance,
+        double[] Position, double[] Rotation, double Speed, string State, string[] ActiveSensors, string[] Stations,
+        [property: JsonIgnore] LoadFrame Frame);
+    internal sealed record Sample(double Time, List<LoadPosition> Loads, List<object> Diagnostics);
+    internal sealed record Result(string Schema, string Scope, double RouteLength, string[] Sections, List<Sample> Samples,
+        [property: JsonIgnore] Placement[] Placements, [property: JsonIgnore] string AxisMode);
 
-    internal static object Preview(JsonElement definition, JsonElement scenario, CancellationToken token)
+    internal static Result Preview(JsonElement definition, JsonElement scenario, CancellationToken token,
+        ConveyorRoute.Section[]? parsedSections = null)
     {
         token.ThrowIfCancellationRequested();
-        var sections = ConveyorRoute.Read(new("Conveyor preview", definition)).ToDictionary(section => section.Id, StringComparer.Ordinal);
-        var input = KinematicTree.Fields(scenario, "scenario", "startSectionId", "times", "fallbackSpeed", "loads", "stationDwells");
+        var sections = (parsedSections ?? ConveyorRoute.Read(new("Conveyor preview", definition)))
+            .ToDictionary(section => section.Id, StringComparer.Ordinal);
+        var input = KinematicTree.Fields(scenario, "scenario", "startSectionId", "times", "fallbackSpeed", "loads", "stationDwells", "axisMode");
+        if (Encoding.UTF8.GetByteCount(scenario.GetRawText()) > 256 * 1024) throw Error("scenario exceeds 256 KiB");
         string first = Text(input["startSectionId"], "scenario.startSectionId");
         var successors = Collection(definition, "connections").ToDictionary(item => Name(item, "fromSectionId"), item => Name(item, "toSectionId"));
         var route = new List<Segment>();
-        double end = 0;
+        double end = 0, yaw = 0;
         for (string? id = first; id != null; id = successors.GetValueOrDefault(id))
         {
             if (!sections.TryGetValue(id, out var section)) throw Error("unknown section " + id);
-            route.Add(new(section, end));
+            yaw = route.Count == 0 ? section.Yaw : yaw + Math.IEEERemainder(section.Yaw - yaw, Math.Tau);
+            route.Add(new(section, end, yaw));
             end += section.PathLength;
+            yaw += section.At(section.PathLength).Yaw;
         }
+        string axisMode = KinematicTree.ReadText(input["axisMode"], "scenario.axisMode", "externalAxisPositions");
+        if (axisMode is not ("externalAxisPositions" or "routeAxis"))
+            throw Error("axisMode expects externalAxisPositions or routeAxis");
 
         double fallback = Number(input["fallbackSpeed"], "scenario.fallbackSpeed", 0);
         var (zones, stations, sensors) = Devices(definition, input["stationDwells"], route);
@@ -63,14 +82,17 @@ internal static partial class ConveyorMotion
         var loads = new List<Load>();
         foreach (var item in Array(input["loads"], 1, 32, "scenario.loads"))
         {
-            var fields = KinematicTree.Fields(item, "load", "id", "startTime", "startDistance", "length", "width");
+            var fields = KinematicTree.Fields(item, "load", "id", "startTime", "startDistance", "length", "width", "height");
             string id = Text(fields["id"], "load.id");
             if (!loadIds.Add(id)) throw Error("duplicate load ID " + id);
             double distance = Number(fields["startDistance"], id + ".startDistance", 0);
             if (distance > end) throw Error(id + ".startDistance lies beyond the route");
+            double height = fields["height"].ValueKind == JsonValueKind.Undefined ? 50 : Positive(fields["height"], id + ".height");
             loads.Add(new(id, Number(fields["startTime"], id + ".startTime", 0), distance,
-                Positive(fields["length"], id + ".length"), Positive(fields["width"], id + ".width")));
+                Positive(fields["length"], id + ".length"), Positive(fields["width"], id + ".width"), height));
         }
+        if (axisMode == "routeAxis" && (loads.Count != 1 || route.Count != 1 || route[0].Section.Grade != 0))
+            throw Error("routeAxis requires one load and one level straight, roller or curved section");
 
         var boundaries = route.Select(segment => segment.End)
             .Concat(zones.SelectMany(zone => new[] { zone.Start, zone.End, zone.Stop }))
@@ -81,7 +103,7 @@ internal static partial class ConveyorMotion
         var timelines = loads.ToDictionary(load => load.Id,
             load => Plan(load, boundaries, zones, stops, dwells, fallback, token));
         var cursors = loads.ToDictionary(load => load.Id, _ => 0);
-        var samples = new List<object>();
+        var samples = new List<Sample>();
         double previous = -1;
         foreach (var item in Array(input["times"], 1, 512, "scenario.times"))
         {
@@ -89,7 +111,7 @@ internal static partial class ConveyorMotion
             double time = Number(item, "scenario.times");
             if (time <= previous) throw Error("scenario.times must be strictly increasing");
             previous = time;
-            var positions = new List<object>();
+            var positions = new List<LoadPosition>();
             var diagnostics = new List<object>();
             var occupied = new List<(Load Load, double Position)>();
             foreach (var load in loads)
@@ -101,36 +123,42 @@ internal static partial class ConveyorMotion
                 cursors[load.Id] = index;
                 var phase = timeline[index];
                 double distance = Math.Min(end, phase.Distance + (time - phase.StartTime) * phase.Speed);
-                var segment = route.FirstOrDefault(candidate => distance < candidate.End) ?? route[^1];
-                var frame = segment.Section.At(distance - segment.Start);
-                var (sin, cos) = Math.SinCos(segment.Section.Yaw);
-                var origin = segment.Section.Position;
-                var position = new[] { origin.X + frame.Center.X * cos - frame.Center.Y * sin,
-                    origin.Y + frame.Center.X * sin + frame.Center.Y * cos, origin.Z + frame.Center.Z };
-                var (sy, cy) = Math.SinCos((segment.Section.Yaw + frame.Yaw) / 2);
-                var (sp, cp) = Math.SinCos(frame.Pitch / 2);
+                var segment = AtDistance(distance);
+                var frame = Frame(segment, distance);
                 if (phase.State != "finished")
                 {
                     occupied.Add((load, distance));
                     if (load.Width > segment.Section.Width)
                         diagnostics.Add(new { code = "loadWiderThanSection", loadId = load.Id, sectionId = segment.Section.Id });
                 }
-                positions.Add(new
-                {
-                    loadId = load.Id, sectionId = segment.Section.Id, sectionDistance = distance - segment.Start,
-                    routeDistance = distance, position, rotation = new[] { cy * sp, sy * sp, sy * cp, cy * cp },
-                    speed = phase.Speed, state = phase.State,
-                    activeSensors = sensors.Where(sensor => phase.State != "finished" &&
+                positions.Add(new(load.Id, segment.Section.Id, distance - segment.Start, distance,
+                    frame.Position, frame.Rotation, phase.Speed, phase.State,
+                    sensors.Where(sensor => phase.State != "finished" &&
                         Math.Abs(sensor.Position - distance) <= load.Length / 2).Select(sensor => sensor.Id).Distinct().ToArray(),
-                    stations = stations.Where(station => phase.State != "finished" &&
-                        Math.Abs(station.Position - distance) <= load.Length / 2).Select(station => station.Id).ToArray()
-                });
+                    stations.Where(station => phase.State != "finished" &&
+                        Math.Abs(station.Position - distance) <= load.Length / 2).Select(station => station.Id).ToArray(),
+                    frame));
             }
             CheckSpacing(occupied, zones, diagnostics);
-            samples.Add(new { time, loads = positions, diagnostics });
+            samples.Add(new(time, positions, diagnostics));
         }
-        return new { schema = "mm.conveyor-motion/1", scope = "kinematicPreview", routeLength = end,
-            sections = route.Select(segment => segment.Section.Id).ToArray(), samples };
+        var placements = loads.Select(load => new Placement(load, Frame(AtDistance(load.Distance), load.Distance))).ToArray();
+        return new("mm.conveyor-motion/1", "kinematicPreview", end, route.Select(segment => segment.Section.Id).ToArray(),
+            samples, placements, axisMode);
+
+        Segment AtDistance(double distance) => route.FirstOrDefault(candidate => distance < candidate.End) ?? route[^1];
+    }
+
+    private static LoadFrame Frame(Segment segment, double distance)
+    {
+        var frame = segment.Section.At(Math.Clamp(distance - segment.Start, 0, segment.Section.PathLength));
+        var (sin, cos) = Math.SinCos(segment.Section.Yaw);
+        var origin = segment.Section.Position;
+        double[] position = [origin.X + frame.Center.X * cos - frame.Center.Y * sin,
+            origin.Y + frame.Center.X * sin + frame.Center.Y * cos, origin.Z + frame.Center.Z];
+        var (sy, cy) = Math.SinCos((segment.Section.Yaw + frame.Yaw) / 2);
+        var (sp, cp) = Math.SinCos(frame.Pitch / 2);
+        return new(position, [cy * sp, sy * sp, sy * cp, cy * cp], segment.Yaw + frame.Yaw, frame.Pitch);
     }
 
     private static List<Phase> Plan(Load load, double[] boundaries, List<Zone> zones, HashSet<double> stops,

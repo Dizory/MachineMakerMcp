@@ -13,7 +13,8 @@ public static partial class OsdTools
         "Возвращает definition для preview_machine_kinematics и create_kinematic_draft.")]
     public static Task<string> GenerateMultiHead(
         [Description("Исходное definition с явными nodes.")] JsonElement definition,
-        [Description("Головка {id,parent,origin?,rotation?,channel?,image?,body?,modules}. " +
+        [Description("Головка {id,parent,origin?,rotation?,channel?,image?,body?,removable?,modules}. " +
+            "removable:true добавляет селектор со съёмной головкой и пустым вариантом. " +
             "Модуль {id,origin?,rotation?,channel?,image?,body?,tilt?,sockets}. " +
             "tilt={id,address,direction,min,max,home?,design?,control?,increment?,hasBrake?}, по умолчанию Manual. " +
             "Без tilt модуль неподвижен. origin и rotation модуля задают систему его шарнира. " +
@@ -29,7 +30,8 @@ internal static partial class KinematicMultiHead
     {
         token.ThrowIfCancellationRequested();
         var tree = KinematicTree.Parse(definition);
-        var input = KinematicTree.Fields(head, "head", "id", "parent", "origin", "rotation", "channel", "body", "image", "modules");
+        var input = KinematicTree.Fields(head, "head", "id", "parent", "origin", "rotation", "channel", "body", "image",
+            "removable", "modules");
         string id = KinematicTree.ReadText(input["id"], "head.id");
         string parent = KinematicTree.ReadText(input["parent"], "head.parent");
         var byId = tree.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
@@ -49,8 +51,26 @@ internal static partial class KinematicMultiHead
         var numbers = tree.Nodes.Where(node => node.Kind == "tool").Select(node => (node.Channel, node.Number)).ToHashSet();
         var added = new List<string>();
         var bodies = new List<Body>();
-        var mount = Add(id, "fixed", parent);
-        ApplyFrame(mount, input, "head", bodies);
+        bool removable = input["removable"].ValueKind switch
+        {
+            JsonValueKind.Undefined or JsonValueKind.False => false,
+            JsonValueKind.True => true,
+            _ => throw Error("head.removable", "expected a Boolean")
+        };
+        string mountId = removable ? id + "Mount" : id;
+        var mount = Add(mountId, "fixed", parent);
+        var headBody = mount;
+        if (removable)
+        {
+            headBody = Add(id, "fixed", mountId);
+            if (!result.ContainsKey("equipment")) result["equipment"] = new JsonArray();
+            result["equipment"]!.AsArray().Add(JsonSerializer.SerializeToNode(new
+            {
+                connector = mountId, selector = id + "Selector", emptyNode = id + "Empty",
+                branches = new[] { id }, activeNode = id
+            }));
+        }
+        ApplyFrame(mount, input, "head", bodies, headBody);
 
         int moduleIndex = 0;
         foreach (var module in Items(input["modules"], "head.modules"))
@@ -99,7 +119,11 @@ internal static partial class KinematicMultiHead
         _ = KinematicTree.ForPreview(generated);
         token.ThrowIfCancellationRequested();
         if (bodies.Count > 0) generated = PublishBodies(result, bodies, token);
-        return new { schema = "mm.multi-head/1", definition = generated, mount = id, added };
+        return new
+        {
+            schema = "mm.multi-head/1", definition = generated, mount = mountId, branchRoot = id, added,
+            cellConnectors = KinematicCell.GeneratorInlet(tree, parent, mountId, "head")
+        };
 
         JsonObject Add(string nodeId, string kind, string parentId)
         {

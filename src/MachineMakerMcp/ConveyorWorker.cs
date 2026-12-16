@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Xml.Linq;
 
 namespace MachineMakerMcp;
@@ -7,9 +8,11 @@ internal static class ConveyorWorker
 {
     internal const string InputError = "CONVEYOR_DEFINITION_INVALID";
     internal const string PayloadId = "McpConveyorDefinition";
+    internal const string ScenarioId = "McpConveyorScenario";
     internal static readonly string[] MetadataOnly = ["drives", "zones", "sensors", "stations", "sources", "sinks"];
 
-    internal sealed record Job(string Caption, JsonElement Definition);
+    internal sealed record Job(string Caption, JsonElement Definition,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? Scenario = null);
 
     internal static void Validate(Job job) => _ = ConveyorRoute.Read(job);
 
@@ -17,6 +20,7 @@ internal static class ConveyorWorker
     {
         token.ThrowIfCancellationRequested();
         var route = ConveyorRoute.Read(job);
+        var motion = job.Scenario.HasValue ? ConveyorMotionDraft.Read(job, route, token) : null;
         var guid = Guid.NewGuid();
         string id = "MM_" + guid.ToString("N");
         var output = StepImageDirectory.CreateKinematicDraft();
@@ -59,7 +63,9 @@ internal static class ConveyorWorker
                 });
             }
 
-            var definition = JsonSerializer.SerializeToElement(new { name = job.Caption, nodes });
+            motion?.WriteLoads(nodes, files, images, route, token);
+            var definition = JsonSerializer.SerializeToElement(new { name = job.Caption, nodes },
+                new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull });
             var tree = KinematicTree.Parse(definition);
             var doc = KinematicXml.Build(tree, definition, id, guid);
             var schema = doc.Root!.Element("SCType")!.Element("Schema")!;
@@ -67,9 +73,8 @@ internal static class ConveyorWorker
             schema.Elements("SCType").Single(e => (string?)e.Attribute("ID") == "MechanismType").Remove();
             var conveyor = schema.Elements("SCType").Single(e => (string?)e.Attribute("ID") == "Conveyor");
             conveyor.SetAttributeValue("Caption", job.Caption);
-            conveyor.Add(new XElement("SCType", new XAttribute("ID", PayloadId), new XAttribute("Type", "String"),
-                new XAttribute("Enabled", "False"),
-                new XAttribute("DefaultValue", Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(job.Definition)))));
+            conveyor.Add(Payload(PayloadId, job.Definition));
+            if (job.Scenario is { } scenario) conveyor.Add(Payload(ScenarioId, scenario));
             int index = 0;
             foreach (var child in conveyor.Elements("SCType").Where(e => e.Element("ImageFile") != null))
                 child.SetAttributeValue("Caption", route[index++].Name);
@@ -77,7 +82,9 @@ internal static class ConveyorWorker
             byte[] xmlBytes = KinematicEditor.Bytes(doc);
             string xmlSha256 = OsdTools.Hash(xmlBytes);
             var restored = ConveyorTools.ReadEmbedded(OsdTools.LoadDraftXml(xmlBytes));
-            if (restored.Caption != job.Caption || !JsonElement.DeepEquals(restored.Definition, job.Definition))
+            if (restored.Caption != job.Caption || !JsonElement.DeepEquals(restored.Definition, job.Definition) ||
+                restored.Scenario.HasValue != job.Scenario.HasValue ||
+                (job.Scenario is { } expected && !JsonElement.DeepEquals(restored.Scenario!.Value, expected)))
                 throw new InvalidDataException("CONVEYOR_READBACK_FAILED");
             token.ThrowIfCancellationRequested();
             string xml = id + ".xml";
@@ -85,10 +92,12 @@ internal static class ConveyorWorker
             return new
             {
                 directory = output.Path, xml = Path.Combine(output.Path, xml), id, editorVersion = (string?)null,
-                sectionCount = route.Length, images = files, xmlSha256, readBack = true, readBackScope = "definitionOnly",
+                sectionCount = route.Length, images = files, xmlSha256, readBack = true,
+                readBackScope = motion == null ? "definitionOnly" : "definitionAndScenario",
                 geometryRebuilt = false, editorVerified = false, motionChecked = false, intersectionsChecked = false,
-                nativeProfile = false, scope = "staticAssembly", creationArguments = job, sections,
-                preservedWithoutSimulation = MetadataOnly
+                nativeProfile = false, scope = motion == null ? "staticAssembly" : "dynamicAssembly", creationArguments = job, sections,
+                preservedWithoutSimulation = motion == null ? MetadataOnly : new[] { "sources", "sinks" },
+                motion = motion?.Describe(token)
             };
         }
         catch
@@ -98,4 +107,8 @@ internal static class ConveyorWorker
             throw;
         }
     }
+
+    private static XElement Payload(string id, JsonElement value) =>
+        new("SCType", new XAttribute("ID", id), new XAttribute("Type", "String"), new XAttribute("Enabled", "False"),
+            new XAttribute("DefaultValue", Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(value))));
 }

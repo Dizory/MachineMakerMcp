@@ -30,6 +30,18 @@ public static partial class OsdTools
         return JsonSerializer.Serialize(KinematicDelta.Run(geometry, anglesDeg, centerMm, platformBranch,
             armBranches, toleranceMm), JsonSerializerOptions.Web);
     }
+
+    [McpServerTool(Name = "bake_delta_kinematic_path", ReadOnly = true, Idempotent = true),
+     Description("Экспорт движения Delta с тремя приводными рычагами, тягами и поступательной платформой вдоль заданной траектории. " +
+        "При проверенном замыкании возвращает definition для create_kinematic_draft с одним параметром Path.")]
+    public static string BakeDeltaKinematicPath(
+        [Description("Геометрия Delta как в solve_delta_kinematics.")] KinematicDeltaGeometry geometry,
+        [Description("2–32 опорные тройки углов верхних рычагов в градусах.")] double[][] anglesDeg,
+        [Description("Ветвь платформы negative или positive, одна на всю траекторию.")] string platformBranch,
+        int subdivisions = 8, double positionToleranceMm = 0.1, double xmlLinearToleranceMm = 0.01,
+        double xmlRotaryToleranceDeg = 0.01, double maxRotaryStepDeg = 45, CancellationToken cancellationToken = default) =>
+        KinematicDelta.Bake(geometry, anglesDeg, platformBranch, subdivisions, positionToleranceMm,
+            xmlLinearToleranceMm, xmlRotaryToleranceDeg, maxRotaryStepDeg, cancellationToken);
 }
 
 internal static class KinematicDelta
@@ -47,10 +59,17 @@ internal static class KinematicDelta
     }
 
     private sealed record SpherePlane(V Midpoint, V Normal, double PlanarRadius);
+    private sealed record MotionPose(V Center, V[] Elbows, double[] Angles, string? Branch);
+    private static readonly V[] Radial = [new(1, 0, 0), new(-0.5, Math.Sqrt(3) / 2, 0), new(-0.5, -Math.Sqrt(3) / 2, 0)];
 
     internal static object Run(KinematicDeltaGeometry geometry, double[]? anglesDeg, double[]? centerMm,
-        string? platformBranch, string[]? armBranches, double toleranceMm)
+        string? platformBranch, string[]? armBranches, double toleranceMm) =>
+        Run(geometry, anglesDeg, centerMm, platformBranch, armBranches, toleranceMm, out _);
+
+    private static object Run(KinematicDeltaGeometry geometry, double[]? anglesDeg, double[]? centerMm,
+        string? platformBranch, string[]? armBranches, double toleranceMm, out MotionPose? motion)
     {
+        motion = null;
         bool forward = anglesDeg != null;
         if (geometry == null || forward == (centerMm != null) || !(toleranceMm > 0) || !double.IsFinite(toleranceMm) ||
             !Triple(geometry.MinAnglesDeg) || !Triple(geometry.MaxAnglesDeg) ||
@@ -76,7 +95,7 @@ internal static class KinematicDelta
         if (Math.Min(arm, rod) <= roundoff)
             throw new McpException("Delta link ratios are outside the numeric range.");
 
-        V[] radial = [new(1, 0, 0), new(-0.5, Math.Sqrt(3) / 2, 0), new(-0.5, -Math.Sqrt(3) / 2, 0)];
+        V[] radial = Radial;
         V origin = ToVector(geometry.BaseOriginMm ?? [0, 0, 0]);
         var baseRotation = geometry.BaseRotationDeg ?? [0, 0, 0];
         var baseNode = new KinematicNode("DeltaBase", "Base", "fixed", [0, 0, 0], [0, 0, 0],
@@ -168,6 +187,7 @@ internal static class KinematicDelta
         }).ToArray();
         bool verified = legs.All(leg => Math.Abs(leg.rodErrorMm) <= toleranceMm &&
             Math.Abs(leg.upperArmErrorMm) <= toleranceMm);
+        if (verified) motion = new(center * scale, elbows.Select(elbow => elbow * scale).ToArray(), solvedAngles, reachedBranch);
         var nodes = new List<object>
         {
             new { id = "Base", kind = "base" },
@@ -207,6 +227,96 @@ internal static class KinematicDelta
                 new V(rotation[1], rotation[5], rotation[9]).Dot(delta),
                 new V(rotation[2], rotation[6], rotation[10]).Dot(delta));
         }
+    }
+
+    internal static string Bake(KinematicDeltaGeometry geometry, double[][] anglesDeg, string platformBranch,
+        int subdivisions, double positionTolerance, double xmlLinearTolerance, double xmlRotaryTolerance,
+        double maxRotaryStep, CancellationToken cancellationToken)
+    {
+        const double angleTolerance = 0.1; // Delta's constraints here concern point coincidence.
+        KinematicSolveBake.Validate(anglesDeg?.Length ?? 0, subdivisions, positionTolerance, angleTolerance,
+            xmlLinearTolerance, xmlRotaryTolerance, maxRotaryStep);
+        if (geometry == null || anglesDeg!.Any(angles => !Triple(angles)))
+            throw new McpException("Expected Delta geometry and three finite angles per waypoint.");
+
+        var samples = new List<KinematicSolveBake.Sample>();
+        var rodAngles = new (double Yaw, double Pitch)[3];
+        for (int i = 0; i <= subdivisions * (anglesDeg!.Length - 1); i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            double path = (double)i / subdivisions;
+            int segment = Math.Min((int)path, anglesDeg.Length - 2);
+            double[] angles = anglesDeg[segment].Zip(anglesDeg[segment + 1], (a, b) => double.Lerp(a, b, path - segment)).ToArray();
+            Run(geometry, angles, null, platformBranch, null, positionTolerance / 10, out var pose);
+            if (pose == null || pose.Branch != platformBranch)
+                throw new McpException(FormattableString.Invariant(
+                    $"KINEMATIC_DELTA_PATH_SOLVE: Path={path:G9}; geometry is unreachable, singular, out of travel, or outside closure tolerance."));
+
+            var displacements = new Dictionary<string, double>
+            {
+                ["PlatformX"] = pose.Center.X, ["PlatformY"] = pose.Center.Y, ["PlatformZ"] = pose.Center.Z
+            };
+            for (int leg = 0; leg < Radial.Length; leg++)
+            {
+                V radial = Radial[leg];
+                V tangent = new(-radial.Y, radial.X, 0);
+                V delta = pose.Center + radial * geometry.PlatformRadiusMm - pose.Elbows[leg];
+                var (sin, cos) = Math.SinCos(Math.IEEERemainder(pose.Angles[leg], 360) * (Math.PI / 180));
+                // Invert the upper arm's rotary transform and its initial radial frame.
+                double x = cos * delta.Dot(radial) - sin * delta.Z;
+                double y = delta.Dot(tangent);
+                double z = sin * delta.Dot(radial) + cos * delta.Z;
+                double horizontal = double.Hypot(x, y);
+                double yaw = horizontal <= 1e-12 * geometry.RodMm ? rodAngles[leg].Yaw : Math.Atan2(y, x) * (180 / Math.PI);
+                double pitch = Math.Atan2(-z, horizontal) * (180 / Math.PI);
+                var previous = rodAngles[leg];
+                var first = (Yaw: Nearest(yaw, previous.Yaw), Pitch: Nearest(pitch, previous.Pitch));
+                var second = (Yaw: Nearest(yaw + 180, previous.Yaw), Pitch: Nearest(180 - pitch, previous.Pitch));
+                rodAngles[leg] = i == 0 || Change(first, previous) <= Change(second, previous) ? first : second;
+                int index = leg + 1;
+                displacements.Add($"UpperArm{index}", pose.Angles[leg]);
+                displacements.Add($"RodYaw{index}", rodAngles[leg].Yaw);
+                displacements.Add($"RodPitch{index}", rodAngles[leg].Pitch);
+            }
+            samples.Add(new(path, displacements));
+        }
+
+        var nodes = new List<object>
+        {
+            new { id = "Base", kind = "base" },
+            new { id = "DeltaBase", parent = "Base", kind = "fixed", origin = geometry.BaseOriginMm ?? [0, 0, 0],
+                rotation = geometry.BaseRotationDeg ?? [0, 0, 0] },
+            Axis("PlatformX", "DeltaBase", "linear", [1, 0, 0]),
+            Axis("PlatformY", "PlatformX", "linear", [0, 1, 0]),
+            Axis("PlatformZ", "PlatformY", "linear", [0, 0, 1]),
+            new { id = "Platform", parent = "PlatformZ", kind = "fixed" }
+        };
+        var closures = new KinematicClosure[3];
+        for (int leg = 0; leg < Radial.Length; leg++)
+        {
+            int number = leg + 1;
+            string anchor = $"BaseAnchor{number}", arm = $"UpperArm{number}", yaw = $"RodYaw{number}",
+                pitch = $"RodPitch{number}", tip = $"RodTip{number}", socket = $"PlatformAnchor{number}";
+            V radial = Radial[leg];
+            nodes.Add(new { id = anchor, parent = "DeltaBase", kind = "fixed",
+                origin = (radial * geometry.BaseRadiusMm).Coordinates, rotation = new[] { 0d, 0d, 120d * leg } });
+            nodes.Add(Axis(arm, anchor, "rotary", [0, 1, 0]));
+            nodes.Add(Axis(yaw, arm, "rotary", [0, 0, 1], [geometry.UpperArmMm, 0, 0]));
+            nodes.Add(Axis(pitch, yaw, "rotary", [0, 1, 0]));
+            nodes.Add(new { id = tip, parent = pitch, kind = "fixed", origin = new[] { geometry.RodMm, 0, 0 } });
+            nodes.Add(new { id = socket, parent = "Platform", kind = "fixed", origin = (radial * geometry.PlatformRadiusMm).Coordinates });
+            closures[leg] = new(tip, socket, [0, 0, 0]);
+        }
+
+        var definition = JsonSerializer.SerializeToElement(new { name = "DeltaPath", group = "Robot", nodes });
+        return KinematicSolveBake.Run(definition, KinematicTree.Parse(definition), closures, samples, positionTolerance,
+            angleTolerance, xmlLinearTolerance, xmlRotaryTolerance, maxRotaryStep, cancellationToken);
+
+        static double Nearest(double angle, double previous) => previous + Math.IEEERemainder(angle - previous, 360);
+        static double Change((double Yaw, double Pitch) a, (double Yaw, double Pitch) b) =>
+            double.Hypot(a.Yaw - b.Yaw, a.Pitch - b.Pitch);
+        static object Axis(string id, string parent, string kind, double[] direction, double[]? origin = null) =>
+            new { id, parent, kind, address = id, direction, min = -1d, max = 1d, origin = origin ?? [0, 0, 0] };
     }
 
     private static double PositiveModulo(double value, double divisor)

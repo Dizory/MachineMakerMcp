@@ -16,10 +16,17 @@ internal static class StepFacetImage
     private const double RelativeAreaTolerance = 1e-12;
     private const double MinimumNormalDot = 0.999999;
 
-    internal static byte[] Encode(StepFacets.Part part, CancellationToken token, double[][]? points = null)
+    internal static byte[] Encode(StepFacets.Part part, CancellationToken token, double[][]? points = null, System.Numerics.Vector3[]? colors = null)
     {
         token.ThrowIfCancellationRequested();
-        var image = new byte[TriangleOffset + part.Triangles.Length * TriangleSize + 1];
+        int changes = 0;
+        if (colors != null)
+        {
+            if (colors.Length != part.Triangles.Length) throw new InvalidDataException();
+            for (int k = 0; k < colors.Length; k++)
+                if (k == 0 || colors[k] != colors[k - 1]) changes++;
+        }
+        var image = new byte[TriangleOffset + part.Triangles.Length * TriangleSize + 1 + changes * VectorSize];
         WriteHeader(image.AsSpan(0, TriangleOffset));
         int offset = TriangleOffset;
 
@@ -27,7 +34,7 @@ internal static class StepFacetImage
         Span<double> rounded = stackalloc double[9];
         Span<double> originalNormal = stackalloc double[3];
         Span<double> roundedNormal = stackalloc double[3];
-        int pointIndex = 0;
+        int pointIndex = 0, faceIndex = 0;
         foreach (var triangle in part.Triangles)
         {
             token.ThrowIfCancellationRequested();
@@ -50,6 +57,12 @@ internal static class StepFacetImage
             if (Dot(originalNormal, roundedNormal) < MinimumNormalDot)
                 throw new McpException("STEP_FACET_PRECISION");
 
+            if (colors != null && (faceIndex == 0 || colors[faceIndex] != colors[faceIndex - 1]))
+            {
+                var rgb = colors[faceIndex];
+                WriteVector(4, [rgb.X, rgb.Y, rgb.Z]);
+            }
+            faceIndex++;
             WriteVector(Normal, roundedNormal);
             for (int vertex = 0; vertex < 3; vertex++)
             {

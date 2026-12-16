@@ -163,6 +163,7 @@ internal static class KinematicPositioner
             {
                 schema = "mm.workpiece-positioner/1", folder = folder.Path, models,
                 branchRoot = id, workpieceNode = holderId,
+                cellConnectors = KinematicCell.GeneratorInlet(tree, parent, removable ? id + "Mount" : id, "positioner"),
                 rotaryAxes = hasCradle ? new[] { cradleId, tableId } : new[] { tableId },
                 draftArguments = new { definition = JsonSerializer.SerializeToElement(output) }
             };

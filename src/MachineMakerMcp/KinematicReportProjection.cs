@@ -49,7 +49,8 @@ internal static partial class KinematicReport
         });
     }
 
-    private static XElement Project(View view, KinematicPoses.Pose[] poses, List<Bounds> bounds, List<Dimension> dimensions)
+    private static XElement Project(View view, KinematicPoses.Pose[] poses, List<Bounds> bounds, List<Dimension> dimensions,
+        CancellationToken token)
     {
         int x = view.Horizontal, y = view.Vertical;
         var viewDims = dimensions.Where(dimension => dimension.View == view.Name).ToArray();
@@ -76,11 +77,23 @@ internal static partial class KinematicReport
                 svg.Add(Line(owner.World[4 * x + 3], owner.World[4 * y + 3], pose.World[4 * x + 3], pose.World[4 * y + 3], "#8696a3"));
         }
         foreach (var bound in bounds)
-            svg.Add(S("rect", A("x", X(bound.Min[x])), A("y", Y(bound.Max[y])),
+        {
+            token.ThrowIfCancellationRequested();
+            if (bound.Mesh is { } mesh)
+            {
+                svg.Add(ProjectMesh(mesh, bound.Node, view, X, Y, token));
+                continue;
+            }
+            string? fallbackLabel = FallbackLabel(bound.ProjectionFallback);
+            svg.Add(S("rect", new XAttribute("data-node", bound.Node), new XAttribute("data-quality", "bounds"),
+                A("x", X(bound.Min[x])), A("y", Y(bound.Max[y])),
                 A("width", Math.Max(1, (bound.Max[x] - bound.Min[x]) * scale)),
                 A("height", Math.Max(1, (bound.Max[y] - bound.Min[y]) * scale)),
+                fallbackLabel == null ? null : new XAttribute("stroke-dasharray", "5 3"),
                 new XAttribute("fill", "#006eb1"), new XAttribute("fill-opacity", "0.12"),
-                new XAttribute("stroke", "#006eb1"), S("title", bound.Node)));
+                new XAttribute("stroke", "#006eb1"), S("title", fallbackLabel == null ? bound.Node :
+                    bound.Node + " · габарит (" + fallbackLabel + ")")));
+        }
         foreach (var pose in poses)
         {
             double px = X(pose.World[4 * x + 3]), py = Y(pose.World[4 * y + 3]);

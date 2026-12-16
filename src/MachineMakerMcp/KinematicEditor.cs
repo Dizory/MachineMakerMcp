@@ -14,7 +14,20 @@ internal static class KinematicEditor
         return buffer.ToArray();
     }
 
-    internal static int Check(JsonElement definition, Guid guid, XDocument doc, byte[] bytes)
+    internal const string TargetVersion = "19.0.0.5";
+
+    private static XElement VersionNode() => new("SCType", new XAttribute("ID", EditorBuild.Node),
+        new XAttribute("Type", "String"), new XAttribute("Enabled", "False"),
+        new XAttribute(EditorBuild.NightFlag, "False"), new XAttribute("DefaultValue", TargetVersion));
+
+    internal static byte[] SerializeForEditor(XDocument source)
+    {
+        var copy = new XDocument(source);
+        copy.Root!.Elements("SCType").Single(e => e.Element("Schema") != null).Add(VersionNode());
+        return SchemeDigest.SerializeNew(copy);
+    }
+
+    internal static int Check(JsonElement definition, Guid guid, XDocument doc, byte[] bytes, bool editorReady = false)
     {
         // XmlReader retains indentation on load. Compare element-only content
         // without formatting whitespace, preserving leaf values and attributes.
@@ -33,6 +46,12 @@ internal static class KinematicEditor
         var restored = OsdTools.LoadDraftXml(bytes);
         restored.Root!.Elements("SCType").Single(e => (string?)e.Attribute("ID") == SchemeDigest.Id).Remove();
         var machine = restored.Root?.Elements("SCType").SingleOrDefault(e => e.Element("Schema") != null);
+        if (editorReady)
+        {
+            var version = machine?.Elements("SCType").SingleOrDefault(e => (string?)e.Attribute("ID") == EditorBuild.Node);
+            if (version == null || !XNode.DeepEquals(version, VersionNode())) throw new McpException(EditorBuild.Error);
+            version.Remove();
+        }
         if (machine == null || !Guid.TryParse((string?)machine.Element("GUID")?.Attribute("DefaultValue"), out var value) ||
             value != guid || !XNode.DeepEquals(Content(doc.Root), Content(restored.Root)))
             throw new McpException("KINEMATIC_EDITOR_DATA_LOSS");

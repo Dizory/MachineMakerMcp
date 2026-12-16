@@ -324,6 +324,32 @@ public sealed class StepFacetTests : IDisposable
         Assert.Equal(50d, mesh.max[2], 5);
     }
 
+    [Fact]
+    public void ConvertsConcaveReversedBoundKeepingFaceColors()
+    {
+        var source = Source.Replace(TriangleLoop, """
+            #94=CARTESIAN_POINT('',(2.,3.,3.));
+            #95=CARTESIAN_POINT('',(1.5,2.4,3.));
+            #140=POLY_LOOP('',(#91,#94,#95,#92,#90));
+            """).Replace("#140,.T.", "#140,.F.");
+        var geometry = StepPart21.ReadFacets(Encoding.UTF8.GetBytes(source), default, polygons: true);
+        var part = geometry.Parts[0];
+        var triangles = part.Triangles.Where(t => t.FaceId == 110).ToArray();
+        Assert.Equal(3, triangles.Length);
+        Assert.Equal(0.7, triangles.Sum(t =>
+        {
+            var a = t.Points[0]; var b = t.Points[1]; var c = t.Points[2];
+            return Math.Abs((b[0]-a[0])*(c[1]-a[1]) - (c[0]-a[0])*(b[1]-a[1])) / 2;
+        }), 8);
+        var colors = part.Triangles.Select(t => t.FaceId == 110 ?
+            System.Numerics.Vector3.UnitX : System.Numerics.Vector3.UnitY).ToArray();
+        var osd = StepFacetImage.Encode(part, default, colors: colors);
+        Assert.Equal(4, osd[239]);
+        Assert.Equal(3 * part.Triangles.Length, OsdExchange.Read(osd, default, out _).surfaceVertices);
+        var crossing = source.Replace("#91,#94,#95,#92,#90", "#91,#92,#94,#95,#90");
+        Assert.Throws<McpException>(() => StepPart21.ReadFacets(Encoding.UTF8.GetBytes(crossing), default, polygons: true));
+    }
+
     private async Task<(string Path, string Digest)> WriteSource(string source)
     {
         var bytes = Encoding.UTF8.GetBytes(source);
