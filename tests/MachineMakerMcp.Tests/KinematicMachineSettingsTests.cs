@@ -8,6 +8,35 @@ namespace MachineMakerMcp.Tests;
 public sealed class KinematicMachineSettingsTests
 {
     [Fact]
+    public void RobotWcsBindsToLinearBaseAndFileReferencesStayPortable()
+    {
+        var machine = XElement.Parse("""
+            <SCType ID="Cell" Type="AbstractMachine"><Group DefaultValue="Robot"/>
+            <Schema><SCType ID="Rail" Type="TMachineAxis"><AxisType DefaultValue="Linear"/>
+            <SCType ID="J1" Type="TMachineAxis"><AxisType DefaultValue="Rotary"/></SCType></SCType></Schema>
+            </SCType>
+            """);
+        KinematicMachineSettings.Apply(machine, JsonSerializer.SerializeToElement(new
+        {
+            robot = new { wcsAxis = "Rail" },
+            files = new { postprocessor = "$(PROGRAM_PERSONAL)/Postprocessors/Cell.sppx", interpreter = "Cell.snci" }
+        }));
+        var description = JsonSerializer.SerializeToElement(KinematicMachineSettings.Describe(machine));
+        Assert.True(description.GetProperty("robot").GetProperty("moveWcsWithBase").GetBoolean());
+        Assert.Equal("Rail", description.GetProperty("robot").GetProperty("wcsAxis").GetString());
+        Assert.Equal(@"$(PROGRAM_PERSONAL)\Postprocessors\Cell.sppx",
+            description.GetProperty("files").GetProperty("postprocessor").GetString());
+        Assert.Equal("Cell.snci", (string?)machine.Element("SNCIFile")?.Attribute("DefaultValue"));
+        foreach (var invalid in new object[] {
+            new {robot = new {wcsAxis="J1"}}, new {robot = new {wcsAxis="NoSuchRail"}},
+            new {files = new {postprocessor="../other.sppx"}}, new {files = new {interpreter=@"\\host\share\x.snci"}}
+        }) Assert.Throws<McpException>(() => KinematicMachineSettings.Apply(new XElement(machine),
+            JsonSerializer.SerializeToElement(invalid)));
+        KinematicMachineSettings.Apply(machine, JsonSerializer.SerializeToElement(new {robot = new {moveWcsWithBase=false}}));
+        Assert.Empty(machine.Descendants("RobotBaseAxisID"));
+    }
+
+    [Fact]
     public async Task RoundTripsMachineOptionsAndEditsOneTubeWithoutChangingInterpolation()
     {
         JsonElement definition = JsonSerializer.Deserialize<JsonElement>("""

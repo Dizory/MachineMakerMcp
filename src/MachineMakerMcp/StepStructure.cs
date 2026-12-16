@@ -3,10 +3,10 @@ using ModelContextProtocol;
 
 namespace MachineMakerMcp;
 
-internal sealed class StepStructure
+internal sealed class StepStructure(bool converting = false)
 {
     private const int MaxRecords = 1_000_000;
-    private const int MaxStructureItems = 4096;
+    private readonly int MaxStructureItems = converting ? StepWorker.NodeLimit : 4096;
     private const int MaxDepth = 32;
 
     private enum EntityKind : byte { Other, Formation, Context }
@@ -22,7 +22,7 @@ internal sealed class StepStructure
             : type.SequenceEqual("PRODUCT_DEFINITION_CONTEXT"u8) || type.SequenceEqual("DESIGN_CONTEXT"u8)
                 ? EntityKind.Context : EntityKind.Other;
         if (!entities.TryAdd(id, kind)) throw new McpException("STEP_STRUCTURE_DUPLICATE");
-        if (entities.Count > MaxRecords) throw new McpException("STEP_STRUCTURE_LIMIT");
+        if (entities.Count > (converting ? 4_000_000 : MaxRecords)) throw new McpException("STEP_STRUCTURE_LIMIT");
     }
 
     internal void AddDefinition(int id, int formation, int context)

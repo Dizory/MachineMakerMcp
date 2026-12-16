@@ -20,7 +20,15 @@ internal static class KinematicStandardProperties
     private sealed record Member(XElement[] Layers, string[] Types, string Kind);
 
     internal sealed record Property(string Path, string Kind, object? DefaultValue, string[]? AllowedValues,
-        double? Minimum, double? Maximum, bool MinimumExclusive, string? DimensionKind);
+        double? Minimum, double? Maximum, bool MinimumExclusive, string? DimensionKind)
+    {
+        public string[]? TypeChain { get; init; }
+        public string[]? ReadOnlyReasons { get; init; }
+        public Dictionary<string, string>? Editor { get; init; }
+        public string? DeclaredDefault { get; init; }
+        public string? InchDeclaredDefault { get; init; }
+        public string[]? DeclaredValues { get; init; }
+    }
 
     // These branches have their own editors or carry machine identity, dimensions, and control logic.
     private static readonly HashSet<string> ReservedNames = new(StringComparer.OrdinalIgnoreCase)
@@ -50,7 +58,9 @@ internal static class KinematicStandardProperties
 
     internal static Property[] Inspect(XElement stock) => Inspect(stock, ReadCollections(stock));
 
-    internal static Property[] Inspect(XElement stock, IReadOnlyList<XElement> collections)
+    internal static Property[] InspectMetadata(XElement stock) => Inspect(stock, ReadCollections(stock), includeMetadata: true);
+
+    internal static Property[] Inspect(XElement stock, IReadOnlyList<XElement> collections, bool includeMetadata = false)
     {
         var declarations = collections.SelectMany(c => c.Elements("SCType"))
             .Where(e => Id(e) != null).ToLookup(e => Id(e)!, StringComparer.OrdinalIgnoreCase);
@@ -73,9 +83,14 @@ internal static class KinematicStandardProperties
             if (depth > MaxDepth || ++visited > MaxMembers) throw new McpException(ResourceError);
             foreach (string name in Names(container))
             {
-                if (ReservedNames.Contains(name) || Child(container, name) is not { } member ||
-                    !Editable(member)) continue;
+                if (ReservedNames.Contains(name) || Child(container, name) is not { } member) continue;
                 string childPath = path.Length == 0 ? name : path + "." + name;
+                if (!Editable(member))
+                {
+                    if (includeMetadata && !schemaNodes)
+                        result.Add(Metadata(member, childPath, null, ["protected"]));
+                    continue;
+                }
                 if (schemaNodes)
                 {
                     // Axis, holder, and transform values go through the specialized editing commands.
@@ -92,9 +107,30 @@ internal static class KinematicStandardProperties
                         Visit(member, childPath, depth + 1, schemaNodes: false);
                     continue;
                 }
-                if (ReadProperty(member, childPath) is { } property) result.Add(property);
+                var property = ReadProperty(member, childPath);
+                if (includeMetadata)
+                    result.Add(Metadata(member, childPath, property, property == null ? ["unsupportedValue"] : null));
+                else if (property != null)
+                    result.Add(property);
             }
             active.Remove(container.Layers[0]);
+        }
+
+        Property Metadata(Member member, string path, Property? property, string[]? reasons)
+        {
+            var editors = CustomEditors.Select(key => (Key: key, Value: Attribute(member, key)))
+                .Where(entry => entry.Value != null).ToDictionary(entry => entry.Key, entry => entry.Value!);
+            return (property ?? new Property(path, member.Kind.ToLowerInvariant(), null, null, null, null, false,
+                Attribute(member, "DimensionKind"))) with
+            {
+                TypeChain = member.Types,
+                ReadOnlyReasons = reasons,
+                Editor = editors.Count == 0 ? null : editors,
+                DeclaredDefault = Attribute(member, "DefaultValueExpression") ?? Attribute(member, "DefaultValue"),
+                InchDeclaredDefault = Attribute(member, "InchDefaultValue"),
+                DeclaredValues = member.Kind == "ENUMERATED"
+                    ? Names(member).Where(name => Child(member, name)?.Kind == "NONE").ToArray() : null
+            };
         }
 
         Property? ReadProperty(Member member, string path)
@@ -183,10 +219,29 @@ internal static class KinematicStandardProperties
         {
             var fields = KinematicTree.Fields(request, "properties", "path", "value");
             string path = KinematicTree.ReadText(fields["path"], "properties.path");
+            var value = fields["value"];
+            if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("members", out _))
+            {
+                if (known.ContainsKey(path)) throw new McpException(Error + ": expected a group path " + path);
+                var group = KinematicTree.Fields(value, "properties.group", "members")["members"];
+                if (group.ValueKind != JsonValueKind.Object || !group.EnumerateObject().Any())
+                    throw new McpException(Error + ": expected nonempty group " + path);
+                foreach (var member in group.EnumerateObject())
+                {
+                    if (!Identifier(member.Name)) throw new McpException(Error + ": invalid group member");
+                    Add(path + "." + member.Name, member.Value);
+                }
+            }
+            else Add(path, value);
+        }
+
+        void Add(string path, JsonElement value)
+        {
             if (!known.TryGetValue(path, out var property) || values.ContainsKey(path) || formulas.ContainsKey(path))
                 throw new McpException(Error);
             paths.Add(path);
-            var value = fields["value"];
+            if (property.Kind == "enum" && value.ValueKind == JsonValueKind.Object)
+                value = KinematicTree.Fields(value, "properties.enum", "id")["id"];
             if (value.ValueKind == JsonValueKind.Object)
                 formulas.Add(path, KinematicPropertyFormula.Parse(property, value));
             else

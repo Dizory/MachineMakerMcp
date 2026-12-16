@@ -17,7 +17,7 @@ public static partial class OsdTools
             JsonSerializerOptions.Web);
 }
 
-internal static class KinematicRobotBaseCalibration
+internal static partial class KinematicRobotBaseCalibration
 {
     internal sealed record Frame(double[] Origin, double[] Rotation);
     internal sealed record Result(string Schema, Frame Base, double[] WorldMatrix, double ReferenceAngleDegrees);

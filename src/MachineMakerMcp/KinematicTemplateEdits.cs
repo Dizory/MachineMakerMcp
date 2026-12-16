@@ -26,7 +26,7 @@ public static partial class OsdTools
         return current;
     }
 
-    private sealed class TemplateChanges(XElement machine, XElement schema, XElement state, Guid guid)
+    private sealed partial class TemplateChanges(XElement machine, XElement schema, XElement state, Guid guid)
     {
         private static string Id(XElement e) => KinematicCollisions.Id(e);
         private static string? Value(XElement e) => (string?)e.Attribute("DefaultValue");
@@ -43,6 +43,26 @@ public static partial class OsdTools
         internal Dictionary<string, KinematicImage> MountedImages { get; } = new(StringComparer.Ordinal);
         internal Dictionary<string, double[]> MountedFrames { get; } = new(StringComparer.Ordinal);
         private bool mounted;
+        private readonly Dictionary<XElement, Dictionary<string, JsonElement>> linkedBranches = new();
+
+        internal void MaterializeLinkedBranches()
+        {
+            foreach (var (source, fields) in linkedBranches)
+            {
+                if (!source.Ancestors().Contains(schema) ||
+                    source.Ancestors().Any(linkedBranches.ContainsKey) ||
+                    source.DescendantsAndSelf().Any(driveNodes.Contains))
+                    throw Error("linkedBranchCopies requires a surviving, nonoverlapping ordinary branch");
+                foreach (var parent in source.Ancestors().TakeWhile(n => n != machine))
+                    affectedParents.Add(Id(parent));
+                var oldState = state.Elements().ToHashSet();
+                KinematicClones.Apply(schema, source, fields, removed, state, removedAddresses, ReusedImages);
+                var edit = JsonSerializer.SerializeToElement(fields.Where(pair => pair.Value.ValueKind != JsonValueKind.Undefined)
+                    .ToDictionary(pair => pair.Key, pair => pair.Value));
+                exportedBranches.Add((source, edit, source.ElementsAfterSelf().Take(fields["count"].GetInt32()).ToArray(),
+                    state.Elements().Where(node => !oldState.Contains(node)).ToArray()));
+            }
+        }
         internal Dictionary<string, string> ReusedImages { get; } = new(StringComparer.Ordinal);
         internal bool ExternalCoordination { get; private set; }
 
@@ -95,15 +115,21 @@ public static partial class OsdTools
                     "bindRail" => ["op", "id", "parameter"],
                     "visualRotation" => ["op", "id", "rotation"],
                     "caption" => ["op", "id", "value"],
-                    "value" => ["op", "path", "value"],
+                    "value" or "bindValue" => ["op", "path", "value"],
                     "image" => ["op", "id", "enabled"],
                     "visibility" => ["op", "id", "holder"],
                     "clone" => ["op", "id", "count", "center", "axes", "reuseImages"],
+                    "linkedBranchCopies" => ["op", "id", "count", "center", "axes"],
                     "linkedCopies" => ["op", "id", "count", "bakeFrame"],
                     _ => throw Error("unknown op " + op)
                 };
                 var f = KinematicTree.Fields(edit, "edits." + op, keys);
                 string Text(string key) => KinematicTree.ReadText(f[key], "edits." + op + "." + key);
+                if (op == "bindValue")
+                {
+                    BindValue(Text("path"), f["value"]);
+                    continue;
+                }
                 if (op == "value")
                 {
                     string path = Text("path");
@@ -111,7 +137,10 @@ public static partial class OsdTools
                     foreach (var part in path.Split('/')) target = TemplateChild(target, part);
                     if (target.AncestorsAndSelf().FirstOrDefault(IsBranchElement) is { } owner && driveNodes.Contains(owner))
                         throw Error("set the drive geometry in edits.add.nodes");
-                    object value = TemplateScalarKind(target) switch
+                    string? kind = TemplateScalarKind(target);
+                    object value = f["value"].ValueKind == JsonValueKind.Object && kind is ("number" or "integer")
+                        ? EvaluateFormula(path, kind, f["value"])
+                        : kind switch
                     {
                         "integer" => TemplateInt(f["value"], path, int.MinValue),
                         "boolean" => TemplateBool(f["value"], path),
@@ -185,6 +214,12 @@ public static partial class OsdTools
                 var branch = WithFrame(node);
                 if (driveNodes.Contains(branch) || (op is "remove" or "clone") && branch.Descendants().Any(driveNodes.Contains))
                     throw Error("set the drive geometry in edits.add.nodes");
+                if (op == "linkedBranchCopies")
+                {
+                    if (!linkedBranches.TryAdd(branch, f))
+                        throw Error("duplicate linkedBranchCopies donor " + Id(branch));
+                    continue;
+                }
                 if (op is "clone" or "linkedCopies")
                 {
                     if (branch.Parent == null || branch.Parent != schema && !IsBranchElement(branch.Parent))
@@ -259,6 +294,14 @@ public static partial class OsdTools
                     Remove(branch);
                 }
             }
+        }
+
+        private string EvaluateFormula(string path, string kind, JsonElement value)
+        {
+            var formula = ParseTemplateFormula(path, kind, value);
+            if (formula.UpdatedReferences.Any())
+                throw Error("template formulas evaluate in edit order. Use [path] for the current value");
+            return formula.Format((reference, _) => ReadFormulaNumber(FormulaField(reference)));
         }
 
         private void LinkDimension(XElement branch, string coordinate, string dimension)

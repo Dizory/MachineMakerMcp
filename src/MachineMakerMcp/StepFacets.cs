@@ -38,7 +38,7 @@ internal sealed class StepFacets(bool polygons = false)
 
     private void Add<T>(Dictionary<int, T> records, int id, T record)
     {
-        if (++count > MaxRecords) throw new McpException("STEP_FACET_LIMIT");
+        if (++count > (polygons ? 2_000_000 : MaxRecords)) throw new McpException("STEP_FACET_LIMIT");
         records.Add(id, record); // StepStructure already enforces globally unique record IDs.
     }
 
@@ -79,7 +79,7 @@ internal sealed class StepFacets(bool polygons = false)
             int solid = ResolveSolid(placement.DefinitionId, placement.Leaf);
             if (!placement.Leaf) continue;
             var ids = Link(shells, Link(solids, solid));
-            int triangleCount = CountTriangles(ids, MaxTriangles - expanded, token);
+            int triangleCount = CountTriangles(ids, (polygons ? StepWorker.TriangleLimit : MaxTriangles) - expanded, token);
             expanded += triangleCount;
             var triangles = new Triangle[triangleCount];
             var used = new HashSet<int>();

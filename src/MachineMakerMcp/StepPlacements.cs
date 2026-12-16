@@ -3,7 +3,7 @@ using ModelContextProtocol;
 
 namespace MachineMakerMcp;
 
-internal sealed class StepPlacements
+internal sealed class StepPlacements(bool converting = false)
 {
     private const int MaxRecords = 200_000;
     private const double OrthogonalityTolerance = 1e-9;
@@ -211,7 +211,7 @@ internal sealed class StepPlacements
 
     private void Add<T>(Dictionary<int, T> records, int key, T value, string error = "STEP_PLACEMENT_LINK")
     {
-        if (recordCount == MaxRecords) throw new McpException("STEP_PLACEMENT_LIMIT");
+        if (recordCount == (converting ? 2_000_000 : MaxRecords)) throw new McpException("STEP_PLACEMENT_LIMIT");
         if (!records.TryAdd(key, value)) throw new McpException(error);
         recordCount++;
     }

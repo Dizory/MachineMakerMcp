@@ -9,7 +9,7 @@ internal sealed record MillingInventory(string Schema, MillingInventory.Entry[] 
     internal const string Version = "mm.milling-files/1";
     internal const string Error = "MILLING_INVENTORY_FAILED";
     internal const int SmallLimit = 4 * 1024 * 1024;
-    internal const int ImageLimit = 32 * 1024 * 1024;
+    internal const int ImageLimit = StepWorker.ImageLimit;
     internal sealed record Entry(string Path, int Size, string Sha256);
 
     internal static bool IsImage(string name) =>

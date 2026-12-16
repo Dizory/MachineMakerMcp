@@ -70,8 +70,8 @@ public class MillingImageTests
     [Fact]
     public void AllowsTheExactReadbackLimitIncludingTheInsertedMatrix()
     {
-        var source = new byte[32 * 1024 * 1024];
-        const int boundary = 32 * 1024 * 1024 - 129;
+        var source = new byte[StepWorker.ImageLimit];
+        const int boundary = StepWorker.ImageLimit - 129;
         source.AsSpan(105).Fill(1);
         for (int i = 105; i + 105 <= boundary; i += 105) source[i] = 10;
         Assert.Equal(source.Length, MillingImage.CheckInput(source.AsSpan(0, boundary)));

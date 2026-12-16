@@ -89,7 +89,7 @@ internal static class MillingWorker
                 throw new InvalidDataException("MILLING_INPUT_REJECTED");
             string file = AssemblyTools.LocalFile(source, row.GetProperty("model").GetString()!);
             using var stream = File.OpenRead(file);
-            if (stream.Length is < 105 or > 32 * 1024 * 1024) throw new InvalidDataException();
+            if (stream.Length is < 105 or > StepWorker.ImageLimit) throw new InvalidDataException();
             var bytes = new byte[(int)stream.Length];
             stream.ReadExactly(bytes);
             if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != row.GetProperty("sha256").GetString())

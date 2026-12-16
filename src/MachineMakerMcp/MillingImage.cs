@@ -26,7 +26,7 @@ internal static class MillingImage
     internal static int CheckInput(ReadOnlySpan<byte> data)
     {
         int size = data.Length + (Locate(data).Matrix < 0 ? MatrixSize : 0);
-        if (size > 32 * 1024 * 1024) throw new McpException("OSD_DRAFT_TOO_LARGE");
+        if (size > StepWorker.ImageLimit) throw new McpException("OSD_DRAFT_TOO_LARGE");
         return size;
     }
 

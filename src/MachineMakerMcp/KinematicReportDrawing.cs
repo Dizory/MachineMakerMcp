@@ -7,12 +7,12 @@ namespace MachineMakerMcp;
 
 internal static partial class KinematicReport
 {
-    private sealed record SheetView(View View, bool ReverseHorizontal);
+    private sealed record SheetView(View View, bool ReverseHorizontal, LineView Lines);
     private sealed record DrawingOptions(string Paper, int Width, int Height, int PaperScale, int ModelScale,
         SheetView[] Views, string? Number, string? Revision, string? Author);
-    private sealed record DrawingSheet(string View, bool ReverseHorizontal, string Path, string Sha256);
+    private sealed record DrawingSheet(string View, bool ReverseHorizontal, string Path, string Sha256, bool HiddenLines, double? SectionMm, bool Cutaway);
 
-    private static DrawingOptions ReadDrawing(JsonElement drawing)
+    private static DrawingOptions ReadDrawing(JsonElement drawing, bool hiddenLines)
     {
         var fields = KinematicTree.Fields(drawing, "drawing", "paper", "scale", "views", "documentNumber", "revision", "author");
         string paper = KinematicTree.ReadText(fields["paper"], "drawing.paper", "A4");
@@ -30,8 +30,8 @@ internal static partial class KinematicReport
             (viewInput.ValueKind != JsonValueKind.Array || viewInput.GetArrayLength() is < 1 or > 3))
             throw DrawingError("views requires one to three entries");
         var views = viewInput.ValueKind == JsonValueKind.Undefined
-            ? Views.Select(view => new SheetView(view, false)).ToArray()
-            : viewInput.EnumerateArray().Select(ReadSheetView).ToArray();
+            ? Views.Select(view => new SheetView(view, false, new(hiddenLines))).ToArray()
+            : viewInput.EnumerateArray().Select(item => ReadSheetView(item, hiddenLines)).ToArray();
         if (views.Select(item => item.View.Name).Distinct(StringComparer.Ordinal).Count() != views.Length)
             throw DrawingError("view names must be distinct");
 
@@ -54,9 +54,9 @@ internal static partial class KinematicReport
         value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int part) && part is >= 1 and <= 10000
             ? part : throw DrawingError("scale." + name + " requires an integer from 1 to 10000");
 
-    private static SheetView ReadSheetView(JsonElement item)
+    private static SheetView ReadSheetView(JsonElement item, bool hiddenLines)
     {
-        var fields = KinematicTree.Fields(item, "drawing.views[]", "name", "reverseHorizontal");
+        var fields = KinematicTree.Fields(item, "drawing.views[]", "name", "reverseHorizontal", "hiddenLines", "sectionMm", "cutaway");
         var name = KinematicTree.ReadText(fields["name"], "drawing.views[].name");
         var view = Views.SingleOrDefault(view => view.Name == name) ?? throw DrawingError("unknown view " + name);
         bool reverse = fields["reverseHorizontal"].ValueKind switch
@@ -65,43 +65,65 @@ internal static partial class KinematicReport
             JsonValueKind.True => true,
             _ => throw DrawingError("reverseHorizontal requires a boolean")
         };
-        return new(view, reverse);
+        var sectionInput = fields["sectionMm"];
+        double? section = sectionInput.ValueKind switch
+        {
+            JsonValueKind.Undefined => null,
+            JsonValueKind.Number when sectionInput.TryGetDouble(out double value) && Math.Abs(value) <= 1e100 => value,
+            _ => throw DrawingError("sectionMm requires a finite coordinate in mm")
+        };
+        bool hidden = fields["hiddenLines"].ValueKind switch
+        {
+            JsonValueKind.Undefined => hiddenLines && !section.HasValue,
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => throw DrawingError("hiddenLines requires a boolean")
+        };
+        if (hidden && section.HasValue) throw DrawingError("sectionMm and hiddenLines are mutually exclusive");
+        bool cutaway = fields["cutaway"].ValueKind switch
+        {
+            JsonValueKind.Undefined or JsonValueKind.False => false,
+            JsonValueKind.True => true,
+            _ => throw DrawingError("cutaway requires a boolean")
+        };
+        if (cutaway && !section.HasValue) throw DrawingError("cutaway requires sectionMm");
+        return new(view, reverse, new(hidden, section, cutaway));
     }
 
     private static DrawingSheet[] WriteDrawings(StepImageDirectory directory, DrawingOptions drawing, string title,
         KinematicPoses.Pose[] poses, List<Bounds> bounds, List<Dimension> dimensions, List<string> missing,
-        CancellationToken token)
+        CancellationToken token, bool showMesh)
     {
         var files = new List<DrawingSheet>(drawing.Views.Length);
         for (int i = 0; i < drawing.Views.Length; i++)
         {
             token.ThrowIfCancellationRequested();
             var view = drawing.Views[i];
-            var sheet = DrawSheet(drawing, view, title, i + 1, poses, bounds, dimensions, missing, token);
+            var sheet = DrawSheet(drawing, view, title, i + 1, poses, bounds, dimensions, missing, token, showMesh);
             byte[] bytes = Encoding.UTF8.GetBytes(sheet.ToString(SaveOptions.DisableFormatting));
             string filename = "kinematic-" + view.View.Name.ToLowerInvariant() + ".svg";
             string sha256 = OsdTools.Hash(bytes);
             directory.Write(filename, bytes, sha256);
-            files.Add(new(view.View.Name, view.ReverseHorizontal, Path.Combine(directory.Path, filename), sha256));
+            files.Add(new(view.View.Name, view.ReverseHorizontal, Path.Combine(directory.Path, filename), sha256, view.Lines.HiddenLines, view.Lines.SectionMm, view.Lines.Cutaway));
         }
         return files.ToArray();
     }
 
     private static XElement DrawSheet(DrawingOptions drawing, SheetView sheetView, string title, int page,
         KinematicPoses.Pose[] poses, List<Bounds> bounds, List<Dimension> dimensions, List<string> missing,
-        CancellationToken token)
+        CancellationToken token, bool showMesh)
     {
         int width = drawing.Width, height = drawing.Height;
         double units = (width - 20d) / 720;
         double modelScale = (double)drawing.PaperScale / drawing.ModelScale;
         var projection = ProjectVector(sheetView.View, poses, bounds, dimensions, token,
-            modelScale / units, sheetView.ReverseHorizontal);
+            modelScale / units, sheetView.ReverseHorizontal, sheetView.Lines, showMesh);
         string signedHorizontal = (sheetView.ReverseHorizontal ? "−" : "+") + "XYZ"[sheetView.View.Horizontal];
         string vertical = "+" + "XYZ"[sheetView.View.Vertical];
         string format = FormattableString.Invariant($"{drawing.Paper} · {drawing.PaperScale}:{drawing.ModelScale}");
         int fallbackCount = bounds.Count(bound => bound.ProjectionFallback != null);
         int stampY = height - 31;
-        string viewName = $"{sheetView.View.Name} · {signedHorizontal} вправо · {vertical} вверх";
+        string viewName = LineViewTitle(sheetView.View, sheetView.Lines) + $" · {signedHorizontal} вправо · {vertical} вверх";
 
         return S("svg", new XAttribute("width", $"{width}mm"), new XAttribute("height", $"{height}mm"),
             new XAttribute("viewBox", $"0 0 {width} {height}"), S("title", title),

@@ -31,7 +31,7 @@ public static class StepTools
     }
 
     [McpServerTool(Name = "inspect_step_source", ReadOnly = true, Destructive = false),
-     Description("Прочитать локальный STEP до 64 МиБ без конвертера. Возвращает SHA-256 всех байтов, размер, " +
+     Description("Прочитать локальный STEP до 512 МиБ без конвертера. Возвращает SHA-256 всех байтов, размер, " +
         "структурные признаки Part 21. osdConversionTool относится к своим STEP, importSupported только к контрольному import_step_assembly. " +
         "Счётчики записей не определяют число деталей. Единицы неизвестны. Геометрия не проверяется.")]
     public static async Task<string> InspectStepSource(
@@ -66,7 +66,7 @@ public static class StepTools
         "Передайте SHA-256 из inspect_step_source. Возвращает числовые пути от корня в порядке записей. " +
         "Без конвертера. Геометрия, единицы, позы и соответствие OSD не проверяются.")]
     public static Task<string> InspectStepStructure(
-        [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
+        [Description("Абсолютный локальный путь к .step или .stp до 512 МиБ")] string path,
         [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
         CancellationToken cancellationToken = default) =>
         ProcessAssembly(path, sourceSha256, Operation.Structure, cancellationToken);
@@ -76,7 +76,7 @@ public static class StepTools
         "матрицы из локальных координат в систему корня в мм. Укажите SHA-256 из inspect_step_source. " +
         "Геометрия и соответствие OSD не проверяются. Не применяйте эти матрицы повторно к экспорту OSD.")]
     public static Task<string> InspectStepPlacements(
-        [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
+        [Description("Абсолютный локальный путь к .step или .stp до 512 МиБ")] string path,
         [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
         CancellationToken cancellationToken = default) =>
         ProcessAssembly(path, sourceSha256, Operation.Placements, cancellationToken);
@@ -87,7 +87,7 @@ public static class StepTools
         "без конвертера. Возвращает вершины в системе корня в мм. Укажите SHA-256 из inspect_step_source. " +
         "Масштаб и поза уже учтены. Топология тела и соответствие OSD не проверяются.")]
     public static Task<string> InspectStepFacets(
-        [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
+        [Description("Абсолютный локальный путь к .step или .stp до 512 МиБ")] string path,
         [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
         CancellationToken cancellationToken = default) =>
         ProcessAssembly(path, sourceSha256, Operation.Facets, cancellationToken);
@@ -97,7 +97,7 @@ public static class StepTools
         "Габариты в мм, площадь в мм², рёбра исходных контуров по ID точек. Ориентированный объём в мм³ " +
         "доступен только при согласованных парах рёбер. Замкнутость тела не подтверждается.")]
     public static Task<string> InspectStepFacetMetrics(
-        [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
+        [Description("Абсолютный локальный путь к .step или .stp до 512 МиБ")] string path,
         [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
         CancellationToken cancellationToken = default) =>
         ProcessAssembly(path, sourceSha256, Operation.FacetMetrics, cancellationToken);
@@ -108,7 +108,7 @@ public static class StepTools
         "Вершины уже в мм в системе корня, Matrix единичная. Скопируйте нужные файлы до конца сеанса. " +
         "Топология и пригодность для симуляции не проверены.")]
     public static Task<string> CreateStepFacetImages(
-        [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
+        [Description("Абсолютный локальный путь к .step или .stp до 512 МиБ")] string path,
         [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
         CancellationToken cancellationToken = default) =>
         ProcessAssembly(path, sourceSha256, Operation.FacetImages, cancellationToken);
@@ -119,7 +119,7 @@ public static class StepTools
         "Для проверки компоновки передайте manifestPath, layout.manifestSha256 и привязки по nodeId. " +
         "Скопируйте нужные файлы до конца сеанса. Топология тела и движения не проверяются.")]
     public static Task<string> CreateStepFacetPackage(
-        [Description("Абсолютный локальный путь к .step или .stp до 64 МиБ")] string path,
+        [Description("Абсолютный локальный путь к .step или .stp до 512 МиБ")] string path,
         [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
         CancellationToken cancellationToken = default) =>
         ProcessAssembly(path, sourceSha256, Operation.FacetPackage, cancellationToken);
@@ -182,7 +182,7 @@ public static class StepTools
 
     [McpServerTool(Name = "convert_step_to_osd", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Преобразовать STEP в OSD внутри MCP. Для FACETED_BREP есть встроенный разбор плоских граней, для других поддерживаемых BREP нужен комплектный модуль геометрии. " +
-        "Передайте SHA-256 из inspect_step_source. Создаёт отдельный каталог с манифестом и до 256 OSD. " +
+        "Передайте SHA-256 из inspect_step_source. Создаёт отдельный каталог с манифестом и до 4096 OSD. " +
         "Проверьте complete, масштаб и локальные координаты. Для create_kinematic_draft используйте models[].image. " +
         "Оси и связи задаются отдельно. SprutCAM не запускается.")]
     public static Task<string> ConvertStepToOsd(
@@ -276,7 +276,7 @@ public static class StepTools
         CancellationToken caller, bool splitBodies)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(caller);
-        timeout.CancelAfter(TimeSpan.FromSeconds(general ? 180 : 60));
+        timeout.CancelAfter(TimeSpan.FromSeconds(general ? 900 : 60));
         var token = timeout.Token;
         DirectoryInfo? stage = Directory.CreateTempSubdirectory("MachineMakerStepJob-");
         DirectoryInfo? result = null;
@@ -297,7 +297,7 @@ public static class StepTools
                 throw new McpException("STEP_DIGEST_MISMATCH");
             string candidate = Path.Combine(stage.FullName, Manifest);
             File.Move(Path.Combine(export, Manifest), candidate);
-            byte[] bytes = await LocalSnapshot.Read(candidate, "STEP_OUTPUT", token);
+            byte[] bytes = await LocalSnapshot.Read(candidate, "STEP_OUTPUT", token, general ? StepWorker.ManifestLimit : 4 * 1024 * 1024);
             var rebuilt = StepWorker.BuildManifest(job, version, digest, general);
             if (!bytes.AsSpan().SequenceEqual(rebuilt)) throw new McpException("STEP_OUTPUT_INVALID");
             var package = AssemblyTools.CheckStepManifest(bytes, confirmed: general);
@@ -340,7 +340,7 @@ public static class StepTools
                 units = "unknown", nodeCount = nodes, modelCount = images.Count,
                 diagnosticCount = diagnostics, geometryChecked = false
             });
-            if (Encoding.UTF8.GetByteCount(summary) > (general ? 1024 * 1024 : 4096))
+            if (Encoding.UTF8.GetByteCount(summary) > (general ? StepWorker.ManifestLimit : 4096))
                 throw new McpException("STEP_RESULT_SIZE");
             await RemoveStage(stage);
             stage = null;
@@ -419,7 +419,7 @@ public static class StepTools
         "Возвращает позы и вершины в X1 и локальные матрицы для AxisX1 и AxisB. " +
         "Без записи файлов, конвертера и проверки движений в CAM.")]
     public static Task<string> PreviewSwissFacetPlacements(
-        [Description("Абсолютный локальный путь к исходному .step или .stp до 64 МиБ")] string path,
+        [Description("Абсолютный локальный путь к исходному .step или .stp до 512 МиБ")] string path,
         [Description("SHA-256 исходных байтов STEP из create_step_facet_package")] string sourceSha256,
         [Description("Проверенный manifestSha256 из того же комплекта create_step_facet_package")] string manifestSha256,
         [Description(SwissSetup)] JsonElement setup, [Description(SwissPose)] JsonElement assemblyToX1,
@@ -440,7 +440,7 @@ public static class StepTools
         "Как в preview_swiss_facet_placements. Матрицы уже записаны в локальных координатах родителей. " +
         "Скопируйте нужные файлы до окончания сеанса. Без конвертера, XML станка и проверки движений в CAM.")]
     public static Task<string> CreateSwissFacetImages(
-        [Description("Абсолютный локальный путь к исходному .step или .stp до 64 МиБ")] string path,
+        [Description("Абсолютный локальный путь к исходному .step или .stp до 512 МиБ")] string path,
         [Description("SHA-256 исходных байтов STEP из create_step_facet_package")] string sourceSha256,
         [Description("Проверенный manifestSha256 из того же комплекта create_step_facet_package")] string manifestSha256,
         [Description(SwissSetup)] JsonElement setup, [Description(SwissPose)] JsonElement assemblyToX1,

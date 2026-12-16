@@ -215,12 +215,13 @@ internal static class KinematicXml
         if (definition.TryGetProperty("latheConnectors", out var connectors)) KinematicLatheConnectors.Apply(machine, connectors, allowSelector: true);
         if (definition.TryGetProperty("drawingDimensions", out var drawing)) KinematicDrawing.Apply(schema, drawing);
         if (definition.TryGetProperty("visual", out var visual)) KinematicVisual.Apply(machine, visual);
-        if (definition.TryGetProperty("leads", out var leads)) KinematicLeads.Apply(machine, leads);
         if (definition.TryGetProperty("floorCS", out var floor)) KinematicFloor.Apply(machine, floor);
         if (definition.TryGetProperty("assembly", out var assembly)) KinematicAssembly.Apply(machine, assembly);
         if (definition.TryGetProperty("machineSettings", out var settings)) KinematicMachineSettings.Apply(machine, settings);
         if (definition.TryGetProperty("toolChange", out var change))
             KinematicSettings.ToolChange(machine, change, tree);
-        return new XDocument(new XElement("SCCollection", new XAttribute("ID", ""), machine));
+        var doc = new XDocument(new XElement("SCCollection", new XAttribute("ID", ""), machine));
+        if (definition.TryGetProperty("leads", out var leads)) KinematicLeads.Apply(machine, leads);
+        return doc;
     }
 }

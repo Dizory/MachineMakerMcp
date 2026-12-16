@@ -16,10 +16,10 @@ public static partial class OsdTools
         [Description("Явное definition с nodes. Подключённые локальные OSD читаются по path и sha256.")]
         JsonElement definition,
         [Description("Положения по адресам осей. По умолчанию используются home.")] JsonElement? positions = null,
-        [Description("bounds — габариты, mesh — ортогональная проекция треугольников OSD с габаритами для деталей вне бюджета.")]
+        [Description("bounds — габариты, mesh — заливка проекции OSD, hiddenLines — видимые и скрытые рёбра OSD.")]
         string projectionMode = "bounds",
         CancellationToken cancellationToken = default,
-        [Description("Листы SVG: {paper?:A4|A3, scale:{paper,model}, views?:[{name:Front|Side|Top, reverseHorizontal?}], documentNumber?, revision?, author?}. Масштаб задаётся целыми частями на бумаге и в модели.")] JsonElement? drawing = null) =>
+        [Description("Листы SVG: {paper?:A4|A3, scale:{paper,model}, views?:[{name:Front|Side|Top, reverseHorizontal?, hiddenLines?, sectionMm?, cutaway?}], documentNumber?, revision?, author?}. Масштаб задаётся целыми частями на бумаге и в модели.")] JsonElement? drawing = null) =>
         Run(cancellationToken, () => KinematicReport.Create(definition, positions, projectionMode, cancellationToken, drawing));
 
     public static Task<string> CreateKinematicReport(JsonElement definition, JsonElement? positions,
@@ -43,9 +43,15 @@ internal static partial class KinematicReport
         CancellationToken token, JsonElement? drawing = null)
     {
         token.ThrowIfCancellationRequested();
-        if (projectionMode is not ("bounds" or "mesh"))
-            throw new McpException("KINEMATIC_REPORT_PROJECTION: use bounds or mesh.");
-        var drawingOptions = drawing.HasValue ? ReadDrawing(drawing.Value) : null;
+        if (projectionMode is not ("bounds" or "mesh" or "hiddenLines"))
+            throw new McpException("KINEMATIC_REPORT_PROJECTION: use bounds, mesh or hiddenLines.");
+        bool hiddenLines = projectionMode == "hiddenLines";
+        var drawingOptions = drawing.HasValue ? ReadDrawing(drawing.Value, hiddenLines) : null;
+        bool showMesh = projectionMode != "bounds";
+        bool loadMesh = showMesh ||
+            drawingOptions?.Views.Any(v => v.Lines.HiddenLines || v.Lines.SectionMm.HasValue) == true;
+        LineView LineStyle(View view) =>
+            drawingOptions?.Views.FirstOrDefault(v => v.View == view)?.Lines ?? new(hiddenLines);
         var tree = KinematicTree.Parse(definition);
         _ = KinematicXml.Build(tree, definition, "Preview", Guid.Empty, previewOnly: true);
         var poses = KinematicPoses.Solve(tree, positions).Where(pose => !tree.Equipment.IsInactive(pose.Node.Id)).ToArray();
@@ -61,7 +67,7 @@ internal static partial class KinematicReport
             try
             {
                 if (remaining <= 0) { missing.Add(pose.Node.Id); continue; }
-                byte[] bytes = await OsdTools.Snapshot(image.Path, image.Sha256, token, limit: Math.Min(remaining, 32 * 1024 * 1024));
+                byte[] bytes = await OsdTools.Snapshot(image.Path, image.Sha256, token, limit: Math.Min(remaining, StepWorker.ImageLimit));
                 remaining -= bytes.Length;
                 // The editor's normalization includes the XML basis conversion. Poses here are in author frames.
                 var transform = image.Frame == "local" ? pose.World : KinematicPoses.Multiply(pose.World,
@@ -73,7 +79,7 @@ internal static partial class KinematicReport
                 {
                     OsdMesh? mesh = null;
                     string? fallback = null;
-                    if (projectionMode == "mesh")
+                    if (loadMesh)
                     {
                         if (summary.surfaceVertices > Math.Min(MeshNodeVertexLimit, remainingMeshVertices))
                             fallback = "meshVertexBudget";
@@ -111,13 +117,14 @@ internal static partial class KinematicReport
                     "th,td{text-align:left;padding:5px;border-bottom:1px solid #becbd4} tr{break-inside:avoid} " +
                     "@media print{body{margin:0} thead{display:table-header-group}}")),
             H("body", H("h1", tree.Name), H("p", "Группа ", tree.Group, ". Положение осей показано в таблице."),
-                H("p", (projectionMode == "mesh" ? "Синяя заливка показывает объединение ортогонально спроецированных треугольников каждого OSD. " +
+                H("p", (hiddenLines || drawingOptions?.Views.Any(v => v.Lines.HiddenLines || v.Lines.SectionMm.HasValue) == true
+                    ? "Сплошные линии показывают видимые рёбра или сечение сетки. Штриховые линии показывают скрытые рёбра или габарит без сетки. " : projectionMode == "mesh" ? "Синяя заливка показывает объединение ортогонально спроецированных треугольников каждого OSD. " +
                     "Штриховые прямоугольники показывают габариты деталей, для которых сетка не выведена. " :
                     "Синие прямоугольники показывают габариты вершин OSD в выбранной позе. ") + "Точки показывают начала узлов. " +
                     "Зелёные линии показывают размеры по заданным точкам. Условная видимость по инструменту не учитывается."),
                 fallbackNodes.Length == 0 ? null : H("p", "Габарит вместо сетки у узлов ", string.Join(", ", fallbackNodes), "."),
                 missing.Count == 0 ? null : H("p", "Геометрия недоступна или пуста у узлов ", string.Join(", ", missing), "."),
-                Views.Select(view => Project(view, poses, bounds, dimensions, token)),
+                Views.Select(view => Project(view, poses, bounds, dimensions, token, LineStyle(view), showMesh)),
                 Measures(bounds, tree, dimensions), Axes(poses)));
         byte[] bytesOut = Encoding.UTF8.GetBytes("<!DOCTYPE html>\n" + doc.ToString(SaveOptions.DisableFormatting));
         var directory = StepImageDirectory.Create(facets: true);
@@ -127,7 +134,7 @@ internal static partial class KinematicReport
             const string filename = "kinematic-report.html";
             string sha256 = OsdTools.Hash(bytesOut);
             directory.Write(filename, bytesOut, sha256);
-            var drawingSheets = drawingOptions == null ? null : WriteDrawings(directory, drawingOptions, tree.Name, poses, bounds, dimensions, missing, token);
+            var drawingSheets = drawingOptions == null ? null : WriteDrawings(directory, drawingOptions, tree.Name, poses, bounds, dimensions, missing, token, showMesh);
             token.ThrowIfCancellationRequested();
             return new { schema = "mm.kinematic-report/1", path = Path.Combine(directory.Path, filename),
                 sha256, nodeCount = poses.Length, geometryCount = bounds.Count, unavailableGeometry = missing,

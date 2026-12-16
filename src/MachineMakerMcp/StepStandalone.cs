@@ -19,6 +19,13 @@ internal static class StepStandalone
 
     internal static void Export(byte[] input, string output, bool splitBodies = false, string? sourceDirectory = null)
     {
+        // Avoid allocating an entire faceted graph for ordinary analytic/spline BREP files.
+        if (BrepAvailable && input.AsSpan().IndexOf("FACETED_BREP"u8) < 0 &&
+            input.AsSpan().IndexOf("POLY_LOOP"u8) < 0)
+        {
+            RunKernel(output, splitBodies, sourceDirectory);
+            return;
+        }
         StepFacets.Result geometry;
         try { geometry = StepPart21.ReadFacets(input, default, polygons: true); }
         catch (McpException) when (BrepAvailable)
@@ -26,7 +33,7 @@ internal static class StepStandalone
             RunKernel(output, splitBodies, sourceDirectory);
             return;
         }
-        if (geometry.Parts.Count is < 1 or > 256) throw new McpException("STEP_FACET_LIMIT");
+        if (geometry.Parts.Count is < 1 or > StepWorker.ModelLimit) throw new McpException("STEP_FACET_LIMIT");
         var styles = BrepAvailable && (input.AsSpan().IndexOf("STYLED_ITEM"u8) >= 0 ||
             input.AsSpan().IndexOf("PROPERTY_DEFINITION_REPRESENTATION"u8) >= 0)
             ? RunKernel(output, false, sourceDirectory, appearanceOnly: true) : null;
@@ -54,7 +61,7 @@ internal static class StepStandalone
                 item.Appearance = look.Finish();
             }
             byte[] bytes = StepFacetImage.Encode(part, default, colors: look?.Colors);
-            if (bytes.Length > StepWorker.ImageLimit || (total += bytes.Length) > 256L * 1024 * 1024)
+            if (bytes.Length > StepWorker.ImageLimit || (total += bytes.Length) > StepWorker.TotalImageLimit)
                 throw new McpException("STEP_FACET_LIMIT");
             item.Model = Guid.NewGuid().ToString("N") + ".OSD";
             using var file = new FileStream(Path.Combine(output, item.Model), FileMode.CreateNew);
@@ -82,7 +89,7 @@ internal static class StepStandalone
         var errors = module.StandardError.BaseStream.CopyToAsync(Stream.Null);
         try
         {
-            using var stream = new BinaryReader(module.StandardOutput.BaseStream);
+            using var stream = new BinaryReader(new BufferedStream(module.StandardOutput.BaseStream, 128 * 1024));
             Directory.CreateDirectory(output);
             uint format = appearanceOnly ? 0 : stream.ReadUInt32();
             if (!appearanceOnly && format is not (0x32534d4d or 0x33534d4d)) throw new InvalidDataException();
@@ -113,7 +120,7 @@ internal static class StepStandalone
     {
 
         int count = reader.ReadInt32();
-        if (count is < 1 or > 256) throw new McpException("STEP_GEOMETRY_COUNT");
+        if (count is < 1 or > StepWorker.ModelLimit) throw new McpException("STEP_GEOMETRY_COUNT");
         var root = new Entry("Assembly");
         long total = 0;
         int nodes = 1;
@@ -132,7 +139,7 @@ internal static class StepStandalone
                     parent.Items.FirstOrDefault(e => e.Model == null && e.Name == names[j]);
                 if (item == null)
                 {
-                    if (++nodes > 4096) throw new McpException("STEP_GEOMETRY_COUNT");
+                    if (++nodes > StepWorker.NodeLimit) throw new McpException("STEP_GEOMETRY_COUNT");
                     item = new Entry(names[j]);
                     parent.Items.Add(item);
                 }
@@ -143,24 +150,16 @@ internal static class StepStandalone
             var scopes = new ulong[scopeCount];
             for (int scope = 0; scope < scopes.Length; scope++) scopes[scope] = reader.ReadUInt64();
             int size = reader.ReadInt32();
-            if (size is < 1 or > 300000 || (total += 240L + 52L * size) > 256L * 1024 * 1024)
+            if (size is < 1 or > StepWorker.TriangleLimit || total + 240L + 52L * size > StepWorker.TotalImageLimit)
                 throw new McpException("STEP_GEOMETRY_LIMIT");
-            var faces = new StepFacets.Triangle[size];
             var look = new StepStyles.Model(styles, size, scopes);
-            for (int f = 0; f < size; f++)
-            {
-                look.Add(f, reader.ReadUInt64(), reader.ReadUInt64(), reader.ReadUInt64());
-                var points = new double[3][];
-                for (int v = 0; v < 3; v++) points[v] = [reader.ReadDouble(), reader.ReadDouble(), reader.ReadDouble()];
-                faces[f] = new(f, [], points);
-            }
+            var bytes = StepFacetImage.EncodeKernel(reader, size, look);
             parent.Appearance = look.Finish();
-            byte[] bytes = StepFacetImage.Encode(new([], i, i, faces), default, colors: look.Colors);
-            if ((total += bytes.Length - (240L + 52L * size)) > 256L * 1024 * 1024)
+            if (bytes.Count > StepWorker.ImageLimit || (total += bytes.Count) > StepWorker.TotalImageLimit)
                 throw new McpException("STEP_GEOMETRY_LIMIT");
             parent.Model = Guid.NewGuid().ToString("N") + ".OSD";
             using var file = new FileStream(Path.Combine(output, parent.Model), FileMode.CreateNew);
-            file.Write(bytes);
+            file.Write(bytes.AsSpan());
         }
         if (reader.BaseStream.ReadByte() != -1) throw new InvalidDataException();
         return root;

@@ -35,7 +35,7 @@ public static class AssemblyTools
             throw new McpException("ASSEMBLY_PATH");
         await using var file = File.OpenRead(path);
         long length = file.Length;
-        if (length is < 2 or > 4 * 1024 * 1024) throw new McpException("ASSEMBLY_SIZE");
+        if (length is < 2 or > StepWorker.ManifestLimit) throw new McpException("ASSEMBLY_SIZE");
         var bytes = new byte[(int)length];
         await file.ReadExactlyAsync(bytes, cancellationToken);
         var document = ParseManifest(bytes);
@@ -615,7 +615,7 @@ public static class AssemblyTools
     private static void Validate(Manifest doc)
     {
         if (doc.Schema != "mm.assembly/1" || doc.Units is not ("unknown" or "mm") ||
-            doc.Models.Length > 512 || doc.Nodes.Length is < 1 or > 4096 ||
+            doc.Models.Length > StepWorker.ModelLimit || doc.Nodes.Length is < 1 or > StepWorker.NodeLimit ||
             doc.Diagnostics.Any(d => d == null || string.IsNullOrWhiteSpace(d.Code) || d.Line is <= 0))
             throw new McpException("ASSEMBLY_FORMAT");
 

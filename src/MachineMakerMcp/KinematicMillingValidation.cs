@@ -32,7 +32,7 @@ internal static class KinematicMillingValidation
         if (addresses.Length != 3 || addresses.Any(string.IsNullOrWhiteSpace) ||
             addresses.Distinct(StringComparer.OrdinalIgnoreCase).Count() != 3)
             throw new McpException("MILLING_VALIDATION: provide three distinct addresses in X, Y, Z order");
-        var tree = KinematicTree.Parse(definition);
+        var tree = KinematicTree.Parse(definition, diagnoseMillingScale: true);
         if (tree.Group != "Milling")
             throw new McpException("MILLING_VALIDATION: requires group Milling");
 

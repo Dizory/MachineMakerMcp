@@ -58,8 +58,8 @@ public static class MachineTools
         try
         {
             await using var file = File.OpenRead(path);
-            if (file.Length is < 105 or > 32 * 1024 * 1024)
-                throw new InvalidDataException("Допустимый размер OSD от 105 байт до 32 МиБ.");
+            if (file.Length is < 105 or > StepWorker.ImageLimit)
+                throw new InvalidDataException("Допустимый размер OSD от 105 байт до 128 МиБ.");
             var bytes = new byte[(int)file.Length];
             await file.ReadExactlyAsync(bytes, cancellationToken);
             return await inspect(bytes);

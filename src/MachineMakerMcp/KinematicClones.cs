@@ -238,7 +238,7 @@ internal static partial class KinematicClones
             node.Elements("ImageFile").Take(2).Count() <= 1;
     }
 
-    private static string CloneId(XElement node, string suffix)
+    internal static string CloneId(XElement node, string suffix)
     {
         string id = Id(node);
         return KinematicTemplateEditor.Type(node) == "TMachineNode" &&

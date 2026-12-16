@@ -18,11 +18,13 @@ public static partial class OsdTools
         [Description("Идентификатор существующего GenericToolBlock под ToolBlockSelector.")] string toolBlockId,
         [Description("Ответ generate_parallel_gripper для самостоятельного захвата.")] JsonElement generated,
         [Description("Привязки {ID:{path,sha256}} для остальных моделей исходного шаблона.")] JsonElement images,
-        CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
+        CancellationToken cancellationToken = default,
+        [Description("Динамический TCP {jaw:primary|secondary, position:[X,Y,Z], rotation:[R1,R2,R3,R4?]}. Поля ToolData в системе выбранной губки.")]
+        JsonElement? dynamicTcp = null) => Run(cancellationToken, async () =>
     {
         var source = await Snapshot(path, sha256, cancellationToken, ".xml", limit: LinksXmlLimit);
         var document = LoadDraftXml(source);
-        var result = KinematicRobotGripper.Attach(document, toolBlockId, generated, images);
+        var result = KinematicRobotGripper.Attach(document, toolBlockId, generated, images, dynamicTcp);
         var folder = StepImageDirectory.CreateKinematicDraft();
         try
         {
@@ -56,7 +58,7 @@ internal static class KinematicRobotGripper
 {
     internal sealed record Attachment(string Name, string AxisParameter, string[] Jaws, JsonObject Images);
 
-    internal static Attachment Attach(XDocument document, string toolBlockId, JsonElement generated, JsonElement images)
+    internal static Attachment Attach(XDocument document, string toolBlockId, JsonElement generated, JsonElement images, JsonElement? dynamicTcp = null)
     {
         if (document.Root?.Name != "SCCollection" ||
             document.Root.Elements("SCType").Where(node => node.Element("Schema") != null).ToArray() is not [var machine] ||
@@ -118,8 +120,8 @@ internal static class KinematicRobotGripper
         var candidates = block.Descendants().Where(node => Id(node) == "SpotAxesNode" ||
             Type(node) is "SpotAxesNode" or "AxesWrapper").ToArray();
         if (candidates.Length > 1 || candidates.Length == 1 &&
-            (candidates[0].Parent != block || candidates[0].Descendants().Any(OsdTools.IsBranchElement)))
-            throw Error("expected an empty direct SpotAxesNode/AxesWrapper");
+            candidates[0].Parent != block)
+            throw Error("expected a unique direct SpotAxesNode/AxesWrapper");
 
         var sourceSchema = KinematicXml.Build(gripper, definition, "GripperSource", Guid.NewGuid());
         var axesWrapper = candidates.SingleOrDefault() ??
@@ -129,15 +131,58 @@ internal static class KinematicRobotGripper
         var axisParameter = One(sourceSchema.Descendants("MachineStateParameters").Single().Elements(), primary.ParameterId);
         state.Add(new XElement(axisParameter));
         if (axesWrapper.Parent == null) block.Add(axesWrapper);
-        foreach (var jaw in jaws)
+        var existingAxes = axesWrapper.Elements().Where(OsdTools.IsBranchElement).ToArray();
+        if (existingAxes.Any(axis => Type(axis) != "TMachineAxis"))
+            throw Error("unsupported branch in native axes wrapper");
+        bool additional = existingAxes.Any(axis => !True(axis, "IsAdditionalAxis"));
+        string[] jawIds = [primary.Id, additional ? primary.Id + "_Clone1" : secondary.Id];
+        if (additional && !ids.Add(jawIds[1]))
+            throw Error("additional jaw clone ID already exists");
+        var jawElements = new XElement[jaws.Length];
+        for (int i = 0; i < jaws.Length; i++)
         {
-            axesWrapper.Add(new XElement(One(sourceSchema.Descendants().Where(OsdTools.IsBranchElement), jaw.Id)));
-            AddBinding(jaw, jaw.Id);
+            var jaw = jaws[i];
+            var node = new XElement(One(sourceSchema.Descendants().Where(OsdTools.IsBranchElement), jaw.Id));
+            if (additional)
+            {
+                node.SetAttributeValue("IsAdditionalAxis", "True");
+                if (i == 1) node.SetAttributeValue("IsClonedByNode", "True");
+            }
+            if (jawIds[i] != jaw.Id)
+            {
+                node.SetAttributeValue("ID", jawIds[i]);
+                node.Element("ImageFile")!.SetAttributeValue("DefaultValue", $@"Images\{jawIds[i]}.osd");
+            }
+            jawElements[i] = node;
+            axesWrapper.Add(node);
+            AddBinding(jaw, jawIds[i]);
         }
-        if (mount.Image != null)
+
+        if (dynamicTcp is { } calibration)
         {
-            if (block.Element("ImageFile") is { } existing && !string.IsNullOrEmpty(Value(existing)))
-                throw Error("native tool block already has a body image");
+            var fields = KinematicTree.Fields(calibration, "dynamicTcp", "jaw", "position", "rotation");
+            string jaw = KinematicTree.ReadText(fields["jaw"], "dynamicTcp.jaw");
+            int index = jaw switch
+            {
+                "primary" => 0,
+                "secondary" => 1,
+                _ => throw Error("dynamicTcp.jaw must be primary or secondary")
+            };
+            var position = CalibrationValues(fields["position"], 3);
+            var rotation = CalibrationValues(fields["rotation"], toolData.Element("R4") != null ? 4 : 3);
+            if (toolData.Element("ParentNodeCompensation") != null)
+                throw Error("existing ToolData compensation must be resolved before changing TCP ownership");
+            for (int i = 0; i < position.Length; i++)
+                One(toolData.Elements(), "XYZ"[i].ToString()).SetAttributeValue("DefaultValue", position[i]);
+            for (int i = 0; i < rotation.Length; i++)
+                One(toolData.Elements(), "R" + (i + 1)).SetAttributeValue("DefaultValue", rotation[i]);
+            wrapper.Remove();
+            jawElements[index].Add(wrapper);
+            block.SetAttributeValue("IsDynamicTools", "True");
+        }
+        if (mount.Image != null && string.IsNullOrEmpty(Value(block.Element("ImageFile"))))
+        {
+
             block.Elements("ImageFile").Remove();
             block.AddFirst(new XElement("ImageFile", new XAttribute("DefaultValue", $@"Images\{toolBlockId}.osd")));
             AddBinding(mount, toolBlockId);
@@ -146,7 +191,7 @@ internal static class KinematicRobotGripper
         tool.Add(new XElement("SupportedToolTypes", new XElement("Gripper", new XAttribute("DefaultValue", "True"))));
 
         return new Attachment((string?)machine.Attribute("Caption") ?? "Robot", primary.ParameterId,
-            jaws.Select(jaw => jaw.Id).ToArray(), imagesOutput);
+            jawIds, imagesOutput);
 
         void AddBinding(KinematicNode node, string key)
         {
@@ -154,6 +199,15 @@ internal static class KinematicRobotGripper
                 throw Error("expected a distinct local OSD binding for " + key);
             imagesOutput.Add(key, JsonSerializer.SerializeToNode(new { image.Path, image.Sha256 }, JsonSerializerOptions.Web));
         }
+    }
+
+    private static double[] CalibrationValues(JsonElement input, int count)
+    {
+        if (input.ValueKind != JsonValueKind.Array || input.GetArrayLength() != count)
+            throw Error("invalid number of dynamic TCP calibration values");
+        return input.EnumerateArray().Select(value =>
+            value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double n) && float.IsFinite((float)n)
+                ? n : throw Error("dynamic TCP calibration requires finite numbers")).ToArray();
     }
 
     private static void RequireIdentity(XElement element)
@@ -169,7 +223,7 @@ internal static class KinematicRobotGripper
 
     private static string Id(XElement node) => KinematicCollisions.Id(node);
     private static string? Type(XElement node) => KinematicTemplateEditor.Type(node);
-    private static string? Value(XElement node) => (string?)node.Attribute("DefaultValue");
+    private static string? Value(XElement? node) => (string?)node?.Attribute("DefaultValue");
     private static bool True(XElement node, string key) =>
         string.Equals((string?)node.Attribute(key), "true", StringComparison.OrdinalIgnoreCase);
     private static McpException Error(string reason) => new("KINEMATIC_ROBOT_GRIPPER: " + reason);

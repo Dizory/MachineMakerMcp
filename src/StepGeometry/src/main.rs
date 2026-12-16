@@ -23,10 +23,10 @@ struct Facet {
     definition: u64,
 }
 
-const MAX_SOURCE: u64 = 64 * 1024 * 1024;
-const MAX_PARTS: usize = 256;
+const MAX_SOURCE: u64 = 512 * 1024 * 1024;
+const MAX_PARTS: usize = 4096;
 const MAX_PATH: usize = 8192;
-const MAX_TRIANGLES: usize = 300_000;
+const MAX_TRIANGLES: usize = 2_000_000;
 
 fn main() -> ExitCode {
     match run() {
@@ -45,7 +45,7 @@ fn run() -> Fallible<()> {
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
     if bytes.is_empty() || bytes.len() as u64 > MAX_SOURCE {
-        return Err("source must contain 1 byte to 64 MiB".into());
+        return Err("source must contain 1 byte to 512 MiB".into());
     }
     let text = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
     let exchange =
@@ -227,7 +227,7 @@ fn append_mesh(
                 .get_mut(face as usize)
                 .ok_or("invalid triangle face")? = true;
             if out.len() == MAX_TRIANGLES {
-                return Err("a part exceeds 300000 triangles".into());
+                return Err("a part exceeds 2000000 triangles".into());
             }
             out.push(Facet {
                 points: placed,

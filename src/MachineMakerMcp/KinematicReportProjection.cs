@@ -50,15 +50,20 @@ internal static partial class KinematicReport
         });
     }
 
+    private static string LineViewTitle(View view, LineView style) => style.SectionMm is double plane
+        ? view.Name + (style.Cutaway ? " · разрез " : " · сечение ") + "XYZ"[3 - view.Horizontal - view.Vertical] + " = " + F(plane) + " мм"
+        : style.HiddenLines ? view.Name + " · скрытые линии" : view.Name;
+
     private static XElement Project(View view, KinematicPoses.Pose[] poses, List<Bounds> bounds, List<Dimension> dimensions,
-        CancellationToken token) =>
-        H("figure", H("figcaption", view.Name + " · " + "XYZ"[view.Horizontal] + "/" + "XYZ"[view.Vertical]),
-            ProjectVector(view, poses, bounds, dimensions, token));
+        CancellationToken token, LineView style, bool showMesh) =>
+        H("figure", H("figcaption", LineViewTitle(view, style) + " · " + "XYZ"[view.Horizontal] + "/" + "XYZ"[view.Vertical]),
+            ProjectVector(view, poses, bounds, dimensions, token, lineView: style, showMesh: showMesh));
 
     private static XElement ProjectVector(View view, KinematicPoses.Pose[] poses, List<Bounds> bounds,
-        List<Dimension> dimensions, CancellationToken token, double? drawingScale = null, bool reverseHorizontal = false)
+        List<Dimension> dimensions, CancellationToken token, double? drawingScale = null, bool reverseHorizontal = false, LineView? lineView = null, bool showMesh = true)
     {
         int x = view.Horizontal, y = view.Vertical;
+        bool renderLines = lineView is { HiddenLines: true } or { SectionMm: not null };
         var viewDims = dimensions.Where(dimension => dimension.View == view.Name).ToArray();
         var origins = poses.Select(pose => (X: pose.World[4 * x + 3], Y: pose.World[4 * y + 3]));
         var extent = origins.Concat(bounds.SelectMany(bound => new[]
@@ -87,12 +92,13 @@ internal static partial class KinematicReport
         foreach (var bound in bounds)
         {
             token.ThrowIfCancellationRequested();
-            if (bound.Mesh is { } mesh)
+            if ((renderLines || showMesh) && bound.Mesh is { } mesh)
             {
-                svg.Add(ProjectMesh(mesh, bound.Node, view, X, Y, token));
+                if (!renderLines) svg.Add(ProjectMesh(mesh, bound.Node, view, X, Y, token));
                 continue;
             }
-            string? fallbackLabel = FallbackLabel(bound.ProjectionFallback);
+            if (lineView?.SectionMm != null) continue;
+            string? fallbackLabel = renderLines || showMesh ? FallbackLabel(bound.ProjectionFallback) : null;
             svg.Add(S("rect", new XAttribute("data-node", bound.Node), new XAttribute("data-quality", "bounds"),
                 A("x", X(reverseHorizontal ? bound.Max[x] : bound.Min[x])), A("y", Y(bound.Max[y])),
                 A("width", Math.Max(drawingScale == null ? 1 : 0, (bound.Max[x] - bound.Min[x]) * scale)),
@@ -102,6 +108,8 @@ internal static partial class KinematicReport
                 new XAttribute("stroke", "#006eb1"), S("title", fallbackLabel == null ? bound.Node :
                     bound.Node + " · габарит (" + fallbackLabel + ")")));
         }
+        if (renderLines)
+            svg.Add(DrawMeshLines(view, bounds.Where(b => b.Mesh != null).Select(b => b.Mesh!), lineView!, X, Y, token));
         foreach (var pose in poses)
         {
             double px = X(pose.World[4 * x + 3]), py = Y(pose.World[4 * y + 3]);

@@ -17,7 +17,7 @@ public static partial class OsdTools
         "в систему первой детали ветви без округления. " +
         "Смещения в мм указаны в images[].sources[].translationToGroupMm.";
     private const string RebaseOrientationsDescription = "Только с groupByBranch=true и rebaseTranslations=true. " +
-        "Разрешить разные ориентации Matrix из 24 поворотов вдоль осей без отражений. " +
+        "Разрешить произвольные жёсткие повороты Matrix. Для поворотов вне 24 осевых вершинные данные округляются до float32. " +
         "Относительные повороты в системе первой детали указаны в images[].sources[].rotationToGroupRowMajor " +
         "как девять чисел матрицы 3×3 в порядке строк.";
 

@@ -38,7 +38,7 @@ internal static partial class KinematicStepRebind
         if (string.IsNullOrEmpty(path) || !path.EndsWith(".mm.json", StringComparison.OrdinalIgnoreCase))
             throw Error("manifestPath", "expected a local .mm.json file");
         string local = ResolveLocalPath(path, "KINEMATIC_STEP_REBIND_MANIFEST");
-        byte[] raw = await LocalSnapshot.Read(local, "KINEMATIC_STEP_REBIND_MANIFEST", token);
+        byte[] raw = await LocalSnapshot.Read(local, "KINEMATIC_STEP_REBIND_MANIFEST", token, StepWorker.ManifestLimit);
         var manifest = AssemblyTools.ParsePinnedManifest(raw, pin);
         var step = AssemblyTools.CheckStepManifest(raw, confirmed: manifest.Units == "mm");
         if (step.Diagnostics != 0 || step.Images.Count == 0 || step.Occurrences.Length != step.Images.Count)

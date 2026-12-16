@@ -14,8 +14,21 @@ internal static class KinematicLeads
     internal static void Apply(XElement machine, JsonElement input)
     {
         if (input.ValueKind == JsonValueKind.Undefined) return;
-        var fields = KinematicTree.Fields(input, "leads", "approach", "retract", "heavyAxes");
+        var fields = KinematicTree.Fields(input, "leads", "approach", "retract", "heavyAxes", "generateDefaults", "robotAxes", "externalAxes");
         if (fields.Values.All(v => v.ValueKind == JsonValueKind.Undefined)) throw Error("empty settings");
+        bool edited = fields["approach"].ValueKind != JsonValueKind.Undefined ||
+            fields["retract"].ValueKind != JsonValueKind.Undefined;
+        if (fields["generateDefaults"].ValueKind is not (JsonValueKind.Undefined or JsonValueKind.True or JsonValueKind.False))
+            throw Error("generateDefaults");
+        if (fields["generateDefaults"].ValueKind == JsonValueKind.True)
+        {
+            if (edited) throw Error("default generation conflicts with manual rules");
+            if (!IsManual(machine) && Defaults(machine, fields) is { } rules)
+            {
+                fields["approach"] = List(rules.Name, rules.Approach);
+                fields["retract"] = List("Return by default", rules.Return);
+            }
+        }
         var leads = Find(machine, "Leads");
         Replace("approach", "ApproachCommands");
         Replace("retract", "ReturnCommands");
@@ -39,6 +52,12 @@ internal static class KinematicLeads
             else heavy.SetAttributeValue("DefaultValue", value);
         }
         if (!leads.HasElements && !leads.HasAttributes) leads.Remove();
+        if (edited && machine.Parent is { Name.LocalName: "SCCollection" } collection)
+        {
+            var settings = FindSetting(collection, "MachineMakerSettings");
+            var flag = FindSetting(settings, "LeadsEditedManually");
+            flag.SetAttributeValue("DefaultValue", "True");
+        }
 
         // Replace one list at a time. Preserve existing rule identities when editing by name.
         void Replace(string key, string section)
@@ -93,6 +112,70 @@ internal static class KinematicLeads
         }
     }
 
+    private static JsonElement List(string name, string command) =>
+        JsonSerializer.SerializeToElement(new[] { new { name, command } });
+
+    private static XElement FindSetting(XElement parent, string id)
+    {
+        var existing = parent.Elements().SingleOrDefault(e => KinematicCollisions.Id(e) == id);
+        if (existing != null) return existing;
+        var setting = new XElement("SCType", new XAttribute("ID", id), new XAttribute("Type", "String"));
+        parent.Add(setting);
+        return setting;
+    }
+
+    private static bool IsManual(XElement machine) => bool.TryParse((string?)machine.Parent?.Elements()
+        .SingleOrDefault(e => KinematicCollisions.Id(e) == "MachineMakerSettings")?.Elements()
+        .SingleOrDefault(e => KinematicCollisions.Id(e) == "LeadsEditedManually")?.Attribute("DefaultValue"),
+        out bool manual) && manual;
+
+    private static (string Name, string Approach, string Return)? Defaults(XElement machine,
+        Dictionary<string, JsonElement> fields)
+    {
+        var state = machine.Element("MachineStateParameters")?.Elements().ToArray() ?? [];
+        static string? Address(XElement e) => (string?)e.Element("Address")?.Attribute("DefaultValue");
+        switch ((string?)machine.Element("Group")?.Attribute("DefaultValue"))
+        {
+            case "Milling":
+                var rotary = state.Where(e => (string?)e.Element("Group")?.Attribute("DefaultValue") == "RotaryAxis")
+                    .Select(Address).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                string addresses = Join(rotary);
+                return rotary.Length == 0 ? ("Approach by default", "XY;Z", "Z;XY") :
+                    ("Approach by default", addresses + "; SLCS(X Y; Z)", "SLCS(Z; X Y); " + addresses);
+            case "LatheMilling" when (string?)machine.Attribute("Type") != "SwissLathe2ChannelTemplate":
+                return ("Main Spindle", "Z10; X; Z", "Z-10; X; Z");
+            case "Robot":
+                var robot = ReadAddresses("robotAxes");
+                var external = ReadAddresses("externalAxes");
+                if (robot.Intersect(external, StringComparer.OrdinalIgnoreCase).Any()) throw Error("robot axis groups overlap");
+                if (robot.Length == 0 || external.Length == 0) return null;
+                string robotMove = "G53 " + Join(robot);
+                string externalMove = "G53 " + Join(external);
+                return ("Approach by default", externalMove + "; " + robotMove, robotMove + "; " + externalMove);
+            default:
+                return null;
+        }
+
+        string[] ReadAddresses(string key)
+        {
+            var value = fields[key];
+            if (value.ValueKind == JsonValueKind.Undefined) return [];
+            if (value.ValueKind != JsonValueKind.Array) throw Error(key);
+            var addresses = value.EnumerateArray().Select(e => KinematicTree.ReadText(e, key)).ToArray();
+            if (addresses.Except(state.Select(Address).OfType<string>(), StringComparer.OrdinalIgnoreCase).Any())
+                throw Error(key);
+            return addresses;
+        }
+
+        static string Join(string[] addresses)
+        {
+            if (addresses.Length > 32 || addresses.Distinct(StringComparer.OrdinalIgnoreCase).Count() != addresses.Length ||
+                addresses.Any(address => !Regex.IsMatch(address, @"\A[A-Za-z][A-Za-z0-9_]{0,11}\z")))
+                throw Error("invalid default lead addresses");
+            return string.Join(" ", addresses);
+        }
+    }
+
     internal static object? Describe(XElement machine)
     {
         var leads = machine.Element("Leads");
@@ -100,7 +183,7 @@ internal static class KinematicLeads
         object[] Rules(string key) => leads.Elements(key).Elements("SCArray").Elements("Rule")
             .Select(e => (object)new { id = (string?)e.Element("RuleID"), name = (string?)e.Element("Name"),
                 command = (string?)e.Element("Command") }).ToArray();
-        return new { approach = Rules("ApproachCommands"), retract = Rules("ReturnCommands"),
+        return new { editedManually = IsManual(machine), approach = Rules("ApproachCommands"), retract = Rules("ReturnCommands"),
             heavyAxes = (string?)leads.Element("MotionPlannerOptions")?.Element("HeavyAxes")?.Attribute("DefaultValue") };
     }
 }

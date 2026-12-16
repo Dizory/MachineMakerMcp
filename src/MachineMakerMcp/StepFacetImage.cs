@@ -26,7 +26,27 @@ internal static class StepFacetImage
             for (int k = 0; k < colors.Length; k++)
                 if (k == 0 || colors[k] != colors[k - 1]) changes++;
         }
-        var image = new byte[TriangleOffset + part.Triangles.Length * TriangleSize + 1 + changes * VectorSize];
+        return EncodeCore(part.Triangles.Length, i => part.Triangles[i].Points, () => colors, changes, token, points).Array!;
+    }
+
+    // Read one triangle at a time from the geometry process. No managed object graph per face.
+    internal static ArraySegment<byte> EncodeKernel(BinaryReader input, int count, StepStyles.Model look)
+    {
+        double[][] triangle = [new double[3], new double[3], new double[3]];
+        return EncodeCore(count, i =>
+        {
+            look.Add(i, input.ReadUInt64(), input.ReadUInt64(), input.ReadUInt64());
+            foreach (var vertex in triangle)
+                for (int j = 0; j < 3; j++) vertex[j] = input.ReadDouble();
+            return triangle;
+        }, () => look.Colors, count, default, null, streaming: true);
+    }
+
+    private static ArraySegment<byte> EncodeCore(int count, Func<int, double[][]> face,
+        Func<System.Numerics.Vector3[]?> palette, int changes, CancellationToken token, double[][]? points,
+        bool streaming = false)
+    {
+        var image = new byte[checked(TriangleOffset + count * TriangleSize + 1 + changes * VectorSize)];
         WriteHeader(image.AsSpan(0, TriangleOffset));
         int offset = TriangleOffset;
 
@@ -34,16 +54,18 @@ internal static class StepFacetImage
         Span<double> rounded = stackalloc double[9];
         Span<double> originalNormal = stackalloc double[3];
         Span<double> roundedNormal = stackalloc double[3];
-        int pointIndex = 0, faceIndex = 0;
-        foreach (var triangle in part.Triangles)
+        int pointIndex = 0;
+        for (int faceIndex = 0; faceIndex < count; faceIndex++)
         {
             token.ThrowIfCancellationRequested();
+            var vertices = face(faceIndex);
+            var colors = palette();
             for (int vertex = 0; vertex < 3; vertex++)
             {
                 for (int axis = 0; axis < 3; axis++)
                 {
                     int index = 3 * vertex + axis;
-                    double coordinate = triangle.Points[vertex][axis];
+                    double coordinate = vertices[vertex][axis];
                     float single = (float)coordinate;
                     if (!float.IsFinite(single) || Math.Abs(coordinate - single) > CoordinateToleranceMm)
                         throw new McpException("STEP_FACET_PRECISION");
@@ -57,12 +79,14 @@ internal static class StepFacetImage
             if (Dot(originalNormal, roundedNormal) < MinimumNormalDot)
                 throw new McpException("STEP_FACET_PRECISION");
 
-            if (colors != null && (faceIndex == 0 || colors[faceIndex] != colors[faceIndex - 1]))
+            // A colour first seen midway through the stream implies white on the preceding faces.
+            if (streaming && faceIndex == 0 && colors == null)
+                WriteVector(4, [1d, 1d, 1d]);
+            else if (colors != null && (faceIndex == 0 || colors[faceIndex] != colors[faceIndex - 1]))
             {
                 var rgb = colors[faceIndex];
                 WriteVector(4, [rgb.X, rgb.Y, rgb.Z]);
             }
-            faceIndex++;
             WriteVector(Normal, roundedNormal);
             for (int vertex = 0; vertex < 3; vertex++)
             {
@@ -73,7 +97,9 @@ internal static class StepFacetImage
         }
 
         image[offset] = End;
-        return image;
+        int skip = streaming && palette() == null ? VectorSize : 0;
+        if (skip > 0) WriteHeader(image.AsSpan(skip, TriangleOffset));
+        return new ArraySegment<byte>(image, skip, offset + 1 - skip);
 
         void WriteVector(byte command, ReadOnlySpan<double> vector, double[]? point = null)
         {
