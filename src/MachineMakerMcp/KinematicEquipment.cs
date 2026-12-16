@@ -20,6 +20,7 @@ internal sealed class KinematicEquipment
     internal static string? NativeFamily(string? mechanism) => mechanism switch
     {
         "MultiToolHead" => "MachineEquipment",
+        "FixedTable" or "FixedObject" => "StaticObject",
         "RotaryTable1Axis" or "RotaryTable2Axes" => "RotaryPositioner",
         _ => null
     };
@@ -81,6 +82,31 @@ internal sealed class KinematicEquipment
                 if (mechanism == "MultiToolHead" &&
                     tree.Nodes.Count(child => child.Parent == id && child.MultiToolBlock) != 1)
                     throw Error(branchPath, "MultiToolHead requires one direct multiToolBlock child");
+                if (mechanism is "FixedTable" or "FixedObject")
+                {
+                    var children = tree.Nodes.Where(child => child.Parent == id).ToArray();
+                    if (mechanism == "FixedObject" && children.Length != 0)
+                        throw Error(branchPath, "FixedObject requires a single stationary body");
+                    if (mechanism == "FixedTable")
+                    {
+                        var holders = tree.Nodes.Where(holder => holder.Kind == "workpiece" && holder.Parent is { } frame &&
+                            nodes[frame].Kind == "fixed" && nodes[frame].Parent == id &&
+                            holder.OriginExpressions == null && nodes[frame].OriginExpressions == null).ToArray();
+                        if (holders is not [var workpiece] || !usedIds.Add("ConnectorBlock" + workpiece.Id))
+                            throw Error(branchPath, "FixedTable requires one workpiece connector on a fixed surface");
+                        if (children.Any(child => child.Kind != "fixed") ||
+                            tree.Nodes.Any(child => child.IsMotion && BelowBranch(child)))
+                            throw Error(branchPath, "FixedTable cannot contain moving axes");
+                        result.positionerTables.Add(workpiece.Id, id);
+                    }
+
+                    bool BelowBranch(KinematicNode child)
+                    {
+                        for (var ancestor = child.Parent; ancestor != null; ancestor = nodes[ancestor].Parent)
+                            if (ancestor == id) return true;
+                        return false;
+                    }
+                }
                 if (mechanism is "RotaryTable1Axis" or "RotaryTable2Axes")
                 {
                     var table = RotaryChild(id);
@@ -134,7 +160,8 @@ internal sealed class KinematicEquipment
             {
                 var mount = elements[branch.Id];
                 mount.Remove();
-                mount.SetAttributeValue("Type", "TMachineEquipmentBaseNode");
+                mount.SetAttributeValue("Type", entry.Mechanism is "FixedTable" or "FixedObject"
+                    ? "TMachineNode" : "TMachineEquipmentBaseNode");
                 mount.Element("Matrix")?.Remove();
                 var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{machineGuid:D}/{branch.Id}"));
                 var guid = new Guid(hash.AsSpan(0, 16));

@@ -190,6 +190,7 @@ internal static class KinematicRobotGripper
         tool.Elements().Where(node => Id(node) == "SupportedToolTypes").Remove();
         tool.Add(new XElement("SupportedToolTypes", new XElement("Gripper", new XAttribute("DefaultValue", "True"))));
 
+        KinematicRobotEffector.SetMetadata(block, "CompositeEndEffector");
         return new Attachment((string?)machine.Attribute("Caption") ?? "Robot", primary.ParameterId,
             jawIds, imagesOutput);
 

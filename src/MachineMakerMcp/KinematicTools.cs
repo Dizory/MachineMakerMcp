@@ -86,13 +86,14 @@ public static partial class OsdTools
 
     private static async Task<object> WriteKinematicDraft(JsonElement definition, bool generateCh, bool createArchive,
         int chPreset, bool editorReady, int chMaxHulls, CancellationToken cancellationToken,
-        StepImageDirectory? destination = null, List<StepImageDirectory>? created = null)
+        StepImageDirectory? destination = null, List<StepImageDirectory>? created = null,
+        (Guid Id, KinematicPlan Plan)? prepared = null)
     {
         if (chPreset is not (1 or 2) || chMaxHulls is < 1 or > 64 || !generateCh && (chPreset != 1 || chMaxHulls != 1))
             throw new McpException("KINEMATIC_CH_PRESET");
-        var guid = Guid.NewGuid();
+        var guid = prepared?.Id ?? Guid.NewGuid();
         string id = "MM_" + guid.ToString("N");
-        var plan = await PrepareKinematics(definition, id, guid, generateCh, cancellationToken, editorReady);
+        var plan = prepared?.Plan ?? await PrepareKinematics(definition, id, guid, generateCh, cancellationToken, editorReady);
         if (editorReady && definition.TryGetProperty("swiss", out _) && !plan.Bindings.ContainsKey("AxisX1"))
             throw new McpException("KINEMATIC_EDITOR_X1_REQUIRED: images.AxisX1 requires an OSD. For an empty axis use allowEmptyAxis=true.");
         var doc = plan.Doc;

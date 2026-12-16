@@ -12,14 +12,16 @@ public static partial class OsdTools
         private const string RecipePrefix = "MachineMakerMcp.LinkedBranches.v1:";
         private const int MaxRecipeLength = 1_000_000;
         private sealed record BranchSnapshot(string Id, string Hash);
-        private sealed record BranchRecipe(string Donor, JsonElement Edit, BranchSnapshot[] Nodes, BranchSnapshot[] Parameters);
+        private sealed record BranchRecipe(string Donor, JsonElement Edit, BranchSnapshot[] Nodes,
+            BranchSnapshot[] Parameters, int FingerprintVersion = 0);
         private readonly List<(XElement Donor, JsonElement Edit, XElement[] Nodes, XElement[] Parameters)> exportedBranches = [];
+        internal Dictionary<string, string?> RestoredBranchImages { get; } = new(StringComparer.Ordinal);
 
-        internal void RestoreBranchRecipes()
+        internal XComment? RestoreBranchRecipes(TemplateChanges? edited = null)
         {
             var comments = schema.Nodes().OfType<XComment>()
                 .Where(e => e.Value.StartsWith(RecipePrefix, StringComparison.Ordinal)).ToArray();
-            if (comments.Length == 0) return;
+            if (comments.Length == 0) return null;
             if (comments is not [var comment] || comment.Value.Length > MaxRecipeLength)
                 throw Error("invalid linked branch manifest");
             BranchRecipe[] recipes;
@@ -35,10 +37,11 @@ public static partial class OsdTools
 
             var generated = new HashSet<XElement>();
             if (recipes.Length is < 1 or > 512) throw Error("invalid linked branch manifest size");
-            foreach (var recipe in recipes)
+            for (int i = 0; i < recipes.Length; i++)
             {
+                var recipe = recipes[i];
                 if (recipe == null || string.IsNullOrWhiteSpace(recipe.Donor) ||
-                    recipe.Nodes == null || recipe.Parameters == null ||
+                    recipe.Nodes == null || recipe.Parameters == null || recipe.FingerprintVersion is not (0 or 2) ||
                     recipe.Nodes.Any(e => e == null) || recipe.Parameters.Any(e => e == null))
                     throw Error("incomplete linked branch manifest");
                 var source = Node(recipe.Donor);
@@ -69,28 +72,47 @@ public static partial class OsdTools
                     : new HashSet<string>(StringComparer.Ordinal);
                 if (expectedParameters.Count != recipe.Parameters.Length || !expectedParameters.SetEquals(recipe.Parameters.Select(e => e.Id)))
                     throw Error("unexpected independent parameters in linked branch manifest");
-                foreach (var entry in recipe.Nodes)
-                    Verify(source.Parent.Elements().Where(e => IsBranchElement(e) && Id(e) == entry.Id), entry);
-                foreach (var entry in recipe.Parameters)
-                    Verify(state.Elements().Where(e => Id(e) == entry.Id), entry);
+                var nodes = recipe.Nodes.Select(entry => Verify(source.Parent.Elements()
+                    .Where(e => IsBranchElement(e) && Id(e) == entry.Id), entry, edited?.Node(recipe.Donor).Parent,
+                    recipe.FingerprintVersion)).ToArray();
+                var parameters = recipe.Parameters.Select(entry => Verify(state.Elements().Where(e => Id(e) == entry.Id),
+                    entry, edited?.ParameterState, recipe.FingerprintVersion)).ToArray();
+                recipes[i] = recipe with { Nodes = nodes, Parameters = parameters, FingerprintVersion = 2 };
             }
             if (linkedBranches.Keys.Any(e => e.AncestorsAndSelf().Any(generated.Contains)))
                 throw Error("linked donor overlaps a generated branch");
+            foreach (var image in generated.SelectMany(e => e.Descendants("ImageFile"))
+                .Where(e => !string.IsNullOrEmpty(Value(e))))
+                if (!RestoredBranchImages.TryAdd(Id(image.Parent!), (string?)image.Attribute("CHFileName")))
+                    throw Error("duplicate linked copy image");
             generated.Remove();
             comment.Remove();
+            return edited == null ? null : new XComment(RecipePrefix +
+                Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(recipes)));
 
-            void Verify(IEnumerable<XElement> candidates, BranchSnapshot expected)
+            BranchSnapshot Verify(IEnumerable<XElement> candidates, BranchSnapshot expected, XElement? editorParent,
+                int fingerprintVersion)
             {
-                if (candidates.ToArray() is not [var actual] || Fingerprint(actual) != expected.Hash || !generated.Add(actual))
+                if (candidates.ToArray() is not [var actual] || !generated.Add(actual) ||
+                    Fingerprint(actual) != expected.Hash &&
+                    (fingerprintVersion == 2 || edited == null && LegacyFingerprint(actual) != expected.Hash))
                     throw Error("linked copy changed since export " + expected.Id);
+                if (edited == null) return expected;
+                if (editorParent?.Elements().Where(e => Id(e) == expected.Id).Take(2).ToArray() is not [var candidate] ||
+                    !SameLinkedEditorElement(actual, candidate))
+                    throw LinkedEditorError("COPY_CONFLICT", expected.Id);
+                candidate.ReplaceWith(new XElement(actual));
+                return Snapshot(actual);
             }
         }
+
+        private XElement ParameterState => state;
 
         internal void StoreBranchRecipes()
         {
             if (exportedBranches.Count == 0) return;
             var recipes = exportedBranches.Select(entry => new BranchRecipe(Id(entry.Donor), entry.Edit,
-                entry.Nodes.Select(Snapshot).ToArray(), entry.Parameters.Select(Snapshot).ToArray()));
+                entry.Nodes.Select(Snapshot).ToArray(), entry.Parameters.Select(Snapshot).ToArray(), FingerprintVersion: 2));
             string data = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(recipes));
             if (data.Length + RecipePrefix.Length > MaxRecipeLength) throw Error("linked branch manifest too large");
             schema.Add(new XComment(RecipePrefix + data));
@@ -99,6 +121,14 @@ public static partial class OsdTools
         private static BranchSnapshot Snapshot(XElement node) => new(Id(node), Fingerprint(node));
 
         private static string Fingerprint(XElement node)
+        {
+            var copy = new XElement(node);
+            foreach (var element in copy.DescendantsAndSelf().Where(e => e.HasElements))
+                element.Nodes().OfType<XText>().Where(t => t is not XCData && string.IsNullOrWhiteSpace(t.Value)).Remove();
+            return LegacyFingerprint(copy);
+        }
+
+        private static string LegacyFingerprint(XElement node)
         {
             var copy = new XElement(node);
             // CH references are added by the packaging stage after the definition has been prepared.

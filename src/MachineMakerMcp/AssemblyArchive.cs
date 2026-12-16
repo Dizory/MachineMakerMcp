@@ -26,10 +26,10 @@ public static partial class OsdTools
     [McpServerTool(Name = "edit_mma_project", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Записать новую копию .mma. edits=[{id,expected,value}] по inspect_mma_project, expected — исходная строка. replacements=[{entry,path,sha256}] для встроенных OSD/CH. Исходник остаётся на месте.")]
     public static async Task<string> EditMmaProject(string path, string sourceSha256, CancellationToken cancellationToken,
-        JsonElement? edits = null, JsonElement? replacements = null)
+        JsonElement? edits = null, JsonElement? replacements = null, bool regeneratePreview = false)
     {
         var data = await AssemblyArchive.Load(path, cancellationToken);
-        return await data.SaveCopy(sourceSha256, edits, replacements, cancellationToken);
+        return await data.SaveCopy(sourceSha256, edits, replacements, cancellationToken, regeneratePreview);
     }
 
     [McpServerTool(Name = "extract_mma_assets", ReadOnly = false, Destructive = false, Idempotent = false),
@@ -43,7 +43,7 @@ public static partial class OsdTools
 }
 
 // Read the DataContract as XML. Do not bind arbitrary CLR types or extract any archive path.
-internal sealed class AssemblyArchive
+internal sealed partial class AssemblyArchive
 {
     private const int MiB = 1024 * 1024, ArchiveLimit = 512 * MiB;
     private const string Params = "mechanism_params.json";
@@ -55,6 +55,7 @@ internal sealed class AssemblyArchive
     private readonly XDocument xml;
     private readonly string description, digest;
     private readonly int version;
+    private readonly bool mechanism;
     private sealed record Field(string Id, string Path, string? Type, string Kind, XElement Element);
     private static McpException Error(string reason) => new("MMA_" + reason);
     private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
@@ -62,17 +63,18 @@ internal sealed class AssemblyArchive
     private static bool Asset(string name) => name.StartsWith("Images/", StringComparison.OrdinalIgnoreCase)
         && Path.GetExtension(name).ToLowerInvariant() is ".osd" or ".ch";
 
-    internal static async Task<AssemblyArchive> Load(string path, CancellationToken token)
+    internal static async Task<AssemblyArchive> Load(string path, CancellationToken token, bool mechanism = false)
     {
-        if (!string.Equals(Path.GetExtension(path), ".mma", StringComparison.OrdinalIgnoreCase)) throw Error("PATH");
+        if (!string.Equals(Path.GetExtension(path), mechanism ? ".mmm" : ".mma", StringComparison.OrdinalIgnoreCase)) throw Error("PATH");
         var bytes = await LocalSnapshot.Read(LocalSnapshot.LocalPath(path,"MMA_PATH"), "MMA", token, ArchiveLimit);
-        try { return new(bytes, token); }
+        try { return new(bytes, token, mechanism); }
         catch (Exception e) when (e is IOException or InvalidDataException or XmlException or JsonException or InvalidOperationException)
         { throw Error("INVALID_ARCHIVE"); }
     }
 
-    private AssemblyArchive(byte[] bytes, CancellationToken token)
+    private AssemblyArchive(byte[] bytes, CancellationToken token, bool mechanism = false)
     {
+        this.mechanism = mechanism;
         digest = Hash(bytes);
         using var zip = new ZipArchive(new MemoryStream(bytes, false), ZipArchiveMode.Read);
         if (zip.Entries.Count is 0 or > 8192) throw Error("ENTRY_COUNT");
@@ -99,7 +101,8 @@ internal sealed class AssemblyArchive
         if (one == two) throw Error("DESCRIPTION");
         version = two ? 2 : 1;
         description = two ? "mechanismDescription_v2.xml" : "mechanismDescription.xml";
-        if (files.TryGetValue("assembly_marker.json", out var marker) &&
+        if (files.ContainsKey(mechanism ? "assembly_marker.json" : "mechanism_marker.json")) throw Error("MARKER");
+        if (files.TryGetValue(mechanism ? "mechanism_marker.json" : "assembly_marker.json", out var marker) &&
             ReadJson(marker)["serializerVersion"]?.GetValue<int>() != version) throw Error("VERSION");
         if (files.TryGetValue(Params, out var metadata)) _ = ReadJson(metadata);
         using var reader = XmlReader.Create(new MemoryStream(files[description], false),
@@ -108,8 +111,9 @@ internal sealed class AssemblyArchive
         using var content = XmlReader.Create(new MemoryStream(files[description], false),
             new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 64 * MiB });
         xml = XDocument.Load(content, LoadOptions.PreserveWhitespace);
-        if (xml.Root?.Name.LocalName != "AssemblyData" || !xml.Root.Elements().Any(e => e.Name.LocalName == "Mechanisms"))
-            throw Error("NOT_ASSEMBLY");
+        if (mechanism ? xml.Root?.Name.LocalName != "Mechanism" || !xml.Root.Elements().Any(e => e.Name.LocalName == "Nodes")
+                      : xml.Root?.Name.LocalName != "AssemblyData" || !xml.Root.Elements().Any(e => e.Name.LocalName == "Mechanisms"))
+            throw Error(mechanism ? "NOT_MECHANISM" : "NOT_ASSEMBLY");
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var refs = new HashSet<string>(StringComparer.Ordinal);
         int nodes = 0;
@@ -130,7 +134,7 @@ internal sealed class AssemblyArchive
             foreach (var child in element.Elements())
                 Walk(child, path + "/" + child.Name.LocalName + "[" + ordinal++ + "]", type);
         }
-        Walk(xml.Root, "AssemblyData", null);
+        Walk(xml.Root, xml.Root.Name.LocalName, null);
         if (!refs.IsSubsetOf(ids)) throw Error("MISSING_REFERENCE");
     }
 
@@ -146,6 +150,9 @@ internal sealed class AssemblyArchive
     {
         string name = leaf.Name.LocalName;
         if (leaf.Nodes().Any(x => x is not XText)) return "readOnly";
+        if (leaf.Parent?.Name.LocalName=="Matrix" && Child(leaf.Parent.Parent,"Position")!=null)
+            return "readOnly";
+        if (name == "Value" && leaf.Ancestors().Any(e=>e.Name.LocalName=="Parameters")) return "readOnly";
         if (name is "Name" or "Caption" or "CustomAxisName" or "Description" or "HeavyAxes") return "text";
         if (name == "Control" && leaf.Parent?.Name.LocalName == "AxisParameters") return "axisControl";
         if (name is "Id" or "ID" or "Guid" or "GUID" or "Key" or "Version" or "DataVersion" or "AssemblyVersion" or "IsNameChanged" ||
@@ -160,9 +167,10 @@ internal sealed class AssemblyArchive
 
     private object Info() => new
     {
-        name = xml.Root!.Elements().FirstOrDefault(e => e.Name.LocalName == "Name")?.Value,
-        mode = xml.Root.Elements().FirstOrDefault(e => e.Name.LocalName == "Mode")?.Value,
-        mechanisms = xml.Root.Elements().First(e => e.Name.LocalName == "Mechanisms").Elements().Count(),
+        name = Child(xml.Root!, mechanism ? "Caption" : "Name")?.Value,
+        mechanismType = mechanism ? TypeName(xml.Root!) : null,
+        mode = xml.Root!.Elements().FirstOrDefault(e => e.Name.LocalName == "Mode")?.Value,
+        mechanisms = mechanism ? 1 : xml.Root.Elements().First(e => e.Name.LocalName == "Mechanisms").Elements().Count(),
         serializerVersion = version, handedness = version == 1 ? "left" : "right"
     };
 
@@ -173,7 +181,7 @@ internal sealed class AssemblyArchive
         var found = fields.Where(f => Match(f.Path) || Match(f.Type) || Match(f.Element.Value)).ToArray();
         return JsonSerializer.Serialize(new
         {
-            schema = "mm.mma/1", sha256 = digest, project = Info(), fieldCount = found.Length, offset,
+            schema = mechanism ? "mm.mmm/1" : "mm.mma/1", sha256 = digest, project = Info(), fieldCount = found.Length, offset,
             fields = found.Skip(offset).Take(limit).Select(f => new { f.Id, f.Path, f.Type, f.Kind, value = f.Element.Value }),
             assets = files.Where(p => Asset(Key(p.Key)) && Match(Key(p.Key))).Skip(offset).Take(limit)
                 .Select(p => new { entry = Key(p.Key), length = p.Value.Length, sha256 = Hash(p.Value) })
@@ -232,7 +240,7 @@ internal sealed class AssemblyArchive
     }
 
     internal async Task<string> SaveCopy(string sourceSha256, JsonElement? edits, JsonElement? replacements,
-        CancellationToken token)
+        CancellationToken token, bool regeneratePreview = false)
     {
         if (!digest.Equals(sourceSha256, StringComparison.OrdinalIgnoreCase)) throw Error("DIGEST_MISMATCH");
         var changes = new Dictionary<string, string>();
@@ -250,13 +258,13 @@ internal sealed class AssemblyArchive
                 string next = Format(field, obj["value"]);
                 field.Element.Value = next;
                 changes.Add(id, next);
-                if (field.Element.Parent == xml.Root && field.Element.Name.LocalName == "Name")
+                if (field.Element.Parent == xml.Root && field.Element.Name.LocalName == (mechanism ? "Caption" : "Name"))
                 {
                     if (files.TryGetValue(Params, out var meta))
                     {
                         var info = ReadJson(meta);
                         info["model"] = next;
-                        info["name"] = next;
+                        if (!mechanism) info["name"] = next;
                         files[Params] = JsonSerializer.SerializeToUtf8Bytes(info);
                     }
                     var renamed = xml.Root!.Elements().SingleOrDefault(e => e.Name.LocalName == "IsNameChanged");
@@ -266,6 +274,7 @@ internal sealed class AssemblyArchive
         }
         if (changes.Count > 0)
         {
+            RefreshFrames(fields.Where(f=>changes.ContainsKey(f.Id)).Select(f=>f.Element));
             using var stream = new MemoryStream();
             using (var writer = XmlWriter.Create(stream, new() { Encoding = new UTF8Encoding(false),
                 OmitXmlDeclaration = xml.Declaration == null, NewLineHandling = NewLineHandling.Entitize }))
@@ -292,13 +301,15 @@ internal sealed class AssemblyArchive
                 files[name] = bytes;
             }
         }
-        if (changes.Count + replaced.Count == 0) throw Error("NO_EDITS");
+        if (changes.Count + replaced.Count == 0 && !regeneratePreview) throw Error("NO_EDITS");
         foreach (string key in replaced.Where(s => s.EndsWith(".osd", StringComparison.OrdinalIgnoreCase)))
         {
             string hull = Path.ChangeExtension(key, ".ch");
             if (files.Keys.Any(k => Key(k).Equals(hull, StringComparison.OrdinalIgnoreCase)) && !replaced.Contains(hull))
                 throw Error("UPDATE_PAIRED_CH");
         }
+        int previewBoundsOnly=0;
+        if (regeneratePreview) files[PreviewEntry] = ArchivePreview.Render(xml.Root!, files, token,out previewBoundsOnly);
         using var result = new MemoryStream();
         using (var zip = new ZipArchive(result, ZipArchiveMode.Create, true))
         {
@@ -311,18 +322,18 @@ internal sealed class AssemblyArchive
         }
         if (result.Length > ArchiveLimit) throw Error("SIZE");
         var outputBytes = result.ToArray();
-        var check = new AssemblyArchive(outputBytes, token);
+        var check = new AssemblyArchive(outputBytes, token, mechanism);
         if (files.Any(p => !check.files[p.Key].AsSpan().SequenceEqual(p.Value)) ||
             check.fields.Count(f => changes.TryGetValue(f.Id, out var v) && v == f.Element.Value) != changes.Count)
             throw Error("READBACK");
         var folder = StepImageDirectory.CreateKinematicDraft();
         try
         {
-            string name = "assembly.mma";
+            string name = mechanism ? "mechanism.mmm" : "assembly.mma";
             folder.Write(name, outputBytes, check.digest);
             return JsonSerializer.Serialize(new { path = Path.Combine(folder.Path, name), sha256 = check.digest,
                 sourceSha256 = digest, project = Info(), edited = changes.Keys, replaced, archiveVerified = true,
-                editorVerified = false, previewRegenerated = false }, Json);
+                editorVerified = false, previewRegenerated = regeneratePreview, previewBoundsOnly }, Json);
         }
         catch { folder.Cleanup(); throw; }
     }

@@ -71,6 +71,7 @@ public sealed class KinematicRobotGripperTests
             var result = XDocument.Load(exported.RootElement.GetProperty("path").GetString()!);
             var nodes = result.Descendants("SCType").ToLookup(node => (string?)node.Attribute("ID"));
             var jaws = nodes["Slots"].Single().Elements("SCType").Where(e => (string?)e.Attribute("ID") != "ExistingAxis").ToArray();
+            Assert.Equal("CompositeEndEffector", Value(nodes["MechanismType"].Single()));
             Assert.Equal(2, jaws.Length);
             Assert.Equal("1", Value(jaws[0].Element("Direction")!.Element("X")!));
             Assert.Equal("-1", Value(jaws[1].Element("Direction")!.Element("X")!));

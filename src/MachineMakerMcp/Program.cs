@@ -72,6 +72,9 @@ builder.Services.AddMcpServer(options =>
         "только для согласованных исключений. Не расширяйте их на потомков без явного указания. " +
         "Для автономной работы с OSD начните с inspect_osd_mesh и inspect_osd_snaps. " +
         "Файл команды ImportGeometries импортируйте через import_geometries_manifest. Несколько OSD с размещениями объединяет group_osd. " +
+        "Создавайте .mmm через create_mmm_mechanism, сборку .mma через create_mma_project. Для чтения механизма начните с inspect_mmm_mechanism. " +
+        "Проверьте schemeOnly, чтобы сохранить отдельно параметры исходной XML-схемы. Для встроенной компоновки выберите autonomousId из inspect_standard_template. " +
+        "Перед правкой копии связанных ветвей в редакторе используйте prepare_linked_editor_roundtrip, после правки — restore_linked_editor_roundtrip. " +
         "Для проекта .mma начните с inspect_mma_project. Отдельные модели выдаёт extract_mma_assets. Изменения по id и исходному значению записывает edit_mma_project в новую копию. " +
         "Используйте transform_osd для поворота и переноса без потери привязок, " +
         "export_osd_to_sc и import_sc_to_osd для сетки без плагинов. При возврате неизменённой геометрии " +

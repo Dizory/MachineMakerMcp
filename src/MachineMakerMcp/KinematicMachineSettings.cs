@@ -174,7 +174,7 @@ internal static class KinematicMachineSettings
     }
 
     // These are portable references in the scheme. They are never opened, resolved or loaded by MCP.
-    private static bool ValidReference(string key, string value)
+    internal static bool ValidReference(string key, string value)
     {
         if (value.Length is 0 or > 512 || value.Any(char.IsControl)) return false;
         var path = value.Replace('/', '\\');
@@ -191,7 +191,7 @@ internal static class KinematicMachineSettings
         return key == "postprocessor" ? ext is ".sppx" or ".spp" or ".dll" : ext.Length > 1;
     }
 
-    private static string LinearAxis(XElement root, string id)
+    internal static string LinearAxis(XElement root, string id)
     {
         var schema = Resolve(root, "Schema", false);
         var axes = schema?.Descendants().Where(e => KinematicCollisions.Id(e) == id &&
