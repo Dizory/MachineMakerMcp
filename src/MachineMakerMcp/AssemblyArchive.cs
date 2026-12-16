@@ -105,15 +105,25 @@ internal sealed partial class AssemblyArchive
         if (files.TryGetValue(mechanism ? "mechanism_marker.json" : "assembly_marker.json", out var marker) &&
             ReadJson(marker)["serializerVersion"]?.GetValue<int>() != version) throw Error("VERSION");
         if (files.TryGetValue(Params, out var metadata)) _ = ReadJson(metadata);
-        using var reader = XmlReader.Create(new MemoryStream(files[description], false),
-            new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 64 * MiB });
-        while (reader.Read()) if (reader.Depth > 160) throw Error("DEPTH");
-        using var content = XmlReader.Create(new MemoryStream(files[description], false),
-            new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 64 * MiB });
-        xml = XDocument.Load(content, LoadOptions.PreserveWhitespace);
+        xml = ParseDescription(files[description]);
         if (mechanism ? xml.Root?.Name.LocalName != "Mechanism" || !xml.Root.Elements().Any(e => e.Name.LocalName == "Nodes")
                       : xml.Root?.Name.LocalName != "AssemblyData" || !xml.Root.Elements().Any(e => e.Name.LocalName == "Mechanisms"))
             throw Error(mechanism ? "NOT_MECHANISM" : "NOT_ASSEMBLY");
+        IndexFields();
+    }
+
+    private static XDocument ParseDescription(byte[] data)
+    {
+        using var reader = XmlReader.Create(new MemoryStream(data, false),
+            new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 64 * MiB });
+        while (reader.Read()) if (reader.Depth > 160) throw Error("DEPTH");
+        using var content = XmlReader.Create(new MemoryStream(data, false),
+            new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 64 * MiB });
+        return XDocument.Load(content, LoadOptions.PreserveWhitespace);
+    }
+
+    private void IndexFields()
+    {
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var refs = new HashSet<string>(StringComparer.Ordinal);
         // A short XML document can repeat the same ancestor in many display paths.
@@ -142,7 +152,7 @@ internal sealed partial class AssemblyArchive
                 Walk(child, path + "/" + child.Name.LocalName + "[" + ordinal++ + "]", type);
             }
         }
-        Walk(xml.Root, xml.Root.Name.LocalName, null);
+        Walk(xml.Root!, xml.Root!.Name.LocalName, null);
         if (!refs.IsSubsetOf(ids)) throw Error("MISSING_REFERENCE");
     }
 
@@ -256,7 +266,8 @@ internal sealed partial class AssemblyArchive
     }
 
     internal async Task<string> SaveCopy(string sourceSha256, JsonElement? edits, JsonElement? replacements,
-        CancellationToken token, bool regeneratePreview = false)
+        CancellationToken token, bool regeneratePreview = false, byte[]? original = null,
+        Dictionary<XElement, string>? native = null)
     {
         if (!digest.Equals(sourceSha256, StringComparison.OrdinalIgnoreCase)) throw Error("DIGEST_MISMATCH");
         var changes = new Dictionary<string, string>();
@@ -288,9 +299,16 @@ internal sealed partial class AssemblyArchive
                 }
             }
         }
-        if (changes.Count > 0)
+        if (native is { Count: > 0 })
         {
-            RefreshFrames(fields.Where(f=>changes.ContainsKey(f.Id)).Select(f=>f.Element));
+            foreach (var (leaf, value) in native) leaf.Value = value;
+            ValidateNativeChanges(native.Keys);
+        }
+        bool xmlChanged = changes.Count > 0 || native is { Count: > 0 };
+        if (xmlChanged)
+        {
+            RefreshFrames(fields.Where(f=>changes.ContainsKey(f.Id)).Select(f=>f.Element)
+                .Concat(native?.Keys.AsEnumerable() ?? []));
             using var stream = new MemoryStream();
             using (var writer = XmlWriter.Create(stream, new() { Encoding = new UTF8Encoding(false),
                 OmitXmlDeclaration = xml.Declaration == null, NewLineHandling = NewLineHandling.Entitize }))
@@ -317,7 +335,7 @@ internal sealed partial class AssemblyArchive
                 files[name] = bytes;
             }
         }
-        if (changes.Count + replaced.Count == 0 && !regeneratePreview) throw Error("NO_EDITS");
+        if (!xmlChanged && replaced.Count == 0 && !regeneratePreview && original == null) throw Error("NO_EDITS");
         foreach (string key in replaced.Where(s => s.EndsWith(".osd", StringComparison.OrdinalIgnoreCase)))
         {
             string hull = Path.ChangeExtension(key, ".ch");
@@ -326,20 +344,27 @@ internal sealed partial class AssemblyArchive
         }
         int previewBoundsOnly=0;
         if (regeneratePreview) files[PreviewEntry] = ArchivePreview.Render(xml.Root!, files, token,out previewBoundsOnly);
-        using var result = new MemoryStream();
-        using (var zip = new ZipArchive(result, ZipArchiveMode.Create, true))
+        byte[] outputBytes;
+        if (original != null)
+            outputBytes = UpdateNativeZip(original, xmlChanged, replaced, regeneratePreview, token);
+        else
         {
-            foreach (var (name, data) in files)
+            using var result = new MemoryStream();
+            using (var zip = new ZipArchive(result, ZipArchiveMode.Create, true))
             {
-                token.ThrowIfCancellationRequested();
-                using var output = zip.CreateEntry(name, CompressionLevel.Fastest).Open();
-                output.Write(data);
+                foreach (var (name, data) in files)
+                {
+                    token.ThrowIfCancellationRequested();
+                    using var output = zip.CreateEntry(name, CompressionLevel.Fastest).Open();
+                    output.Write(data);
+                }
             }
+            if (result.Length > ArchiveLimit) throw Error("SIZE");
+            outputBytes = result.ToArray();
         }
-        if (result.Length > ArchiveLimit) throw Error("SIZE");
-        var outputBytes = result.ToArray();
         var check = new AssemblyArchive(outputBytes, token, mechanism);
-        if (files.Any(p => !check.files[p.Key].AsSpan().SequenceEqual(p.Value)) ||
+        if (files.Count != check.files.Count || files.Any(p => !check.files[p.Key].AsSpan().SequenceEqual(p.Value)) ||
+            native is { Count: > 0 } && !XNode.DeepEquals(xml.Root, check.xml.Root) ||
             check.fields.Count(f => changes.TryGetValue(f.Id, out var v) && v == f.Element.Value) != changes.Count)
             throw Error("READBACK");
         var folder = StepImageDirectory.CreateKinematicDraft();
@@ -348,7 +373,11 @@ internal sealed partial class AssemblyArchive
             string name = mechanism ? "mechanism.mmm" : "assembly.mma";
             folder.Write(name, outputBytes, check.digest);
             return JsonSerializer.Serialize(new { path = Path.Combine(folder.Path, name), sha256 = check.digest,
-                sourceSha256 = digest, project = Info(), edited = changes.Keys, replaced, archiveVerified = true,
+                sourceSha256 = digest, project = original == null ? Info() : NativeInfo(), edited = changes.Keys,
+                changedNativeFields = native?.Count ?? 0, byteIdentical = digest == check.digest,
+                snapshotMayBeStale = (xmlChanged || replaced.Count > 0) && files.Keys.Any(k =>
+                    Key(k).StartsWith("MCP/definition-", StringComparison.OrdinalIgnoreCase)),
+                replaced, archiveVerified = true,
                 editorVerified = false, previewRegenerated = regeneratePreview, previewBoundsOnly }, Json);
         }
         catch { folder.Cleanup(); throw; }

@@ -50,7 +50,7 @@ public static class ConveyorTools
             "при единичном кватернионе маршрут идёт по +Y. Соединения требуют совпадения положения, направления и ширины.")] JsonElement definition,
         CancellationToken cancellationToken,
         [Description("Сценарий preview_conveyor_motion. Высота коробки height задаётся в мм, по умолчанию 50. " +
-            "axisMode:routeAxis создаёт один параметр Path для одного груза на одной горизонтальной секции. " +
+            "axisMode:routeAxis создаёт независимый Path, Path2 и далее для каждого груза по маршруту; на одиночной горизонтальной дуге координаты в градусах, на профильном маршруте в мм. " +
             "axisMode:timeAxis создаёт параметр Time в секундах для всех грузов с допусками positionToleranceMm и angleToleranceDeg. " +
             "Сценарий сохраняется в XML. При воспроизведении координаты из motion.samples[].axisPositions подаются извне.")]
         JsonElement? scenario = null)

@@ -10,7 +10,7 @@ internal sealed partial class ConveyorMotionDraft
     private void WriteTimeAxis(List<object> nodes, List<string> files, StepImageDirectory images,
         ConveyorMotion.TimeProgram program, CancellationToken token)
     {
-        nodes.Add(new { id = TimeNode, parent = "Conveyor", kind = "rotary", address = TimeAddress,
+        if (!program.IsDistance) nodes.Add(new { id = TimeNode, parent = "Conveyor", kind = "rotary", address = TimeAddress,
             min = 0, max = program.End, direction = new[] { 0, 0, 1 }, supportShortestPathRotation = false });
         string[] axes = ["Yaw", "Pitch"];
         double[][] directions = [[0, 0, 1], [1, 0, 0]];
@@ -18,9 +18,14 @@ internal sealed partial class ConveyorMotionDraft
         {
             token.ThrowIfCancellationRequested();
             var binding = bindings[i];
-            var track = program.Tracks[i];
+            string source = program.IsDistance ? binding.RouteNode : TimeNode;
+            double home = program.IsDistance ? motion.Placements[i].Load.Distance : 0;
+            if (program.IsDistance)
+                nodes.Add(new { id = source, parent = "Conveyor", kind = "linear", address = binding.RouteAddress,
+                    min = 0, max = program.End, home, design = 0, direction = new[] { 0, 0, 1 } });
+            var track = program.Tracks[program.IsDistance ? 0 : i];
             var commands = track.Select(knot => Commands(knot.Frame)).ToArray();
-            string parent = WriteTranslation(nodes, binding.NodeId, track, commands, program);
+            string parent = WriteTranslation(nodes, binding.NodeId, track, commands, program, source);
             for (int axis = 0; axis < axes.Length; axis++)
             {
                 string id = binding.NodeId + axes[axis];
@@ -43,7 +48,7 @@ internal sealed partial class ConveyorMotionDraft
 
                 double xmlTolerance = program.AngleTolerance / 2;
                 nodes.Add(new { id, parent, kind = "rotary", direction, min, max,
-                    drive = new { source = TimeNode, xmlTolerance, law = new { type = "table", points } } });
+                    drive = new { source, xmlTolerance, law = new { type = "table", points } } });
                 parent = id;
             }
             WriteBox(nodes, files, images, binding.NodeId, parent, motion.Placements[i].Load, [0, 0, 0], 0, token);
@@ -51,7 +56,7 @@ internal sealed partial class ConveyorMotionDraft
     }
 
     private static string WriteTranslation(List<object> nodes, string id, ConveyorMotion.TimeKnot[] track,
-        double[][] commands, ConveyorMotion.TimeProgram program)
+        double[][] commands, ConveyorMotion.TimeProgram program, string source)
     {
         double[][] directions = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
         var dummy = new List<object>
@@ -119,7 +124,7 @@ internal sealed partial class ConveyorMotionDraft
         {
             string joint = id + "Travel" + ++sequence;
             nodes.Add(new { id = joint, parent, kind = "rotary", direction, origin = pivot, min = 0,
-                max = ratio * program.End, drive = new { source = TimeNode, ratio } });
+                max = ratio * program.End, drive = new { source, ratio, ratioUnit = program.IsDistance ? "degPerMm" : null } });
             parent = joint;
         }
 

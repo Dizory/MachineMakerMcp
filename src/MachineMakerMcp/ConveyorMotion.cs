@@ -78,12 +78,13 @@ internal static partial class ConveyorMotion
 
         double positionTolerance = Number(input["positionToleranceMm"], "positionToleranceMm", 5);
         double angleTolerance = Number(input["angleToleranceDeg"], "angleToleranceDeg", 12);
+        bool approximateRoute = axisMode == "routeAxis" && (route.Count > 1 || route[0].Section.Grade != 0);
         if (input["positionToleranceMm"].ValueKind != JsonValueKind.Undefined ||
             input["angleToleranceDeg"].ValueKind != JsonValueKind.Undefined)
         {
-            if (axisMode != "timeAxis") throw Error("motion tolerances require timeAxis");
+            if (axisMode != "timeAxis" && !approximateRoute) throw Error("motion tolerances require timeAxis or a profiled routeAxis");
             if (positionTolerance <= 0 || angleTolerance is <= 0 or >= 180)
-                throw Error("timeAxis requires positive tolerances and angleToleranceDeg < 180");
+                throw Error("motion approximation requires positive tolerances and angleToleranceDeg < 180");
         }
 
         double fallback = Number(input["fallbackSpeed"], "scenario.fallbackSpeed", 0);
@@ -101,8 +102,6 @@ internal static partial class ConveyorMotion
             loads.Add(new(id, Number(fields["startTime"], id + ".startTime", 0), distance,
                 Positive(fields["length"], id + ".length"), Positive(fields["width"], id + ".width"), height));
         }
-        if (axisMode == "routeAxis" && (loads.Count != 1 || route.Count != 1 || route[0].Section.Grade != 0))
-            throw Error("routeAxis requires one load and one level straight, roller or curved section");
 
         var boundaries = route.Select(segment => segment.End)
             .Concat(zones.SelectMany(zone => new[] { zone.Start, zone.End, zone.Stop }))
@@ -155,7 +154,8 @@ internal static partial class ConveyorMotion
         var placements = loads.Select(load => new Placement(load, Frame(AtDistance(load.Distance), load.Distance))).ToArray();
         return new("mm.conveyor-motion/1", "kinematicPreview", end, route.Select(segment => segment.Section.Id).ToArray(),
             samples, placements, axisMode, axisMode == "timeAxis"
-                ? BuildTimeProgram(route, placements, timelines, previous, positionTolerance, angleTolerance, token) : null);
+                ? BuildTimeProgram(route, placements, timelines, previous, positionTolerance, angleTolerance, token)
+                : approximateRoute ? BuildRouteProgram(route, positionTolerance, angleTolerance, token) : null);
 
         Segment AtDistance(double distance) => route.FirstOrDefault(candidate => distance < candidate.End) ?? route[^1];
     }

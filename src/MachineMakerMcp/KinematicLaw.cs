@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text.Json;
 using ModelContextProtocol;
 
@@ -21,6 +22,76 @@ internal sealed class KinematicLaw
     internal bool IsTable => _points.Length != 0;
 
     internal IEnumerable<double> Breakpoints => _points.Select(point => point.X);
+
+    internal bool TryAffineSlope(double min, double max, out (BigInteger Numerator, BigInteger Denominator) slope)
+    {
+        ValidateInterval(min, max);
+        slope = (0, 1);
+        if (min == max)
+            return true;
+        if (_expression != null)
+            return false;
+        if (IsSine)
+            return _amplitude == 0 || _frequency == 0;
+        if (!IsTable)
+        {
+            slope = _coefficients.Length > 1 ? BinarySlope(_coefficients[1]) : (0, 1);
+            return _coefficients.Skip(2).All(coefficient => coefficient == 0);
+        }
+
+        BigInteger run = 0;
+        BigInteger rise = 0;
+        for (int i = 1; i < _points.Length; i++)
+        {
+            var left = _points[i - 1];
+            var right = _points[i];
+            if (right.X <= min || left.X >= max)
+                continue;
+            var dx = BinaryUnits(right.X) - BinaryUnits(left.X);
+            var dy = BinaryUnits(right.Y) - BinaryUnits(left.Y);
+            if (run.IsZero)
+            {
+                run = dx;
+                rise = dy;
+                slope = Reduce(dy, dx);
+            }
+            else if (dy * run != rise * dx)
+                return false;
+        }
+        return true;
+    }
+
+    internal double AffineEvaluationRounding(double min, double max)
+    {
+        if (!IsTable) return EvaluationRounding(min, max);
+
+        // Interpolation multiplies the full segment endpoint ordinates even
+        // when the reachable portion of the segment is close to zero.
+        double magnitude = 0;
+        for (int i = 1; i < _points.Length; i++)
+            if (_points[i].X > min && _points[i - 1].X < max)
+                magnitude = Math.Max(magnitude, Math.Max(Math.Abs(_points[i - 1].Y), Math.Abs(_points[i].Y)));
+        return Math.ScaleB(magnitude, -45);
+    }
+
+    internal static (BigInteger Numerator, BigInteger Denominator) BinarySlope(double value) =>
+        Reduce(BinaryUnits(value), BigInteger.One << 1074);
+
+    internal static (BigInteger Numerator, BigInteger Denominator) Reduce(BigInteger numerator, BigInteger denominator)
+    {
+        var gcd = BigInteger.GreatestCommonDivisor(numerator, denominator);
+        return (numerator / gcd, denominator / gcd);
+    }
+
+    // One integer unit is the smallest positive binary64 value, 2^-1074.
+    private static BigInteger BinaryUnits(double value)
+    {
+        ulong bits = BitConverter.DoubleToUInt64Bits(value);
+        int exponent = (int)((bits >> 52) & 0x7ff);
+        ulong mantissa = bits & ((1UL << 52) - 1);
+        BigInteger magnitude = exponent == 0 ? mantissa : new BigInteger(mantissa | (1UL << 52)) << (exponent - 1);
+        return (bits >> 63) == 0 ? magnitude : -magnitude;
+    }
 
     internal double EndpointSlope(double x, bool fromRight)
     {

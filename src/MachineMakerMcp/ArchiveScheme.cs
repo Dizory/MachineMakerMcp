@@ -51,11 +51,13 @@ public static partial class OsdTools
         JsonElement? axes = null, JsonElement? archivePose = null, int index = 0, bool? generateCh = null,
         [Description("Изменения machineSettings по группам. Поле null убирает переопределение. Массивы заменяются целиком.")] JsonElement? machineSettings = null,
         [Description("Снять фиксацию archivePose и построить связанные оси, если их допускает граф MM19.")] bool restoreMotion = false,
-        [Description("Использовать поворотную команду для линейной оси в редакторе, 1° на 1 мм. Без параметра сохраняется режим исходного архива.")] bool? rotaryDriver = null)
+        [Description("Использовать поворотную команду для линейной оси в редакторе, 1° на 1 мм. Без параметра сохраняется режим исходного архива.")] bool? rotaryDriver = null,
+        [Description("Полная замена drive по ID существующего ведомого узла. Пример {Ram:{source:'Cam',law:{type:'polynomial',coefficients:[0,0,1]}}}.")] JsonElement? drives = null,
+        [Description("Расчёт движения в MCP по исходным законам, с неподвижной позой в редакторе. restoreMotion возвращает построение графа MM19.")] bool? exactMotion = null)
     {
         var data = await AssemblyArchive.Load(path, cancellationToken, Path.GetExtension(path).Equals(".mmm", StringComparison.OrdinalIgnoreCase));
         return await data.RebuildSource(sourceSha256, index, axes, archivePose, generateCh, cancellationToken,
-            machineSettings, restoreMotion, rotaryDriver);
+            machineSettings, restoreMotion, rotaryDriver, drives, exactMotion);
     }
 }
 
@@ -84,15 +86,29 @@ internal sealed partial class AssemblyArchive
 
     internal async Task<string> RebuildSource(string sha, int index, JsonElement? axes, JsonElement? archivePose,
         bool? generateCh, CancellationToken token, JsonElement? machineSettings = null, bool restoreMotion = false,
-        bool? rotaryDriver = null)
+        bool? rotaryDriver = null, JsonElement? drives = null, bool? exactMotion = null)
     {
-        if (restoreMotion && archivePose.HasValue) throw Error("POSE_CONFLICT");
+        if (restoreMotion && (archivePose.HasValue || exactMotion == true)) throw Error("POSE_CONFLICT");
         var source = SourceFor(sha, index, out _);
         var folder = StepImageDirectory.CreateKinematicDraft();
         try
         {
             var input = ExtractSource(source, folder, token);
             if (machineSettings.HasValue) input = PatchMachineSettings(input, machineSettings.Value);
+            if (drives.HasValue)
+            {
+                var authored = JsonNode.Parse(input.GetRawText())!.AsObject();
+                if (authored["nodes"] is not JsonArray nodes) throw Error("DRIVE_TARGET");
+                var driven = nodes.OfType<JsonObject>().Where(n => n["drive"] is JsonObject)
+                    .ToDictionary(n => n["id"]!.GetValue<string>(), StringComparer.Ordinal);
+                var updates = KinematicTree.Fields(drives.Value, "drives", driven.Keys.ToArray());
+                foreach (var (id, drive) in updates.Where(p => p.Value.ValueKind != JsonValueKind.Undefined))
+                {
+                    if (drive.ValueKind != JsonValueKind.Object) throw Error("DRIVE_TARGET");
+                    driven[id]["drive"] = JsonNode.Parse(drive.GetRawText(), documentOptions: new() { AllowDuplicateProperties = false });
+                }
+                input = JsonSerializer.SerializeToElement(authored);
+            }
             if (axes.HasValue)
             {
                 var tree = KinematicTree.ForPreview(ArchiveGraph.SchemeInput(input, out _));
@@ -114,12 +130,15 @@ internal sealed partial class AssemblyArchive
                 input = JsonSerializer.SerializeToElement(draft);
             }
             bool hulls = generateCh ?? files.Keys.Any(k => Asset(Key(k)) && k.EndsWith(".ch", StringComparison.OrdinalIgnoreCase));
-            var pose = restoreMotion ? null : archivePose ?? source.FixedPose;
+            bool exact = !restoreMotion && (exactMotion ?? source.ExactMotion);
+            if (exact && rotaryDriver == true) throw Error("POSE_CONFLICT");
+            var pose = restoreMotion ? null : archivePose ?? (source.ExactMotion && !exact ? null : source.FixedPose);
+            bool includeScheme = !exact || source.ExactMotion && source.CompiledScheme != null;
             bool adapter = rotaryDriver ?? (!pose.HasValue && source.RotaryDrivers.Length > 0);
             return mechanism
-                ? await OsdTools.CreateMmmMechanism(input, token, hulls, true, pose, adapter)
-                : await OsdTools.CreateMmaProject(token, input, generateCh: hulls, includeScheme: true, archivePose: pose,
-                    rotaryDriver: adapter);
+                ? await OsdTools.CreateMmmMechanism(input, token, hulls, includeScheme, pose, adapter && !exact, exact)
+                : await OsdTools.CreateMmaProject(token, input, generateCh: hulls, includeScheme: includeScheme, archivePose: pose,
+                    rotaryDriver: adapter && !exact, exactMotion: exact);
         }
         finally { folder.Cleanup(); }
     }

@@ -113,7 +113,7 @@ public sealed class RobotTcpTests
 
     private static JsonElement Calculate(string template, double[] angles, double length, string? orientation = null) =>
         JsonSerializer.Deserialize<JsonElement>(RobotTcpTools.CalculateNativeRobotTcp(default, template,
-            [10, 20, 30], angles, length, orientation, "Schema/Flange/Tcp"));
+            [10, 20, 30], angles, length, orientation, "Schema/Flange/Tcp", acceptProfileMapping: true));
 
     private static double[] Matrix(JsonElement result, string name) => result.GetProperty(name).Deserialize<double[]>()!;
 

@@ -8,7 +8,13 @@ internal static class KinematicRobotAxisSpec
 {
     internal static string Create(JsonElement specification)
     {
-        var fields = KinematicTree.Fields(specification, "specification", "name", "class", "base", "joints", "flange", "tcp");
+        var fields = KinematicTree.Fields(specification, "specification", "name", "class", "base", "joints", "flange", "tcp", "format", "version");
+        const string format = "explicit-robot-axis-spec";
+        if (fields["format"].ValueKind != JsonValueKind.Undefined &&
+                (fields["format"].ValueKind != JsonValueKind.String || fields["format"].GetString() != format) ||
+            fields["version"].ValueKind != JsonValueKind.Undefined &&
+                (fields["version"].ValueKind != JsonValueKind.Number || !fields["version"].TryGetInt32(out int version) || version != 1))
+            throw new McpException("ROBOT_SPEC_INVALID: expected explicit-robot-axis-spec version 1");
         string name = KinematicTree.ReadText(fields["name"], "specification.name");
         string robotClass = KinematicTree.ReadText(fields["class"], "specification.class");
         int expected = robotClass switch
@@ -24,7 +30,7 @@ internal static class KinematicRobotAxisSpec
         var mapped = new List<Dictionary<string, JsonElement>>(expected);
         foreach (var value in joints.EnumerateArray())
         {
-            var joint = KinematicTree.Fields(value, "joint", "axis", "min", "max", "home", "designTime", "limits", "address", "image");
+            var joint = KinematicTree.Fields(value, "joint", "axis", "min", "max", "home", "designTime", "limits", "address", "image", "drive");
             var axis = KinematicTree.Fields(joint["axis"], "joint.axis", "point", "direction");
             var item = joint.Where(entry => entry.Value.ValueKind != JsonValueKind.Undefined &&
                 entry.Key is not ("axis" or "designTime" or "limits"))
@@ -55,6 +61,10 @@ internal static class KinematicRobotAxisSpec
         setup.Add("joints", JsonSerializer.SerializeToElement(mapped));
         var layout = JsonSerializer.SerializeToNode(
             KinematicRobotLayout.Generate(name, JsonSerializer.SerializeToElement(setup), "Internal"))!.AsObject();
+        var exchange = JsonNode.Parse(specification.GetRawText())!.AsObject();
+        exchange["format"] = format;
+        exchange["version"] = 1;
+        layout["specification"] = exchange;
         layout["requestedClass"] = robotClass;
         layout["outputFormat"] = "explicitTree";
         layout["nativeGenericRobotSpec"] = false;

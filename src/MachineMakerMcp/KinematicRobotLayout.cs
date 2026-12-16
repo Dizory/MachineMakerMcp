@@ -27,7 +27,7 @@ public static partial class OsdTools
             "drive:{source,ratio,offset?} задаёт зависимость оси от ID другой оси для режима Internal. " +
             "assembly:{parallelJoints23?,connectedJoints34?,connectedJoints46?,connectedJoints56?}. " +
             "jointCouplings:{j23?,j34?,j46?,j56?} заменяет стандартные поправки по флагам для команд панели. " +
-            "nativeTcp:{position,rotation,toolLength,toolOrientation?,acceptProfileMapping?} или {measuredFrame} задаёт TCP для robotProfile. " +
+            "nativeTcp:{position,rotation,toolLength,toolOrientation?,acceptProfileMapping?,rotationTurns?} или {measuredFrame} задаёт TCP для robotProfile. " +
             "Для фирменных WH заполните workpieceOnFlange и fixedTool, оба с measuredFrame. " +
             "Рама заготовки задана во фланце, рама неподвижного инструмента в мировой системе. " +
             "Для неоднозначного профиля передайте измеренную матрицу либо явно примите отображение полей панели. " +

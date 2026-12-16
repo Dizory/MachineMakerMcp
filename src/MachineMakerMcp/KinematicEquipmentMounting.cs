@@ -13,8 +13,8 @@ public static partial class OsdTools
         string name, string group,
         [Description(KinematicCell.ModuleContract)] JsonElement modules,
         [Description("Массив {host,module,hostHoles,moduleHoles,fitToleranceMm,seatToleranceMm," +
-            "angleToleranceDeg,payloadKg,maxPayloadKg}. host — namespace:connector, module — namespace входного модуля; " +
-            "отверстия — непустые массивы центров [X,Y] в плоскости XY соответствующего порта. " +
+            "angleToleranceDeg,payloadKg,maxPayloadKg,fastenerDiameterMm?}. host — namespace:connector, module — namespace входного модуля; " +
+            "отверстия — центры [X,Y] в плоскости XY соответствующего порта. При fastenerDiameterMm используйте [X,Y,диаметр] для каждого отверстия и проверяйте проход крепежа. " +
             "payloadKg — полная навешиваемая масса с оснасткой и грузом.")] JsonElement mounting,
         [Description(KinematicCell.LinkContract)] JsonElement? links = null) =>
         JsonSerializer.Serialize(KinematicCell.AssembleChecked(name, group, modules, mounting, links), JsonSerializerOptions.Web);
@@ -50,7 +50,7 @@ internal static partial class KinematicCell
             if (!constraints.Remove(key, out var item))
                 throw MountError(path, "missing mounting specification");
             var fields = KinematicTree.Fields(item, path, "host", "module", "hostHoles", "moduleHoles",
-                "fitToleranceMm", "seatToleranceMm", "angleToleranceDeg", "payloadKg", "maxPayloadKg");
+                "fitToleranceMm", "seatToleranceMm", "angleToleranceDeg", "payloadKg", "maxPayloadKg", "fastenerDiameterMm");
 
             double fit = Nonnegative(fields["fitToleranceMm"], path + ".fitToleranceMm");
             double seat = Nonnegative(fields["seatToleranceMm"], path + ".seatToleranceMm");
@@ -60,8 +60,10 @@ internal static partial class KinematicCell
             if (angle >= 90) throw MountError(path, "angle tolerance must be below 90 degrees");
             if (payload > capacity) throw MountError(path, "rated payload exceeded");
 
-            var hostHoles = Holes(fields["hostHoles"], path + ".hostHoles");
-            var moduleHoles = Holes(fields["moduleHoles"], path + ".moduleHoles");
+            double? fastener = fields["fastenerDiameterMm"].ValueKind == JsonValueKind.Undefined ? null :
+                Positive(fields["fastenerDiameterMm"], path + ".fastenerDiameterMm");
+            var hostHoles = Holes(fields["hostHoles"], path + ".hostHoles", fastener);
+            var moduleHoles = Holes(fields["moduleHoles"], path + ".moduleHoles", fastener);
             if (hostHoles.Length != moduleHoles.Length)
                 throw MountError(path, "mounting patterns have different hole counts");
 
@@ -71,7 +73,11 @@ internal static partial class KinematicCell
             if (inclination > angle || Math.Abs(frame.Origin[2]) > seat)
                 throw MountError(path, "mounting faces exceed seat or angular tolerance");
 
+            if (fastener != null && inclination > 1e-6)
+                throw MountError(path, "fastener clearance requires parallel mounting faces");
+
             var used = new HashSet<int>();
+            double? minFastenerMarginMm = null;
             double maxFitErrorMm = 0, maxSeatErrorMm = Math.Abs(frame.Origin[2]);
             foreach (var hole in moduleHoles)
             {
@@ -82,12 +88,20 @@ internal static partial class KinematicCell
                     Error: double.Hypot(target.X - x, target.Y - y))).Where(match => match.Error <= fit).ToArray();
                 if (matches is not [var matched] || !used.Add(matched.Index))
                     throw MountError(path, "mounting hole has no unique counterpart within tolerance");
+                if (fastener is double diameter)
+                {
+                    var counterpart = hostHoles[matched.Index];
+                    // The specified fastener may float in two coaxially oriented through-holes.
+                    double margin = (hole.Diameter + counterpart.Diameter) / 2 - diameter - matched.Error;
+                    if (margin < 0) throw MountError(path, "fastener does not clear both hole openings");
+                    minFastenerMarginMm = Math.Min(minFastenerMarginMm ?? margin, margin);
+                }
                 maxFitErrorMm = Math.Max(maxFitErrorMm, matched.Error);
                 maxSeatErrorMm = Math.Max(maxSeatErrorMm, Math.Abs(z));
             }
             if (maxSeatErrorMm > seat) throw MountError(path, "hole locations exceed seat tolerance");
             report.Add(new { link.Host, module = module.Namespace, link.Mount, payload, capacity, inclination,
-                maxFitErrorMm, maxSeatErrorMm });
+                maxFitErrorMm, maxSeatErrorMm, minFastenerMarginMm });
         }
         if (constraints.Count != 0)
             throw MountError(constraints.Keys.First().ToString(), "specification does not refer to an assembled connection");
@@ -103,19 +117,28 @@ internal static partial class KinematicCell
         KinematicTree.ReadText(item.ValueKind == JsonValueKind.Object && item.TryGetProperty(key, out var value)
             ? value : default, "mounting." + key);
 
-    private static (double X, double Y)[] Holes(JsonElement value, string path)
+    private static (double X, double Y, double Diameter)[] Holes(JsonElement value, string path, double? fastener)
     {
         if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() is < 1 or > 64)
             throw MountError(path, "expected 1 to 64 hole centers");
         var holes = value.EnumerateArray().Select(center =>
         {
-            if (center.ValueKind != JsonValueKind.Array || center.GetArrayLength() != 2)
-                throw MountError(path, "expected [X,Y] in millimeters");
-            return (Finite(center[0], path), Finite(center[1], path));
+            if (center.ValueKind != JsonValueKind.Array || center.GetArrayLength() != (fastener == null ? 2 : 3))
+                throw MountError(path, fastener == null ? "expected [X,Y] in millimeters" : "expected [X,Y,diameter] in millimeters");
+            double diameter = fastener == null ? 0 : Positive(center[2], path + ".diameter");
+            if (fastener is double required && diameter < required)
+                throw MountError(path, "hole diameter is smaller than the fastener");
+            return (X: Finite(center[0], path), Y: Finite(center[1], path), Diameter: diameter);
         }).ToArray();
-        if (holes.Distinct().Count() != holes.Length)
+        if (holes.Select(hole => (hole.X, hole.Y)).Distinct().Count() != holes.Length)
             throw MountError(path, "duplicate hole center");
         return holes;
+    }
+
+    private static double Positive(JsonElement value, string path)
+    {
+        double number = Finite(value, path);
+        return number > 0 ? number : throw MountError(path, "expected a positive value");
     }
 
     private static double Nonnegative(JsonElement value, string path)

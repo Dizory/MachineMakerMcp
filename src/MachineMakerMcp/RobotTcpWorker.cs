@@ -12,20 +12,21 @@ internal static partial class RobotTcpWorker
     private static readonly string[] Orientations = ["Default", "XPositive", "XNegative", "YPositive", "YNegative", "ZNegative"];
 
     internal sealed record Job(string? Template, double[]? Position, double[]? Rotation,
-        double? ToolLength, string? ToolOrientation, string? NodeId = null, JsonElement? MeasuredFrame = null);
+        double? ToolLength, string? ToolOrientation, string? NodeId = null, JsonElement? MeasuredFrame = null,
+        bool AcceptProfileMapping = false, RobotTcpTools.RotationTurn[]? RotationTurns = null);
 
     internal static void Validate(Job job, string? rotationUnits = null)
     {
         if (job.Template == null)
         {
-            if (job.Position != null || job.Rotation != null || job.ToolLength != null || job.ToolOrientation != null || job.NodeId != null || job.MeasuredFrame.HasValue)
+            if (job.Position != null || job.Rotation != null || job.ToolLength != null || job.ToolOrientation != null || job.NodeId != null || job.MeasuredFrame.HasValue || job.AcceptProfileMapping || job.RotationTurns != null)
                 throw new InvalidDataException(InputError);
             return;
         }
 
         if (job.MeasuredFrame.HasValue)
         {
-            if (job.Position != null || job.Rotation != null || job.ToolLength.HasValue || job.ToolOrientation != null)
+            if (job.Position != null || job.Rotation != null || job.ToolLength.HasValue || job.ToolOrientation != null || job.AcceptProfileMapping || job.RotationTurns != null)
                 throw new InvalidDataException(InputError);
             return;
         }
@@ -59,7 +60,7 @@ internal static partial class RobotTcpWorker
                 profiles = Profiles.Select(profile => new
                 {
                     profile.Template, profile.Brand, profile.RotationFields, profile.RotationUnits,
-                    profile.Format, profile.MappingStatus, orderSource = profile.Rules?.OrderSource, available = profile.Rules != null
+                    profile.Format, profile.MappingStatus, requiresMappingChoice = profile.MappingStatus != "Behaviour", orderSource = profile.Rules?.OrderSource, available = profile.Rules != null
                 })
             }, JsonSerializerOptions.Web);
         }
@@ -72,7 +73,9 @@ internal static partial class RobotTcpWorker
         return JsonSerializer.Serialize(new
         {
             schema = Schema, editorVersion = (string?)null, profileBaseline = ProfileBaseline, standalone = true,
-            profile.Template, profile.Brand, profile.RotationFields, profile.RotationUnits, profile.MappingStatus, orderSource = rules.OrderSource,
+            profile.Template, profile.Brand, rotationFields = job.RotationTurns == null ? profile.RotationFields : new[] { "R1", "R2", "R3" }, rotationUnits = job.RotationTurns == null ? profile.RotationUnits : "deg", profile.MappingStatus,
+            orderSource = job.RotationTurns == null ? rules.OrderSource : "author",
+            mappingChoice = job.MeasuredFrame.HasValue ? "measuredFrame" : job.RotationTurns != null ? "author" : "mm19Behaviour",
             positionUnits = "mm", toolOrientation = job.MeasuredFrame.HasValue ? null : orientation, toolLength = job.ToolLength,
             tcpInToolOwner = pose.Frame, tcpVisualWithOwnerAtConnector = pose.Visual,
             frameEdit = KinematicTcp.FrameEdit(job.NodeId, pose.Frame)
@@ -89,8 +92,19 @@ internal static partial class RobotTcpWorker
 
     internal static (double[] Frame, double[] Visual) ResolvePose(NativeProfile profile, Job job)
     {
-        Validate(job, profile.RotationUnits);
+        Validate(job, job.RotationTurns == null ? profile.RotationUnits : "deg");
         var rules = profile.Rules!;
+        if (!job.MeasuredFrame.HasValue && job.RotationTurns == null &&
+            profile.MappingStatus != "Behaviour" && !job.AcceptProfileMapping)
+            throw new InvalidDataException("ROBOT_TCP_MAPPING_CHOICE_REQUIRED: provide measuredFrame, rotationTurns or acceptProfileMapping=true");
+        if (job.RotationTurns is { } turns)
+        {
+            if (job.AcceptProfileMapping || turns.Length != 3 || turns.Any(t => t == null || t.Axis is < 1 or > 3 ||
+                    t.Field is < -3 or 0 or > 3) || turns.Select(t => Math.Abs(t.Field)).Distinct().Count() != 3)
+                throw new InvalidDataException(InputError + ": invalid rotationTurns");
+            rules = rules with { Turns = turns.Select(t => (t.Axis, t.Field)).ToArray() };
+            profile = profile with { Mode = NativeRotation.Ordered };
+        }
         string orientation = job.ToolOrientation ?? "Default";
         var pose = job.MeasuredFrame is { } measured
             ? KinematicTcp.ComposeMeasuredNative(rules, measured)

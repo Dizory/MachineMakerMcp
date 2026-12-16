@@ -1,3 +1,4 @@
+using System.Numerics;
 using ModelContextProtocol;
 
 namespace MachineMakerMcp;
@@ -45,6 +46,20 @@ internal static class KinematicDriveExport
             }
 
             var root = byId[drive.RootId];
+            if (TryNativeAffine(node, root, out double scale))
+            {
+                Add(scale == 0
+                    ? node with { Kind = "fixed", Drive = null, ParameterId = null, Home = 0, Design = 0 }
+                    : node with
+                    {
+                        Drive = MakeRotation(root, scale) with
+                        {
+                            RootOffset = Math.FusedMultiplyAdd(-scale, root.Design, node.Design),
+                            Minimum = drive.Minimum, Maximum = drive.Maximum, SpeedFactor = Math.Abs(scale)
+                        }
+                    });
+                continue;
+            }
             int depth = depths[node.Parent!] + 1 + descendantDepths.GetValueOrDefault(node.Id);
             if (node.Kind == "rotary" && drive.XmlTolerance is { } angleTolerance)
             {
@@ -154,6 +169,69 @@ internal static class KinematicDriveExport
             return id;
         }
     }
+
+    internal static bool TryNativeAffine(KinematicNode node, KinematicNode root, out double scale)
+    {
+        scale = 0;
+        if (node.Drive is not { Nonlinear: true } drive || !TrySlope(drive, out var exact, out double rounding) ||
+            !exact.Denominator.IsPowerOfTwo)
+            return false;
+
+        // Native Scale is a single-precision value. An exact law still needs
+        // the existing approximation route if Scale would round.
+        scale = Math.ScaleB((double)exact.Numerator, -(int)(exact.Denominator.GetBitLength() - 1));
+        return float.IsFinite((float)scale) && (double)(float)scale == scale &&
+            KinematicLaw.BinarySlope(scale) == exact &&
+            (scale == 0 || double.IsFinite(Math.FusedMultiplyAdd(-scale, root.Design, node.Design)) &&
+                PreservesTravel(scale, rounding));
+
+        bool PreservesTravel(double factor, double evaluationRounding)
+        {
+            // The authored displacement subtracts two evaluated coordinates. A
+            // large offset can erase motion long before Scale itself rounds.
+            double travel = Math.Abs(factor) * (root.Max - root.Min);
+            const double maximumRelativeLoss = 1e-8;
+            return 2 * evaluationRounding <= travel * maximumRelativeLoss;
+        }
+
+        bool TrySlope(KinematicDrive stage, out (BigInteger Numerator, BigInteger Denominator) slope, out double rounding)
+        {
+            slope = (0, 1);
+            rounding = 0;
+            if (stage.OutputAddress != null || stage.XmlTolerance != null)
+                return false;
+            if (!stage.Nonlinear)
+            {
+                slope = KinematicLaw.BinarySlope(stage.RootRatio);
+                rounding = AffineRounding(stage.RootRatio, stage.RootOffset, root.Min, root.Max);
+                return true;
+            }
+
+            var previous = stage.Previous;
+            double min = previous?.Minimum ?? root.Min, max = previous?.Maximum ?? root.Max;
+            var local = KinematicLaw.BinarySlope(stage.Ratio);
+            if (stage.Law is { } law && !law.TryAffineSlope(min, max, out local))
+                return false;
+            if (local.Numerator.IsZero)
+                return true;
+
+            var upstream = (Numerator: BigInteger.One, Denominator: BigInteger.One);
+            double previousRounding = 0;
+            if (previous != null && !TrySlope(previous, out upstream, out previousRounding))
+                return false;
+            slope = KinematicLaw.Reduce(local.Numerator * upstream.Numerator,
+                local.Denominator * upstream.Denominator);
+            double localRounding = stage.Law?.AffineEvaluationRounding(min, max) ??
+                AffineRounding(stage.Ratio, stage.Offset, min, max);
+            double localSlope = stage.Law?.MaxSlope(min, max) ?? Math.Abs(stage.Ratio);
+            rounding = Math.FusedMultiplyAdd(localSlope, previousRounding, localRounding);
+            return true;
+        }
+    }
+
+    private static double AffineRounding(double ratio, double offset, double min, double max) =>
+        Math.FusedMultiplyAdd(Math.Abs(ratio), Math.ScaleB(Math.Max(Math.Abs(min), Math.Abs(max)), -45),
+            Math.ScaleB(Math.Abs(offset), -45));
 
     private static KinematicDrive MakeRotation(KinematicNode root, double scale) => new(root.Id, scale, 0)
     {
