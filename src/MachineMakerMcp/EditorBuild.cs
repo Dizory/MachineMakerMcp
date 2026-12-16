@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Xml;
 
 namespace MachineMakerMcp;
@@ -23,35 +22,6 @@ internal static class EditorBuild
         _ => null
     };
 
-    internal static string? Identify(string installation, string loadedCore) =>
-        Identify(installation, loadedCore, out _);
-
-    internal static string? Identify(string installation, string loadedCore, out string? verifiedCore)
-    {
-        verifiedCore = null;
-        string data = Path.Combine(installation, "MachineMaker_Data");
-        string managed = Path.Combine(data, "Managed");
-        if (!string.Equals(Path.GetFullPath(Path.Combine(managed, "MachineCore.dll")), loadedCore,
-                StringComparison.OrdinalIgnoreCase)) return null;
-        static string Hash(FileStream stream) => Convert.ToHexStringLower(SHA256.HashData(stream));
-        try
-        {
-            using var settings = File.OpenRead(Path.Combine(data, "globalgamemanagers"));
-            using var assembly = File.OpenRead(Path.Combine(managed, "Assembly-CSharp.dll"));
-            using var core = File.OpenRead(loadedCore);
-            if (settings.Length > 4 * 1024 * 1024 || assembly.Length > 32 * 1024 * 1024 ||
-                core.Length > 32 * 1024 * 1024) return null;
-            string digest = Hash(core);
-            string? version = Match(Hash(settings), Hash(assembly), digest);
-            if (version != null) verifiedCore = digest;
-            return version;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // The editor tag is optional. Do not infer it from installation paths or the CAM version.
-            return null;
-        }
-    }
 
     internal static void VerifyXml(XmlNode machine, string? version)
     {

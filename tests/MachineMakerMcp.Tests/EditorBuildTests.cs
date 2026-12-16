@@ -23,21 +23,11 @@ public sealed class EditorBuildTests
     [Fact]
     public void UnknownFilesOrFolderNamesCannotSupplyAnEditorVersion()
     {
-        var temp = Directory.CreateTempSubdirectory("mm-editor-");
-        try
-        {
-            var root = Path.Combine(temp.FullName, "Version 20", "MachineMaker");
-            var data = Path.Combine(root, "MachineMaker_Data");
-            var managed = Directory.CreateDirectory(Path.Combine(data, "Managed")).FullName;
-            var core = Path.Combine(managed, "MachineCore.dll");
-            Assert.Null(EditorBuild.Identify(root, core));
-            File.WriteAllText(core, "dummy");
-            File.WriteAllText(Path.Combine(managed, "Assembly-CSharp.dll"), "dummy");
-            File.WriteAllText(Path.Combine(data, "globalgamemanagers"), "20.0.1.7");
-            Assert.Null(EditorBuild.Identify(root, core));
-            Assert.Null(EditorBuild.Identify(root, Path.Combine(temp.FullName, "MachineCore.dll")));
-        }
-        finally { temp.Delete(true); }
+        var doc = new XmlDocument { XmlResolver = null };
+        doc.LoadXml("""<Machine Caption="MachineMaker 20.0.1.7"><Name DefaultValue="19.0.0.5"/></Machine>""");
+        EditorBuild.VerifyXml(doc.DocumentElement!, null);
+        Assert.Throws<InvalidDataException>(() => EditorBuild.VerifyXml(doc.DocumentElement!, "19.0.0.5"));
+        Assert.Throws<InvalidDataException>(() => EditorBuild.VerifyXml(doc.DocumentElement!, "20.0.1.7"));
     }
 
     [Fact]
