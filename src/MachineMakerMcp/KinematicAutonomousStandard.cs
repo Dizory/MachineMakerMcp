@@ -13,19 +13,21 @@ internal static partial class KinematicStandard
     private static bool IsAutonomous(string id) => id.StartsWith(AutonomousPrefix, StringComparison.Ordinal);
 
     private static object InspectAutonomous(string selection, string? name, JsonElement? setup,
-        JsonElement? properties, JsonElement? parentProfile)
+        JsonElement? properties, JsonElement? parentProfile, JsonElement? commands)
     {
         string id = selection[AutonomousPrefix.Length..];
+        bool generic = id == "AbstractMachine";
+        bool explicitSwiss = IsExplicitSwiss(id);
         bool mill = id == "AbstractMillMachine" || IsMillingLayout(id);
         bool wire = id == "AbstractWireEDMMachine";
         bool swiss = id == "SwissLathe2ChannelTemplate";
         bool lathe = KinematicLatheLayouts.Ids.Contains(id, StringComparer.Ordinal);
         bool robot = id == "AbstractArticulatedRobot" || IsRobotLayout(id) ||
             RobotTcpWorker.ProfileIds.Contains(id, StringComparer.Ordinal);
-        if (!mill && !wire && !swiss && !robot && !lathe)
+        if (!generic && !explicitSwiss && !mill && !wire && !swiss && !robot && !lathe)
             throw new McpException("KINEMATIC_STANDARD_ID");
 
-        string family = robot ? "Robot" : mill ? "Milling" : wire ? "WireEDM" : lathe ? "MillTurn" : "Swiss";
+        string family = robot ? "Robot" : mill ? "Milling" : wire ? "WireEDM" : lathe ? "MillTurn" : generic ? "Generic" : "Swiss";
         // These are authored defaults for the autonomous contracts. They carry
         // through a derived profile unless the caller overrides the same leaf.
         var defaults = JsonNode.Parse(family switch
@@ -35,8 +37,9 @@ internal static partial class KinematicStandard
             "WireEDM" => """{"toolFrame":{"format":"NormalVector"}}""",
             _ => """{"toolFrame":{"format":"NormalVector"},"localCS":{"degrees":true}}"""
         })!.AsObject();
-        JsonObject? definition = parentProfile is { } saved && IsTemplateProfile(saved)
-            ? ReadTemplateProfile(saved, selection, family)
+        JsonElement? robotInput = null;
+        JsonObject? definition = parentProfile is { } saved && (IsTemplateProfile(saved) || IsTemplateHierarchy(saved))
+            ? ReadTemplateProfile(saved, selection, family, out robotInput)
             : null;
         var inherited = defaults;
         if (definition != null)
@@ -54,11 +57,19 @@ internal static partial class KinematicStandard
         if (properties.HasValue) MergeSettings(resolved, properties.Value);
         string? profile = robot && id != "AbstractArticulatedRobot" ? id : null;
 
-        JsonElement? robotInput = null;
         if (definition != null)
         {
             if (setup.HasValue) ApplyTemplateOverlay(definition, setup.Value);
             if (name != null) definition["name"] = name;
+        }
+        else if (generic)
+        {
+            definition = BuildGenericAutonomous(name ?? id, setup);
+        }
+        else if (explicitSwiss)
+        {
+            definition = BuildExplicitSwiss(id[AutonomousSwissPrefix.Length..], name ?? id);
+            if (setup.HasValue) ApplyTemplateOverlay(definition, setup.Value);
         }
         else if (robot && setup.HasValue)
         {
@@ -75,14 +86,14 @@ internal static partial class KinematicStandard
         }
         else if (mill)
         {
-            RejectSetup();
             string layout = id == "AbstractMillMachine" ? "MillMachine_3d_XYZ_Tool" : id;
             definition = MillingGeometryKinematics.Build(name ?? id, MillingGeometryProfile.Find(layout));
+            if (setup.HasValue) ApplyTemplateOverlay(definition, setup.Value);
         }
         else if (wire)
         {
-            RejectSetup();
             definition = AutonomousWire(name ?? id);
+            if (setup.HasValue) ApplyTemplateOverlay(definition, setup.Value);
         }
         else if (swiss)
         {
@@ -91,13 +102,31 @@ internal static partial class KinematicStandard
             if (name != null) definition["name"] = name;
         }
 
+        if (commands.HasValue)
+        {
+            if (definition == null)
+                throw new McpException("robotInput requires a measured or inherited robot definition.");
+            robotInput = commands.Value.ValueKind == JsonValueKind.Null ? null : commands;
+        }
         string? sha256 = null;
+        string? templateProfileSha256 = null;
+        JsonObject? portable = null;
         if (definition != null)
         {
             definition["machineSettings"] = resolved.DeepClone();
             var explicitInput = JsonSerializer.SerializeToElement(definition, AutonomousJson);
-            var xml = KinematicXml.Build(KinematicTree.Parse(explicitInput), explicitInput, "Autonomous", Guid.Empty);
+            var tree = KinematicTree.Parse(explicitInput);
+            var xml = KinematicXml.Build(tree, explicitInput, "Autonomous", Guid.Empty);
+            OsdTools.ValidateAutonomousRobotInput(tree, xml, robotInput);
             sha256 = OsdTools.Hash(KinematicEditor.Bytes(xml));
+            portable = PortableDefinition(definition);
+            templateProfileSha256 = sha256;
+            if (tree.Nodes.Any(node => node.Image != null))
+            {
+                var portableInput = JsonSerializer.SerializeToElement(portable, AutonomousJson);
+                var portableXml = KinematicXml.Build(KinematicTree.Parse(portableInput), portableInput, "Autonomous", Guid.Empty);
+                templateProfileSha256 = OsdTools.Hash(KinematicEditor.Bytes(portableXml));
+            }
         }
         else
         {
@@ -111,16 +140,10 @@ internal static partial class KinematicStandard
             needsMeasuredRobotSetup = robot && definition == null, robotProfile = profile, robotInput,
             inheritedProperties = inherited, effectiveProperties = resolved, definition, sha256,
             settingsProfile = new { schema = AutonomousSettingsSchema, selection, machineSettings = resolved },
-            templateProfile = definition == null ? null : new { schema = AutonomousTemplateSchema, selection,
-                definition = PortableDefinition(definition) },
+            templateProfileSha256,
+            templateProfile = portable == null ? null : new { schema = AutonomousTemplateSchema, selection, definition = portable, robotInput },
             draftArguments = definition == null ? null : new { definition }
         };
-
-        void RejectSetup()
-        {
-            if (setup.HasValue)
-                throw new McpException("Use the specialized geometry generator to parameterize this machine's layout.");
-        }
     }
 
     private static JsonObject ReadSettingsProfile(JsonElement profile, string selection)

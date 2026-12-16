@@ -17,9 +17,9 @@ public static partial class OsdTools
             "Для HeavyDuty и FlexibleHeavyDuty это {joint21:{point,image?},joint22:{point,image?}}. " +
             "Для Palletizing это {horizontalLock:{point,image?},horizontalYoke:{point,image?}}. " +
             "Оси J2 и J3 сонаправлены, оси вспомогательных шарниров используют то же направление. " +
-            "Palletizing принимает extraAxes с attachTo:RobotBase|Joint1|Joint2|Joint3|Joint4 и point. " +
-            "Для RobotBase укажите direction,min,max и при необходимости address,home,design,image. " +
-            "Для основного сустава доступны invertDirection и image.")]
+            "Palletizing extraAxes: attachTo, point, compensation?, invertDirection?, image?. Крепление к RobotBase, Joint1–Joint4, HorizontalLockYoke_J2, HorizontalLock_J3 или предыдущей ExtraAxisN. " +
+            "Для независимой оси укажите direction,min,max и при необходимости address,home,design. " +
+            "compensation задаёт явный источник Joint1–Joint4, HorizontalLockYoke_J2, HorizontalLock_J3 или предыдущую ExtraAxisN.")]
         JsonElement setup) =>
         JsonSerializer.Serialize(KinematicRobotLayout.GenerateSpecialized(name, robotClass, setup), JsonSerializerOptions.Web);
 }
@@ -102,25 +102,57 @@ internal static partial class KinematicRobotLayout
             if (!pallet || fields["extraAxes"].ValueKind != JsonValueKind.Array ||
                 fields["extraAxes"].GetArrayLength() > 32)
                 throw Error("setup.extraAxes", "expected up to 32 Palletizing extra axes");
+            var points = new Dictionary<string, double[]>(StringComparer.Ordinal)
+            {
+                ["RobotBase"] = [0, 0, 0],
+                ["HorizontalLockYoke_J2"] = firstPoint,
+                ["HorizontalLock_J3"] = secondPoint
+            };
+            for (int i = 0; i < joints.Length; i++)
+                points[joints[i].Id] = Point(fields["joints"][i].GetProperty("point"), joints[i].Id);
+
+            var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+            var extraParents = new Dictionary<string, string>(StringComparer.Ordinal);
+            var directions = joints.ToDictionary(node => node.Id, node => node.Direction, StringComparer.Ordinal);
+            directions.Add("HorizontalLockYoke_J2", j2.Direction);
+            directions.Add("HorizontalLock_J3", j2.Direction);
             int index = 0;
             foreach (var item in fields["extraAxes"].EnumerateArray())
             {
                 string context = $"setup.extraAxes[{index}]";
-                var extra = KinematicTree.Fields(item, context, "attachTo", "point", "direction", "invertDirection",
-                    "address", "min", "max", "home", "design", "image");
-                string parent = KinematicTree.ReadText(extra["attachTo"], context + ".attachTo");
-                if (parent is not ("RobotBase" or "Joint1" or "Joint2" or "Joint3" or "Joint4"))
-                    throw Error(context + ".attachTo", "expected RobotBase or a main joint");
-                bool independent = parent == "RobotBase";
+                var extra = KinematicTree.Fields(item, context, "attachTo", "compensation", "point", "direction",
+                    "invertDirection", "address", "min", "max", "home", "design", "image");
+                string attachment = KinematicTree.ReadText(extra["attachTo"], context + ".attachTo");
+                string parent = aliases.GetValueOrDefault(attachment, attachment);
+                if (!points.TryGetValue(parent, out var parentPoint))
+                    throw Error(context + ".attachTo", "expected a main or horizontal joint, RobotBase or a preceding ExtraAxisN");
+
+                string? explicitSource = extra["compensation"].ValueKind == JsonValueKind.Undefined ? null :
+                    KinematicTree.ReadText(extra["compensation"], context + ".compensation");
+                string? encodedSource = explicitSource switch
+                {
+                    null => null,
+                    "HorizontalLockYoke_J2" => "Yoke",
+                    "HorizontalLock_J3" => "Lock",
+                    _ when ArchiveGraph.IsPalletizingMainJoint(explicitSource) => explicitSource,
+                    _ when aliases.ContainsKey(explicitSource) => "E" + explicitSource["ExtraAxis".Length..],
+                    _ => throw Error(context + ".compensation", "expected a main or horizontal joint or a preceding ExtraAxisN")
+                };
+                string ancestor = parent;
+                while (extraParents.TryGetValue(ancestor, out string? next)) ancestor = next;
+                string? source = explicitSource == null ? (ArchiveGraph.IsPalletizingMainJoint(ancestor) ? ancestor : null) :
+                    aliases.GetValueOrDefault(explicitSource, explicitSource);
+                bool independent = source == null;
                 var invert = extra["invertDirection"];
                 if (invert.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.True or JsonValueKind.False) ||
                     independent && invert.ValueKind == JsonValueKind.True)
                     throw Error(context + ".invertDirection", "only a compensated axis can invert its direction");
-                string id = FormattableString.Invariant($"ExtraAxis{++index}") +
+
+                string alias = FormattableString.Invariant($"ExtraAxis{++index}");
+                string id = alias + (encodedSource == null ? "" : "Comp" + encodedSource) +
                     (invert.ValueKind == JsonValueKind.True ? "Inverted" : "");
-                var parentNode = independent ? null : tree.Nodes.Single(node => node.Id == parent);
                 var axis = new Dictionary<string, object?>();
-                Copy(axis, extra, "attachTo", "invertDirection");
+                Copy(axis, extra, "attachTo", "compensation", "invertDirection");
                 if (independent)
                 {
                     if (!axis.ContainsKey("direction"))
@@ -129,16 +161,17 @@ internal static partial class KinematicRobotLayout
                 else
                 {
                     if (axis.Keys.Any(key => key is not ("point" or "image")))
-                        throw Error(context, "a compensated axis derives its direction, address and positions from its parent");
-                    axis["direction"] = parentNode!.Direction;
+                        throw Error(context, "a compensated axis derives its direction, address and positions from its source");
+                    axis["direction"] = directions[source!];
                     axis["unlimited"] = true;
                 }
                 var authored = new List<Dictionary<string, object?>>();
-                AddAxis(authored, JsonSerializer.SerializeToElement(axis), context, id,
-                    independent ? "E" + index : "Aux" + id, parent,
-                    independent ? [0, 0, 0] : Point(fields["joints"][int.Parse(parent.AsSpan(5)) - 1].GetProperty("point"), context),
-                    "rotary");
+                points[id] = AddAxis(authored, JsonSerializer.SerializeToElement(axis), context, id,
+                    independent ? "E" + index : "Aux" + id, parent, parentPoint, "rotary");
                 nodes.Add(JsonSerializer.SerializeToNode(authored[0]));
+                directions.Add(id, Point(JsonSerializer.SerializeToElement(axis["direction"]), context + ".direction"));
+                aliases.Add(alias, id);
+                extraParents.Add(id, parent);
             }
         }
 
@@ -190,13 +223,13 @@ internal static partial class KinematicRobotLayout
             node["drive"] = JsonSerializer.SerializeToNode(new { source = source.Id, ratio });
         }
 
-        void AddDrive(string id, string parent, double[] origin, KinematicNode source, double ratio)
+        void AddDrive(string id, string parent, double[] origin, KinematicNode source, double ratio, double[]? direction = null)
         {
             var node = new JsonObject
             {
                 ["id"] = id, ["kind"] = "rotary", ["parent"] = parent,
                 ["origin"] = JsonSerializer.SerializeToNode(origin),
-                ["direction"] = JsonSerializer.SerializeToNode(source.Direction)
+                ["direction"] = JsonSerializer.SerializeToNode(direction ?? source.Direction)
             };
             SetDrive(node, source, ratio);
             nodes.Add(node);
@@ -206,6 +239,14 @@ internal static partial class KinematicRobotLayout
         {
             byId[id]["parent"] = parent;
             byId[id]["origin"] = JsonSerializer.SerializeToNode(new[] { 0, 0, 0 });
+        }
+
+        static void MakeFixed(JsonObject node)
+        {
+            node["kind"] = "fixed";
+            node.Remove("address");
+            node.Remove("direction");
+            node.Remove("unlimited");
         }
 
         if (pallet)
@@ -224,13 +265,65 @@ internal static partial class KinematicRobotLayout
             AddDrive("CancelJ2AtLock", j3.Id, horizontalLock.Origin, j2, -j2.Scale);
             Reparent(horizontalLock.Id, "CancelJ2AtLock");
             SetDrive(byId[horizontalLock.Id], j3, -j3.Scale);
+            var visual = new Dictionary<string, (KinematicNode Source, double Ratio)[]>(StringComparer.Ordinal)
+            {
+                [yoke.Id] = [(j2, -j2.Scale)],
+                [horizontalLock.Id] = [(j2, -j2.Scale), (j3, -j3.Scale)]
+            };
             foreach (var extra in tree.Nodes.Where(node => ArchiveGraph.IsPalletizingExtraAxis(node.Id)))
             {
-                if (extra.Parent == "RobotBase") continue;
-                if (extra.Parent is not ("Joint1" or "Joint2" or "Joint3" or "Joint4") ||
-                    extra.Address != "Aux" + extra.Id)
+                string? compensation = ArchiveGraph.PalletizingCompensation(extra, parsed);
+                if (compensation == null)
+                {
+                    visual[extra.Id] = [(extra, extra.Scale)];
+                    continue;
+                }
+
+                if (extra.Address != "Aux" + extra.Id)
                     throw Error(extra.Id, "unsupported Palletizing extra-axis compensation");
-                var parent = parsed[extra.Parent];
+                var parent = parsed[compensation];
+                bool invert = extra.Id.EndsWith("Inverted", StringComparison.Ordinal);
+                bool main = ArchiveGraph.IsPalletizingMainJoint(compensation);
+                bool direct = main && extra.Parent == compensation;
+                double sign = invert ? -1 : 1;
+
+                if (!direct)
+                {
+                    (KinematicNode Source, double Ratio)[] terms;
+                    if (main)
+                    {
+                        // Only a main-joint source adds the horizontal parent's
+                        // compensated angles. A non-main source contributes its
+                        // own visual angle, which already carries its own sign.
+                        var sources = new HashSet<string>(StringComparer.Ordinal) { compensation };
+                        if (extra.Parent is "HorizontalLockYoke_J2" or "HorizontalLock_J3") sources.Add("Joint2");
+                        if (extra.Parent == "HorizontalLock_J3") sources.Add("Joint3");
+                        terms = sources.Order(StringComparer.Ordinal)
+                            .Select(id => (parsed[id], sign * parsed[id].Scale)).ToArray();
+                    }
+                    else
+                    {
+                        if (!visual.TryGetValue(compensation, out var previous))
+                            throw Error(extra.Id, "the compensation source must precede the extra axis");
+                        terms = previous.Select(term => (term.Source, sign * term.Ratio)).ToArray();
+                    }
+
+                    visual[extra.Id] = terms;
+                    string attachment = extra.Parent!;
+                    double[] origin = extra.Origin;
+                    for (int i = 0; i < terms.Length - 1; i++)
+                    {
+                        string id = extra.Id + "Term" + (i + 1);
+                        AddDrive(id, attachment, origin, terms[i].Source, terms[i].Ratio, extra.Direction);
+                        attachment = id;
+                        origin = [0, 0, 0];
+                    }
+                    if (terms.Length > 1) Reparent(extra.Id, attachment);
+                    SetDrive(byId[extra.Id], terms[^1].Source, terms[^1].Ratio);
+                    continue;
+                }
+
+                visual[extra.Id] = [(parent, -sign * parent.Scale)];
                 if (extra.Direction.Zip(parent.Direction, (a, b) => a * b).Sum() < 1 - 1e-10)
                     throw Error(extra.Id, "the compensated axis must share its parent's direction");
 
@@ -239,7 +332,7 @@ internal static partial class KinematicRobotLayout
                 string transport = extra.Id + "Pivot";
                 AddDrive(transport, parent.Id, [0, 0, 0], parent, -parent.Scale);
                 byId[extra.Id]["parent"] = transport;
-                if (extra.Id.EndsWith("Inverted", StringComparison.Ordinal))
+                if (invert)
                 {
                     // Inversion adds a positive parent rotation to the inherited
                     // orientation while the pivot still receives the inverse.
@@ -248,10 +341,7 @@ internal static partial class KinematicRobotLayout
                 else
                 {
                     // The pivot carrier already supplies the whole correction.
-                    byId[extra.Id]["kind"] = "fixed";
-                    byId[extra.Id].Remove("address");
-                    byId[extra.Id].Remove("direction");
-                    byId[extra.Id].Remove("unlimited");
+                    MakeFixed(byId[extra.Id]);
                 }
             }
         }

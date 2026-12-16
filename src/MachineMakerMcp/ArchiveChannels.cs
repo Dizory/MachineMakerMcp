@@ -13,7 +13,8 @@ internal sealed partial class AssemblyArchive
     private static readonly string[] ChannelLinks =
         ["ToolNode", "WrkNode", "XAxisID", "YAxisID", "ZAxisID", "ToolAxisID", "OriginG54BaseNode"];
 
-    private static string[] ApplyArchiveChannels(XElement root, JsonElement definition, string[] schemeOnly)
+    private static string[] ApplyArchiveChannels(XElement root, JsonElement definition, string[] schemeOnly,
+        bool includeScheme)
     {
         bool hasChannels = definition.TryGetProperty("submachines", out var channels);
         bool hasCollisions = definition.TryGetProperty("collisionPairs", out var collisions);
@@ -66,10 +67,23 @@ internal sealed partial class AssemblyArchive
                 string type = (string)validated.Attribute("Type")!;
                 if (type != "SubMachine")
                 {
-                    // The XML scheme imports Trevisan directly, but the project serializer
-                    // knows only SubMachine. The project has no SubMachine5x contract.
-                    remaining.Add(path);
-                    continue;
+                    if (!includeScheme)
+                    {
+                        remaining.Add(path);
+                        continue;
+                    }
+                    // Ordinary project rows can carry the common members. Only the scheme
+                    // supports the specialized type and its extra axis assignments.
+                    remaining.Add(path + ".type");
+                    if (type == "SubMachine5x")
+                    {
+                        remaining.Add(path + ".r1Axis");
+                        remaining.Add(path + ".r2Axis");
+                    }
+                    else
+                    {
+                        remaining.Add(path + ".uAxis");
+                    }
                 }
 
                 string Id(string key) => (string?)validated.Element(key)?.Attribute("DefaultValue") ?? "";
@@ -159,12 +173,19 @@ internal sealed partial class AssemblyArchive
 
     private sealed record ArchiveChannelObject(XElement Element, string Name, string Guid, bool IsConnector, string MechanismGuid);
 
-    private static IEnumerable<ArchiveChannelObject> ArchiveChannelObjects(XElement owner, Dictionary<string, XElement> index)
+    private static IEnumerable<ArchiveChannelObject> ArchiveChannelObjects(XElement owner,
+        Dictionary<string, XElement> index)
     {
         var ownerGuid = Child(owner, "GUID")?.Value ?? "";
-        foreach (var value in Child(owner, "Nodes")?.Elements() ?? [])
+        IEnumerable<XElement> nodes = (Child(owner, "Nodes")?.Elements() ?? [])
+            .Select(value => Resolve(value, index));
+        // A linked part can own a real socket, image or collision pair. Only
+        // the command donor is in Nodes, so keep both sets in the GUID index.
+        var clones = (Child(owner, "m_ClonedNodes")?.Elements() ?? [])
+            .SelectMany(entry => Child(entry, "Value")?.Elements() ?? []);
+        nodes = nodes.Concat(clones.Select(value => Resolve(value, index))).Distinct();
+        foreach (var part in nodes)
         {
-            var part = Resolve(value, index);
             if (Child(part, "Name") is { } name && Child(part, "GUID") is { } guid)
                 yield return new(part, name.Value, guid.Value, false, ownerGuid);
             foreach (var socket in Child(part, "ConnectionPlaces")?.Elements() ?? [])

@@ -8,10 +8,14 @@ internal static class OsdSurfaceColors
 {
     internal const double DefaultToleranceMm = 0.001;
     private const int QueryBudget = 10_000_000;
-    private const double ParallelCosine = 1 - 1e-10;
+    private const int CellLimit = 2048;
+    private const int CellVertexLimit = 256;
+    // In barycentric coordinates the target's signed double area is exactly one.
+    private const double AreaEpsilon = 1e-12;
+    private static readonly Uv[] Target = [new(0, 0), new(1, 0), new(0, 1)];
 
-    internal static double[][] Transfer(byte[] source, int start, OsdMesh target, double tolerance,
-        CancellationToken token)
+    internal static (OsdMesh Mesh, double[][] Colors) Transfer(byte[] source, int start, OsdMesh target,
+        double tolerance, CancellationToken token, IReadOnlyDictionary<int, double[]>? overrides = null)
     {
         var original = OsdMesh.Decode(source, placed: false, token);
         var colors = ReadColors(source, start, original.Triangles.Length, token);
@@ -22,33 +26,87 @@ internal static class OsdSurfaceColors
             facets[i] = MakeFacet(original, i, colors[i]);
         }
 
-        var tree = Build(facets, 0, facets.Length, token);
-        double[][] result = new double[target.Triangles.Length][];
+        Node? tree = Build(facets, 0, facets.Length, token);
+        var vertices = new List<double[]>(target.Vertices);
+        var triangles = new List<int[]>(target.Triangles.Length);
+        var resultColors = new List<double[]>(target.Triangles.Length);
         int budget = QueryBudget;
-        for (int i = 0; i < result.Length; i++)
+        for (int i = 0; i < target.Triangles.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            Facet facet = MakeFacet(target, i, null);
-            // Interior samples avoid interpreting a shared edge as a color region.
-            Rgb? color = null;
-            foreach (var (a, b) in Samples)
+            if (overrides != null && overrides.TryGetValue(i, out double[]? manual))
             {
-                Point point = facet.A + (facet.B - facet.A) * a + (facet.C - facet.A) * b;
-                var match = new Match();
-                Find(tree, facets, point, facet.Normal, tolerance, i, ref budget, ref match, token);
-                if (match.Color == null || match.Unknown) throw Failure("UNMATCHED", i);
-                if (color != null && color != match.Color) throw Failure("AMBIGUOUS", i);
-                color = match.Color;
+                AddTriangle(triangles, resultColors, target.Triangles[i],
+                    new Rgb((float)manual[0], (float)manual[1], (float)manual[2]), i);
+                continue;
             }
-            Rgb rgb = color!.Value;
-            CheckPlanarOverlap(tree, facets, facet, rgb, tolerance, i, ref budget, token);
-            result[i] = [rgb.R, rgb.G, rgb.B];
+
+            Facet facet = MakeFacet(target, i, null);
+            var projection = new Projection(facet);
+            if (!(projection.NormalLength > 0) || !double.IsFinite(projection.NormalLength))
+                throw Failure("PRECISION", i);
+
+            var cells = new List<Cell> { new(Target, null) };
+            Cover(tree, facets, facet.Box, projection, tolerance, cells, i, ref budget, token);
+            double missingArea = cells.Where(cell => cell.Color == null).Sum(cell => Area(cell.Polygon));
+            if (missingArea > AreaEpsilon) throw Failure("UNMATCHED", i);
+
+            Rgb? color = cells.FirstOrDefault(cell => cell.Color != null).Color;
+            if (color == null) throw Failure("UNMATCHED", i);
+            if (cells.All(cell => cell.Color == null || cell.Color == color))
+            {
+                AddTriangle(triangles, resultColors, target.Triangles[i], color.Value, i);
+                continue;
+            }
+
+            var indices = new Dictionary<Uv, int>
+            {
+                [Target[0]] = target.Triangles[i][0],
+                [Target[1]] = target.Triangles[i][1],
+                [Target[2]] = target.Triangles[i][2]
+            };
+            double emittedArea = 0;
+            foreach (Cell cell in cells)
+            {
+                if (cell.Color is not Rgb rgb) continue;
+                Uv[] polygon = cell.Polygon;
+                for (int corner = 1; corner + 1 < polygon.Length; corner++)
+                {
+                    double area = Uv.Cross(polygon[corner] - polygon[0], polygon[corner + 1] - polygon[0]);
+                    if (area <= AreaEpsilon) continue;
+                    emittedArea += area;
+                    int a = Vertex(polygon[0]), b = Vertex(polygon[corner]), c = Vertex(polygon[corner + 1]);
+                    Point roundedA = Point.ReadFloat(vertices[a]);
+                    Point roundedB = Point.ReadFloat(vertices[b]);
+                    Point roundedC = Point.ReadFloat(vertices[c]);
+                    if (!(Point.Cross(roundedB - roundedA, roundedC - roundedA).Dot(facet.Normal) > 0))
+                        throw Failure("PRECISION", i);
+                    AddTriangle(triangles, resultColors, [a, b, c], rgb, i);
+                }
+            }
+
+            if (Math.Abs(emittedArea - 1) > 10 * AreaEpsilon) throw Failure("PRECISION", i);
+
+            int Vertex(Uv uv)
+            {
+                if (indices.TryGetValue(uv, out int index)) return index;
+                index = vertices.Count;
+                if (index >= 3 * OsdMesh.Limit) throw Failure("SEARCH_LIMIT", i);
+                Point position = projection.Lift(uv);
+                vertices.Add([position.X, position.Y, position.Z]);
+                indices.Add(uv, index);
+                return index;
+            }
         }
-        return result;
+        return (new OsdMesh([.. vertices], [.. triangles]), [.. resultColors]);
     }
 
-    private static readonly (double A, double B)[] Samples =
-        [(1.0 / 3, 1.0 / 3), (0.1, 0.1), (0.8, 0.1), (0.1, 0.8), (0.45, 0.1), (0.45, 0.45), (0.1, 0.45)];
+    private static void AddTriangle(List<int[]> triangles, List<double[]> colors, int[] triangle, Rgb color, int index)
+    {
+        if (triangles.Count >= OsdMesh.Limit) throw Failure("SEARCH_LIMIT", index);
+        triangles.Add(triangle);
+        colors.Add([color.R, color.G, color.B]);
+    }
 
     private static Rgb?[] ReadColors(byte[] source, int start, int triangleCount, CancellationToken token)
     {
@@ -89,8 +147,8 @@ internal static class OsdSurfaceColors
         return colors;
     }
 
-    private static McpException Failure(string code, int triangle) =>
-        new($"OSD_SURFACE_COLOR_{code} triangleIndex={triangle.ToString(CultureInfo.InvariantCulture)}. Specify triangleColors.");
+    internal static McpException Failure(string code, int triangle) =>
+        new($"OSD_SURFACE_COLOR_{code} triangleIndex={triangle.ToString(CultureInfo.InvariantCulture)}. Specify colorOverrides for this triangle or triangleColors for the whole mesh.");
 
     private static Node? Build(Facet[] facets, int start, int count, CancellationToken token)
     {
@@ -110,50 +168,87 @@ internal static class OsdSurfaceColors
             Build(facets, start + half, count - half, token));
     }
 
-    private static void Find(Node? node, Facet[] facets, Point point, Point targetNormal, double tolerance, int triangle,
-        ref int budget, ref Match match, CancellationToken token)
+    private static void Cover(Node? node, Facet[] facets, Bounds target, Projection projection, double tolerance,
+        List<Cell> cells, int triangle, ref int budget, CancellationToken token)
     {
         if (node == null) return;
         SpendQuery(triangle, ref budget, token);
-        if (!node.Box.Contains(point, tolerance)) return;
+        if (!node.Box.Overlaps(target, tolerance)) return;
         if (node.Count == 0)
         {
-            Find(node.Left, facets, point, targetNormal, tolerance, triangle, ref budget, ref match, token);
-            Find(node.Right, facets, point, targetNormal, tolerance, triangle, ref budget, ref match, token);
+            Cover(node.Left, facets, target, projection, tolerance, cells, triangle, ref budget, token);
+            Cover(node.Right, facets, target, projection, tolerance, cells, triangle, ref budget, token);
             return;
         }
         for (int i = node.Start; i < node.Start + node.Count; i++)
         {
             Facet facet = facets[i];
-            if (!facet.Box.Contains(point, tolerance) || !facet.IsNear(point, targetNormal, tolerance * tolerance)) continue;
-            if (facet.Color == null)
-                match.Unknown = true;
-            else if (match.Color != null && match.Color != facet.Color)
-                throw Failure("AMBIGUOUS", triangle);
-            else
-                match.Color = facet.Color;
+            if (!facet.Box.Overlaps(target, tolerance)) continue;
+            Uv[] footprint = projection.Footprint(facet, tolerance);
+            if (Area(footprint) <= AreaEpsilon) continue;
+            Overlay(footprint, facet.Color, cells, triangle, ref budget, token);
         }
     }
 
-    private static void CheckPlanarOverlap(Node? node, Facet[] facets, Facet target, Rgb color,
-        double tolerance, int triangle, ref int budget, CancellationToken token)
+    private static void Overlay(Uv[] footprint, Rgb? color, List<Cell> cells,
+        int triangle, ref int budget, CancellationToken token)
     {
-        if (node == null) return;
-        SpendQuery(triangle, ref budget, token);
-        if (!target.Box.Overlaps(node.Box, tolerance)) return;
-        if (node.Count == 0)
+        int initialCount = cells.Count;
+        for (int i = initialCount - 1; i >= 0; i--)
         {
-            CheckPlanarOverlap(node.Left, facets, target, color, tolerance, triangle, ref budget, token);
-            CheckPlanarOverlap(node.Right, facets, target, color, tolerance, triangle, ref budget, token);
-            return;
+            SpendQuery(triangle, ref budget, token);
+            Cell cell = cells[i];
+            if (color != null && cell.Color == color) continue;
+            Uv[] inside = cell.Polygon;
+            var outside = new List<Uv[]>(footprint.Length);
+            for (int edge = 0; edge < footprint.Length && inside.Length >= 3; edge++)
+            {
+                Uv origin = footprint[edge];
+                Uv direction = footprint[(edge + 1) % footprint.Length] - origin;
+                if (direction == default) continue;
+                Uv[] remainder = Clip(inside, p => -Uv.Cross(direction, p - origin));
+                inside = Clip(inside, p => Uv.Cross(direction, p - origin));
+                if (Area(remainder) > 0) outside.Add(remainder);
+            }
+
+            if (Area(inside) <= AreaEpsilon) continue;
+            if (color == null) throw Failure("UNMATCHED", triangle);
+            if (cell.Color != null) throw Failure("AMBIGUOUS", triangle);
+            if (cells.Count + outside.Count > CellLimit || inside.Length > CellVertexLimit ||
+                outside.Any(polygon => polygon.Length > CellVertexLimit))
+                throw Failure("SEARCH_LIMIT", triangle);
+            cells[i] = new Cell(inside, color);
+            foreach (Uv[] remainder in outside) cells.Add(new Cell(remainder, null));
         }
-        for (int i = node.Start; i < node.Start + node.Count; i++)
+    }
+
+    private static T[] Clip<T>(T[] input, Func<T, double> sideOf, Func<T, T, double, T> interpolate)
+    {
+        if (input.Length == 0) return input;
+        var output = new List<T>(input.Length + 1);
+        T previous = input[^1];
+        double previousSide = sideOf(previous);
+        foreach (T point in input)
         {
-            Facet facet = facets[i];
-            if (facet.Color == color || !target.Box.Overlaps(facet.Box, tolerance) ||
-                !target.HasPlanarInteriorOverlap(facet, tolerance)) continue;
-            throw Failure(facet.Color == null ? "UNMATCHED" : "AMBIGUOUS", triangle);
+            double side = sideOf(point);
+            if ((previousSide < 0 && side > 0) || (previousSide > 0 && side < 0))
+                output.Add(interpolate(previous, point, previousSide / (previousSide - side)));
+            if (side >= 0) output.Add(point);
+            previous = point;
+            previousSide = side;
         }
+        return [.. output];
+    }
+
+    private static Uv[] Clip(Uv[] input, Func<Uv, double> sideOf) =>
+        Clip(input, sideOf, static (a, b, t) => a + (b - a) * t);
+
+    private static double Area(Uv[] polygon)
+    {
+        double area = 0;
+        for (int i = 1; i + 1 < polygon.Length; i++)
+            area += Uv.Cross(polygon[i] - polygon[0], polygon[i + 1] - polygon[0]);
+        return area;
     }
 
     private static void SpendQuery(int triangle, ref int budget, CancellationToken token)
@@ -173,92 +268,56 @@ internal static class OsdSurfaceColors
     }
 
     private readonly record struct Rgb(float R, float G, float B);
-    private struct Match
+    private readonly record struct Cell(Uv[] Polygon, Rgb? Color);
+    private sealed record Node(Bounds Box, int Start, int Count, Node? Left, Node? Right);
+    private readonly record struct Facet(Point A, Point B, Point C, Point Normal, Bounds Box, Rgb? Color);
+
+    private readonly struct Projection
     {
-        public Rgb? Color;
-        public bool Unknown;
+        private readonly Point origin, u, v, unit;
+
+        public Projection(Facet facet)
+        {
+            origin = facet.A;
+            u = facet.B - origin;
+            v = facet.C - origin;
+            NormalLength = Math.Sqrt(facet.Normal.Dot(facet.Normal));
+            unit = facet.Normal * (1 / NormalLength);
+        }
+
+        public double NormalLength { get; }
+
+        public Uv[] Footprint(Facet source, double tolerance)
+        {
+            Point unitCopy = unit;
+            Point[] slab = [source.A - origin, source.B - origin, source.C - origin];
+            slab = Clip(slab, p => tolerance - p.Dot(unitCopy),
+                static (a, b, t) => a + (b - a) * t);
+            slab = Clip(slab, p => tolerance + p.Dot(unitCopy),
+                static (a, b, t) => a + (b - a) * t);
+            var projected = new Uv[slab.Length];
+            for (int i = 0; i < slab.Length; i++)
+            {
+                Point p = slab[i];
+                projected[i] = new Uv(Point.Cross(p, v).Dot(unit) / NormalLength,
+                    Point.Cross(u, p).Dot(unit) / NormalLength);
+            }
+
+            if (Area(projected) < 0) Array.Reverse(projected);
+            projected = Clip(projected, static p => p.X);
+            projected = Clip(projected, static p => p.Y);
+            return Clip(projected, static p => 1 - p.X - p.Y);
+        }
+
+        public Point Lift(Uv point) => origin + u * point.X + v * point.Y;
     }
 
-    private sealed record Node(Bounds Box, int Start, int Count, Node? Left, Node? Right);
-
-    private readonly record struct Facet(Point A, Point B, Point C, Point Normal, Bounds Box, Rgb? Color)
+    private readonly record struct Uv(double X, double Y)
     {
-        public bool IsNear(Point point, Point targetNormal, double toleranceSquared)
-        {
-            double lengthSquared = Normal.Dot(Normal);
-            if (lengthSquared <= 0) return false;
-            double height = (point - A).Dot(Normal);
-            if (height * height > toleranceSquared * lengthSquared) return false;
-            if (Point.Cross(B - A, point - A).Dot(Normal) >= 0 &&
-                Point.Cross(C - B, point - B).Dot(Normal) >= 0 &&
-                Point.Cross(A - C, point - C).Dot(Normal) >= 0) return true;
-            // For parallel facets require a projection onto the triangle itself to avoid color bleed across shared edges.
-            double normalDot = Normal.Dot(targetNormal);
-            if (normalDot * normalDot >= ParallelCosine * ParallelCosine *
-                lengthSquared * targetNormal.Dot(targetNormal)) return false;
-            return SegmentDistanceSquared(point, A, B) <= toleranceSquared ||
-                SegmentDistanceSquared(point, B, C) <= toleranceSquared ||
-                SegmentDistanceSquared(point, C, A) <= toleranceSquared;
-        }
-
-        public bool HasPlanarInteriorOverlap(Facet source, double tolerance)
-        {
-            double length = Math.Sqrt(Normal.Dot(Normal));
-            double sourceLength = Math.Sqrt(source.Normal.Dot(source.Normal));
-            if (length == 0 || sourceLength == 0) return false;
-            Point unit = Normal * (1 / length);
-            // Treat parallel facets in the tolerance slab as candidates irrespective of winding.
-            if (Math.Abs(source.Normal.Dot(unit)) < ParallelCosine * sourceLength) return false;
-            Point a = source.A - A;
-            Point b = source.B - A;
-            Point c = source.C - A;
-            if (Math.Abs(a.Dot(unit)) > tolerance || Math.Abs(b.Dot(unit)) > tolerance ||
-                Math.Abs(c.Dot(unit)) > tolerance) return false;
-
-            // Clip the projected source triangle against the three directed edges of the target.
-            Span<Point> polygon = stackalloc Point[6];
-            Span<Point> clipped = stackalloc Point[6];
-            polygon[0] = a - unit * a.Dot(unit);
-            polygon[1] = b - unit * b.Dot(unit);
-            polygon[2] = c - unit * c.Dot(unit);
-            Point u = B - A;
-            Point v = C - A;
-            int count = Clip(polygon[..3], clipped, default, u, unit);
-            count = Clip(clipped[..count], polygon, u, v, unit);
-            count = Clip(polygon[..count], clipped, v, default, unit);
-            double twiceArea = 0;
-            for (int i = 1; i + 1 < count; i++)
-                twiceArea += Point.Cross(clipped[i] - clipped[0], clipped[i + 1] - clipped[0]).Dot(unit);
-            // A shared edge or point has zero area. Allow rounding noise relative to the target area.
-            return Math.Abs(twiceArea) > length * 1e-12;
-        }
-
-        private static int Clip(ReadOnlySpan<Point> input, Span<Point> output, Point start, Point end, Point normal)
-        {
-            if (input.IsEmpty) return 0;
-            Point inward = Point.Cross(normal, end - start);
-            Point previous = input[^1];
-            double previousSide = (previous - start).Dot(inward);
-            int count = 0;
-            foreach (Point point in input)
-            {
-                double side = (point - start).Dot(inward);
-                if ((previousSide < 0 && side > 0) || (previousSide > 0 && side < 0))
-                    output[count++] = previous + (point - previous) * (previousSide / (previousSide - side));
-                if (side >= 0) output[count++] = point;
-                previous = point;
-                previousSide = side;
-            }
-            return count;
-        }
-
-        private static double SegmentDistanceSquared(Point point, Point start, Point end)
-        {
-            Point edge = end - start;
-            Point delta = point - start;
-            Point distance = delta - edge * Math.Clamp(delta.Dot(edge) / edge.Dot(edge), 0, 1);
-            return distance.Dot(distance);
-        }
+        public static double Cross(Uv a, Uv b) => a.X * b.Y - a.Y * b.X;
+        public static Uv operator +(Uv a, Uv b) => new(a.X + b.X, a.Y + b.Y);
+        public static Uv operator -(Uv a, Uv b) => new(a.X - b.X, a.Y - b.Y);
+        public static Uv operator *(Uv a, double s) => new(a.X * s, a.Y * s);
     }
 
     private readonly record struct Bounds(Point Min, Point Max)
@@ -272,14 +331,12 @@ internal static class OsdSurfaceColors
             Min.Y <= other.Max.Y + t && Max.Y >= other.Min.Y - t &&
             Min.Z <= other.Max.Z + t && Max.Z >= other.Min.Z - t;
 
-        public bool Contains(Point p, double t) =>
-            p.X >= Min.X - t && p.X <= Max.X + t && p.Y >= Min.Y - t && p.Y <= Max.Y + t &&
-            p.Z >= Min.Z - t && p.Z <= Max.Z + t;
     }
 
     private readonly record struct Point(double X, double Y, double Z)
     {
         public static Point Read(double[] p) => new(p[0], p[1], p[2]);
+        public static Point ReadFloat(double[] p) => new((float)p[0], (float)p[1], (float)p[2]);
         public double At(int axis) => axis == 0 ? X : axis == 1 ? Y : Z;
         public double Dot(Point b) => X * b.X + Y * b.Y + Z * b.Z;
         public static Point Cross(Point a, Point b) =>

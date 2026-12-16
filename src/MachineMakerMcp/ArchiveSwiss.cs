@@ -84,6 +84,20 @@ internal static partial class ArchiveGraph
 
     private static Part NewSwissPart(Unit owner, KinematicNode node) => new(owner, node);
 
+    private static double[] SwissSlotOrigin(XElement slot, string group, bool subAxial)
+    {
+        double Read(string coordinate) => (double)slot.Element(coordinate)!.Attribute("DefaultValue")!;
+        double x = Read("X"), y = Read("Y"), z = Read("Z");
+        return group switch
+        {
+            "LatheTools" or "ODDriveTools" => [-y, -z, x],
+            "AxialTools" when subAxial => [-x, -y, z],
+            "AxialTools" => [-y, -x, -z],
+            "SubTools" => [-x, y, -z],
+            _ => [x, y, z]
+        };
+    }
+
     private static void CompleteSwiss(Unit owner, KinematicTree tree, Dictionary<string, Part> nodes, XDocument xml, bool subAxial)
     {
         var swiss = (Swiss)owner;
@@ -161,16 +175,7 @@ internal static partial class ArchiveGraph
             var block = Attach(parent, new SwissToolBlock(owner, Holder(id, channel)) { Enabled = slots.Length != 0 });
             foreach (var slot in slots)
             {
-                double Read(string coordinate) => (double)slot.Element(coordinate)!.Attribute("DefaultValue")!;
-                double x = Read("X"), y = Read("Y"), z = Read("Z");
-                double[] origin = group switch
-                {
-                    "LatheTools" or "ODDriveTools" => [-y, -z, x],
-                    "AxialTools" when reverseAxial => [-x, -y, z],
-                    "AxialTools" => [-y, -x, -z],
-                    "SubTools" => [-x, y, -z],
-                    _ => [x, y, z]
-                };
+                double[] origin = SwissSlotOrigin(slot, group, subAxial);
                 int number = (int)slot.Element("N")!.Attribute("DefaultValue")!;
                 var node = Holder(group + slot.Name.LocalName, channel) with { Origin = origin, Number = number };
                 if (socket)

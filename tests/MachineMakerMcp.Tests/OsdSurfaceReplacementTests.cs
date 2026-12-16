@@ -98,7 +98,7 @@ public class OsdSurfaceReplacementTests
         }
     }
     [Fact]
-    public async Task TransfersColorsAcrossRetriangulatedScAndRejectsCrossingColorBoundary()
+    public async Task TransfersColorsAcrossRetriangulatedScAndSplitsCrossingColorBoundary()
     {
         double[] pose = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
         var original = new OsdMesh([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0], [2, 1, 0]],
@@ -139,21 +139,119 @@ public class OsdSurfaceReplacementTests
 
             var crossing = new OsdMesh(original.Vertices, [[0, 4, 3]]);
             OsdExchange.Read(source, default, out int sourceMatrix);
-            var error = Assert.Throws<ModelContextProtocol.McpException>(() => OsdSurfaceColors.Transfer(source,
-                MachineTools.NextRecord(source, sourceMatrix), crossing, 0.001, default));
-            Assert.Contains("OSD_SURFACE_COLOR_AMBIGUOUS triangleIndex=0", error.Message);
+            var split = OsdSurfaceColors.Transfer(source, MachineTools.NextRecord(source, sourceMatrix),
+                crossing, 0.001, default);
+            Assert.True(split.Mesh.Triangles.Length > crossing.Triangles.Length);
+            Assert.Contains(split.Colors, rgb => rgb.SequenceEqual(red));
+            Assert.Contains(split.Colors, rgb => rgb.SequenceEqual(blue));
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+            if (published != null)
+            {
+                File.Delete(published);
+                Directory.Delete(Path.GetDirectoryName(published)!);
+            }
+        }
+    }
 
-            var striped = new OsdMesh(
-                [[0, 0, 0], [0.205, 0, 0], [0.215, 0, 0], [1, 0, 0],
-                    [0, 1, 0], [0.205, 1, 0], [0.215, 1, 0], [1, 1, 0]],
-                [[0, 1, 4], [1, 5, 4], [1, 2, 5], [2, 6, 5], [2, 3, 6], [3, 7, 6]]);
-            byte[] stripedOsd = OsdMeshWriter.Encode(striped, pose, "The CAM", red, default,
-                [red, red, blue, blue, red, red], writeWire: false);
-            var overStripe = new OsdMesh([[0, 0, 0.0005], [1, 0, 0.0005], [0, 1, 0.0005]], [[0, 1, 2]]);
-            OsdExchange.Read(stripedOsd, default, out int stripedMatrix);
-            var stripeError = Assert.Throws<ModelContextProtocol.McpException>(() => OsdSurfaceColors.Transfer(
-                stripedOsd, MachineTools.NextRecord(stripedOsd, stripedMatrix), overStripe, 0.001, default));
-            Assert.Contains("OSD_SURFACE_COLOR_AMBIGUOUS triangleIndex=0", stripeError.Message);
+    [Fact]
+    public void SplitsTiltedColorBandByProjectedCoverageAndRejectsCoincidentConflictingColors()
+    {
+        double[] pose = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        double[] red = [1, 0, 0], blue = [0, 0, 1];
+        var striped = new OsdMesh(
+            [[0, 0, 0], [0.205, 0, 0.001], [0.215, 0, -0.001], [1, 0, 0],
+                [0, 1, 0], [0.205, 1, 0.001], [0.215, 1, -0.001], [1, 1, 0]],
+            [[0, 1, 4], [1, 5, 4], [1, 2, 5], [2, 6, 5], [2, 3, 6], [3, 7, 6]]);
+        var target = new OsdMesh([[0, 0, 0.0005], [1, 0, 0.0005], [0, 1, 0.0005]], [[0, 1, 2]]);
+
+        byte[] source = OsdMeshWriter.Encode(striped, pose, "The CAM", red, default,
+            [red, red, blue, blue, red, red], writeWire: false);
+        OsdExchange.Read(source, default, out int sourceMatrix);
+        var split = OsdSurfaceColors.Transfer(source, MachineTools.NextRecord(source, sourceMatrix),
+            target, 0.002, default);
+        byte[] encoded = OsdMeshWriter.Encode(split.Mesh, pose, "The CAM", red, default,
+            split.Colors, writeWire: false);
+        var roundTrip = OsdMesh.Decode(encoded, placed: false, default);
+        double totalArea = 0, blueArea = 0;
+        for (int i = 0; i < roundTrip.Triangles.Length; i++)
+        {
+            int[] triangle = roundTrip.Triangles[i];
+            double[] a = roundTrip.Vertices[triangle[0]], b = roundTrip.Vertices[triangle[1]],
+                c = roundTrip.Vertices[triangle[2]];
+            Assert.Equal((double)0.0005f, a[2]);
+            Assert.Equal(a[2], b[2]);
+            Assert.Equal(a[2], c[2]);
+            double area = ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2;
+            Assert.True(area > 0);
+            totalArea += area;
+            if (split.Colors[i].SequenceEqual(blue)) blueArea += area;
+        }
+        Assert.Equal(0.5, totalArea, 7);
+        Assert.Equal(0.0079, blueArea, 7);
+
+        var overlapping = new OsdMesh(target.Vertices, [[0, 1, 2], [0, 1, 2]]);
+        byte[] conflicting = OsdMeshWriter.Encode(overlapping, pose, "The CAM", red, default,
+            [red, blue], writeWire: false);
+        OsdExchange.Read(conflicting, default, out int conflictingMatrix);
+        var error = Assert.Throws<ModelContextProtocol.McpException>(() => OsdSurfaceColors.Transfer(
+            conflicting, MachineTools.NextRecord(conflicting, conflictingMatrix), target, 0.002, default));
+        Assert.Contains("OSD_SURFACE_COLOR_AMBIGUOUS triangleIndex=0", error.Message);
+    }
+
+    [Fact]
+    public async Task OverridesOneAmbiguousInputTriangleAndKeepsAutomaticColorForTheOther()
+    {
+        double[] pose = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        double[] red = [1, 0, 0], blue = [0, 0, 1], green = [0, 1, 0];
+        double[][] vertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [2, 0, 0], [3, 0, 0], [2, 1, 0]];
+        var sourceMesh = new OsdMesh(vertices, [[0, 1, 2], [0, 1, 2], [3, 4, 5]]);
+        var inputMesh = new OsdMesh(vertices, [[0, 1, 2], [3, 4, 5]]);
+        byte[] source = OsdMeshWriter.Encode(sourceMesh, pose, "The CAM", red, default,
+            [red, blue, red], writeWire: false);
+        byte[] sc = OsdScContainer.Encode(inputMesh, default);
+        string directory = Directory.CreateTempSubdirectory("osd-color-overrides-").FullName;
+        string? published = null;
+        try
+        {
+            string target = Path.Combine(directory, "source.osd");
+            string replacement = Path.Combine(directory, "replacement.sc");
+            await File.WriteAllBytesAsync(target, source);
+            await File.WriteAllBytesAsync(replacement, sc);
+            var manual = new OsdTools.SurfaceColorOverride(0, green);
+            Task<string> Replace(OsdTools.SurfaceColorOverride?[]? overrides = null, double[][]? colors = null) =>
+                OsdTools.ReplaceSurface(target, OsdTools.Hash(source), replacement, OsdTools.Hash(sc),
+                    "osd-local", "mm", triangleColors: colors, colorOverrides: overrides);
+            Assert.Contains("OSD_SURFACE_COLOR_AMBIGUOUS triangleIndex=0",
+                (await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Replace())).Message);
+            Assert.Contains("Specify either",
+                (await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Replace([manual], [green, red]))).Message);
+            Assert.Contains("duplicate triangleIndex",
+                (await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Replace([manual, manual]))).Message);
+            Assert.Contains("outside the input mesh",
+                (await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Replace([new(2, green)]))).Message);
+            Assert.Contains("components between 0 and 1",
+                (await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Replace([new(0, [0, 2, 0])]))).Message);
+
+            using var json = JsonDocument.Parse(await Replace([manual]));
+            published = json.RootElement.GetProperty("path").GetString()!;
+            Assert.Equal(1, json.RootElement.GetProperty("colorOverridesApplied").GetInt32());
+            byte[] result = await File.ReadAllBytesAsync(published);
+            OsdExchange.Read(result, default, out int matrix);
+            var facetColors = new List<(float R, float G, float B)>();
+            (float R, float G, float B) color = default;
+            for (int i = MachineTools.NextRecord(result, matrix); i < result.Length;
+                 i = MachineTools.NextRecord(result, i))
+            {
+                if (result[i] == 4)
+                    color = (BinaryPrimitives.ReadSingleLittleEndian(result.AsSpan(i + 1)),
+                        BinaryPrimitives.ReadSingleLittleEndian(result.AsSpan(i + 5)),
+                        BinaryPrimitives.ReadSingleLittleEndian(result.AsSpan(i + 9)));
+                if (result[i] == 2) facetColors.Add(color);
+            }
+            Assert.Equal(new[] { (0f, 1f, 0f), (1f, 0f, 0f) }, facetColors);
         }
         finally
         {

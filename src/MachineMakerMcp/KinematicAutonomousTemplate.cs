@@ -16,22 +16,27 @@ internal static partial class KinematicStandard
     }
 
     private static bool IsTemplateProfile(JsonElement profile) =>
+        IsProfileKind(profile, AutonomousTemplateSchema);
+
+    private static bool IsProfileKind(JsonElement profile, string kind) =>
         profile.ValueKind == JsonValueKind.Object &&
         profile.TryGetProperty("schema", out var schema) &&
         schema.ValueKind == JsonValueKind.String &&
-        schema.GetString() == AutonomousTemplateSchema;
+        schema.GetString() == kind;
 
-    private static JsonObject ReadTemplateProfile(JsonElement profile, string selection, string family)
+    private static JsonObject ReadTemplateProfile(JsonElement profile, string selection, string family, out JsonElement? robotInput)
     {
-        if (!profile.TryGetProperty("selection", out var bound) || bound.ValueKind != JsonValueKind.String ||
+        if (IsTemplateHierarchy(profile)) return ResolveTemplateHierarchy(profile, selection, family, out robotInput);
+        if (!IsTemplateProfile(profile) || !profile.TryGetProperty("selection", out var bound) || bound.ValueKind != JsonValueKind.String ||
             bound.GetString() != selection ||
             !profile.TryGetProperty("definition", out var definition) || definition.ValueKind != JsonValueKind.Object ||
             !definition.TryGetProperty("group", out var group) || group.ValueKind != JsonValueKind.String ||
-            group.GetString() != family)
+            (family != "Generic" && group.GetString() != family))
             throw new McpException("Expected a templateProfile snapshot for " + selection + ".");
 
         if (KinematicTree.Parse(definition).Nodes.Any(node => node.Image != null))
             throw new McpException("Supply image bindings explicitly in setup.nodes, outside the template profile.");
+        robotInput = profile.TryGetProperty("robotInput", out var commands) && commands.ValueKind != JsonValueKind.Null ? commands : null;
         return JsonNode.Parse(definition.GetRawText())!.AsObject();
     }
 
@@ -46,8 +51,21 @@ internal static partial class KinematicStandard
                 throw new McpException("Invalid field in autonomous template setup: " + field.Name);
             if (field.Name == "nodes")
                 MergeTemplateNodes(definition["nodes"]!.AsArray(), field.Value);
-            else
+            else if (field.Name != "dimensionOverrides")
                 definition[field.Name] = JsonNode.Parse(field.Value.GetRawText());
+        }
+        if (overlay.TryGetProperty("dimensionOverrides", out var dimensions))
+        {
+            if (fields.Contains("machineDimensions"))
+                throw new McpException("Supply either machineDimensions or dimensionOverrides in an autonomous template layer.");
+            if (definition["machineDimensions"] is not JsonObject target)
+            {
+                target = new JsonObject();
+                definition["machineDimensions"] = target;
+            }
+            var dimensionInput = JsonSerializer.SerializeToElement(new { machineDimensions = dimensions });
+            foreach (var (name, value) in KinematicDimensions.Parse(dimensionInput))
+                target[name] = value;
         }
     }
 

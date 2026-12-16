@@ -32,8 +32,18 @@ internal static partial class ArchiveGraph
         return JsonSerializer.SerializeToElement(source);
     }
 
+    // Keep the editor graph parametric. The independent scheme must carry
+    // channel references and the actual side of the axial holders explicitly.
+    internal static JsonElement ExportDefinition(JsonElement definition, out bool explicitSwiss)
+    {
+        var native = SchemeInput(definition, out var subAxial);
+        explicitSwiss = subAxial || definition.TryGetProperty("swiss", out _) &&
+            definition.TryGetProperty("submachines", out _);
+        return explicitSwiss ? ProjectSwissScheme(definition) : KinematicRobotLayout.DrivenFromArchive(native);
+    }
+
     internal static async Task<Built> Build(JsonElement definition, bool generateCh, CancellationToken token,
-        bool includeScheme = false, JsonElement? archivePose = null)
+        bool includeScheme = false, JsonElement? archivePose = null, bool rotaryDriver = false)
     {
         var tree = KinematicTree.ForPreview(SchemeInput(definition, out var subAxial), out var xml);
         if (tree.Nodes.Length == 0 || tree.Nodes.Length > 512) throw new McpException("MMM_NODE_COUNT");
@@ -44,14 +54,17 @@ internal static partial class ArchiveGraph
         var authored = tree;
         bool linked = includeScheme && projection == null && !tree.NativeSwiss && tree.Group != "Robot" &&
             tree.Nodes.Any(n => n.Drive != null);
+        var recipe = new ArchiveSource(definition) { FixedPose = archivePose };
+        if (rotaryDriver && !linked)
+            throw new McpException("MMM_ROTARY_DRIVER: use includeScheme and a driven tree without archivePose");
         if (linked)
         {
             tree = KinematicDriveExport.Expand(tree);
+            if (rotaryDriver) tree = AddRotaryDrivers(tree, recipe);
             if (tree.Nodes.Length > 512) throw new McpException("MMM_NODE_COUNT");
         }
         var nativeDrives = linked ? LinkedArchiveDrives(tree) :
             projection == null ? NativeArchiveDrives(tree) : new Dictionary<string, KinematicNode>();
-        var recipe = new ArchiveSource(definition) { FixedPose = archivePose };
         var parts = tree.Nodes.Where(n => n.Kind is not ("tool" or "workpiece")).ToArray();
         Unit owner = (tree.NativeSwiss ? "Swiss" : tree.Group) switch
         {

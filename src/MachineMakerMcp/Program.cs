@@ -73,9 +73,9 @@ builder.Services.AddMcpServer(options =>
         "Для автономной работы с OSD начните с inspect_osd_mesh и inspect_osd_snaps. " +
         "Файл команды ImportGeometries импортируйте через import_geometries_manifest. Несколько OSD с размещениями объединяет group_osd. " +
         "Создавайте .mmm через create_mmm_mechanism, сборку .mma через create_mma_project. Для чтения механизма начните с inspect_mmm_mechanism. " +
-        "Для независимых B1/B2 используйте явное дерево generate_split_swiss_layout и includeScheme=true. Вызов rebuild_archive_mechanism меняет оси и machineSettings сразу в новом архиве и XML. Изменения осей из копии редактора переносит merge_archive_axis_edits. " +
+        "Для независимых B1/B2 используйте явное дерево generate_split_swiss_layout и includeScheme=true. Вызов rebuild_archive_mechanism меняет оси и machineSettings сразу в новом архиве и XML. Изменения осей и отдельных полей settings из копии переносит merge_archive_axis_edits. Список полей и соответствие архиву даёт list_machine_settings. " +
         "Шаблон с деревом от inspect_standard_template передавайте в parentProfile. Для Heavy Duty и Palletizing используйте generate_specialized_robot_layout. " +
-        "Команды preview_archive_kinematics и export_archive_scheme работают в системе одного механизма. archivePose фиксирует все оси в редакторе для сложных приводов. " +
+        "Команды preview_archive_kinematics и export_archive_scheme работают в системе одного механизма. archivePose фиксирует все оси в редакторе. Для привода вращения от линейной оси можно явно включить rotaryDriver с пересчётом 1° в редакторе на 1 мм команды. " +
         "Исходное определение из архивов MCP восстанавливает reopen_archive_definition. После сохранения Swiss из .mma в XML через MM19 примените restore_swiss_archive_settings для возврата утраченных параметров осей. " +
         "Форматы контроллеров описаны в inspect_robot_controller_formats. Для поиска по настроенному HTTP-каталогу PLM используйте search_plm_postprocessors. " +
         "Проверьте schemeOnly, чтобы сохранить отдельно параметры исходной XML-схемы. Для встроенной компоновки выберите autonomousId из inspect_standard_template. " +

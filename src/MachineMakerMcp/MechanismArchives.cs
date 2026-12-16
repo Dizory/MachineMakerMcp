@@ -32,16 +32,18 @@ public static partial class OsdTools
     [McpServerTool(Name = "create_mmm_mechanism", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Создать .mmm v2 из definition. includeScheme добавляет XML механизма и выдаёт отдельный ZIP с моделями. archivePose={A:30} фиксирует все оси в редакторе для сложных приводов, движение сохраняется в MCP. Поля schemeOnly относятся к XML-схеме.")]
     public static async Task<string> CreateMmmMechanism(JsonElement definition, CancellationToken cancellationToken,
-        bool generateCh = false, bool includeScheme = false, JsonElement? archivePose = null) =>
-        AssemblyArchive.WriteNew(await ArchiveGraph.Build(definition, generateCh, cancellationToken, includeScheme, archivePose),
+        bool generateCh = false, bool includeScheme = false, JsonElement? archivePose = null,
+        [Description("При includeScheme дать линейной оси с поворотными ведомыми звеньями служебный поворотный привод. В редакторе 1° соответствует 1 мм команды. XML остаётся линейным.")] bool rotaryDriver = false) =>
+        AssemblyArchive.WriteNew(await ArchiveGraph.Build(definition, generateCh, cancellationToken, includeScheme, archivePose, rotaryDriver),
             true, cancellationToken);
 
     [McpServerTool(Name = "create_mma_project", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Создать .mma v2 из definition и/или mechanisms=[{path,sha256,placement?}] .mmm v2. placement — локальная матрица 4×4 по строкам. Для сборки только из файлов задайте name. includeScheme сохраняет XML для definition и выдаёт ZIP. Для независимых B1/B2 задайте явное дерево Swiss. archivePose={A:30} фиксирует все оси сложного привода в редакторе, движение сохраняется в MCP.")]
     public static Task<string> CreateMmaProject(CancellationToken cancellationToken, JsonElement? definition = null,
         JsonElement? mechanisms = null, string? name = null, bool generateCh = false, bool includeScheme = false,
-        JsonElement? archivePose = null) =>
-        AssemblyArchive.Assemble(definition, mechanisms, name, generateCh, cancellationToken, includeScheme, archivePose);
+        JsonElement? archivePose = null,
+        [Description("При includeScheme дать линейной оси с поворотными ведомыми звеньями служебный поворотный привод. В редакторе 1° соответствует 1 мм команды. XML остаётся линейным.")] bool rotaryDriver = false) =>
+        AssemblyArchive.Assemble(definition, mechanisms, name, generateCh, cancellationToken, includeScheme, archivePose, rotaryDriver);
 
     [McpServerTool(Name = "export_mmm_mechanism", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Сохранить отдельный механизм из .mma в новый библиотечный .mmm. Индекс с нуля, внешние межмеханизмовые соединения отсоединяются.")]
@@ -61,6 +63,10 @@ internal sealed partial class AssemblyArchive
     internal static string WriteNew(ArchiveGraph.Built built, bool mechanism, CancellationToken token, int version = 2)
     {
         var (root, assets, schemeOnly, _) = built;
+        // Imported mechanisms can be deeper than the ones we generate here.
+        // Check the final container, including the two extra assembly levels.
+        if (version == 2 && root.Descendants().Any(n => n.Ancestors().Take(64).Count() >= 64))
+            throw Error("READER_DEPTH: the editor permits a graph depth of 64");
         var parts = mechanism ? [root] : Child(root, "Mechanisms")!.Elements().ToArray();
         string title = Child(root, mechanism ? "Caption" : "Name")?.Value ?? "";
         string? guid = Child(root, mechanism ? "GUID" : "Guid")?.Value;
@@ -142,6 +148,8 @@ internal sealed partial class AssemblyArchive
                 assets = assets.Count,
                 schemeOnly,
                 scheme = built.Sources.GetValueOrDefault(0)?.Draft,
+                rotaryDrivers = built.Sources.SelectMany(p => p.Value.RotaryDrivers.Select(d =>
+                    new { index = p.Key, d.Address, d.Slide, d.DriverId, editorUnit = "deg", schemeUnit = "mm" })).ToArray(),
                 fixedPoses = built.Sources.Where(p => p.Value.FixedPose.HasValue)
                     .Select(p => new { index = p.Key, positions = p.Value.FixedPose, editorMotion = false }).ToArray(),
                 archiveVerified = true,
@@ -207,9 +215,10 @@ internal sealed partial class AssemblyArchive
     }
 
     internal static async Task<string> Assemble(JsonElement? definition, JsonElement? mechanisms, string? name,
-        bool generateCh, CancellationToken token, bool includeScheme = false, JsonElement? archivePose = null)
+        bool generateCh, CancellationToken token, bool includeScheme = false, JsonElement? archivePose = null,
+        bool rotaryDriver = false)
     {
-        if (definition == null && (includeScheme || archivePose.HasValue)) throw Error("DEFINITION_REQUIRED");
+        if (definition == null && (includeScheme || archivePose.HasValue || rotaryDriver)) throw Error("DEFINITION_REQUIRED");
         var parts = new List<XElement>();
         var assets = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         string[] schemeOnly = [];
@@ -239,7 +248,7 @@ internal sealed partial class AssemblyArchive
         }
         if (definition is { } input)
         {
-            var built = primary = await ArchiveGraph.Build(input, generateCh, token, includeScheme, archivePose);
+            var built = primary = await ArchiveGraph.Build(input, generateCh, token, includeScheme, archivePose, rotaryDriver);
             schemeOnly = built.SchemeOnly;
             name ??= Child(built.Root, "Caption")!.Value;
             budget -= built.Assets.Values.Sum(x => (long)x.Length);
@@ -279,7 +288,7 @@ internal sealed partial class AssemblyArchive
             schemeOnly = ApplyArchiveSettings(root, source, schemeOnly);
             if (!archivePose.HasValue)
             {
-                schemeOnly = ApplyArchiveChannels(root, source, schemeOnly);
+                schemeOnly = ApplyArchiveChannels(root, source, schemeOnly, includeScheme);
                 schemeOnly = ApplyArchiveMotion(root, primary!.Scheme!, source, schemeOnly);
             }
             schemeOnly = ApplyArchiveDecorations(root, primary!.Scheme!, source, schemeOnly);

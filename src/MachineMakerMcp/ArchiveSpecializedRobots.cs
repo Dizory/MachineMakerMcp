@@ -13,7 +13,34 @@ internal static partial class ArchiveGraph
             node.Id is ("Joint2_1" or "Joint2_2" or "HorizontalLock_J3" or "HorizontalLockYoke_J2"));
 
     internal static bool IsPalletizingExtraAxis(string id) =>
-        Regex.IsMatch(id, @"\AExtraAxis[1-9][0-9]*(?:Inverted)?\z", RegexOptions.CultureInvariant);
+        Regex.IsMatch(id, @"\AExtraAxis[1-9][0-9]*(?:Comp(?:Joint[1-4]|Yoke|Lock|E[1-9][0-9]*))?(?:Inverted)?\z", RegexOptions.CultureInvariant);
+
+    internal static bool IsPalletizingMainJoint(string? id) => id is "Joint1" or "Joint2" or "Joint3" or "Joint4";
+
+    internal static string? ExplicitPalletizingCompensation(string id, IReadOnlyDictionary<string, KinematicNode> nodes)
+    {
+        var match = Regex.Match(id, @"Comp(Joint[1-4]|Yoke|Lock|E[1-9][0-9]*)(?:Inverted)?\z", RegexOptions.CultureInvariant);
+        if (!match.Success) return null;
+        string source = match.Groups[1].Value;
+        if (source == "Yoke") return "HorizontalLockYoke_J2";
+        if (source == "Lock") return "HorizontalLock_J3";
+        if (IsPalletizingMainJoint(source)) return source;
+        string prefix = "ExtraAxis" + source[1..];
+        var candidates = nodes.Keys.Where(key => IsPalletizingExtraAxis(key) &&
+            (key == prefix || key.StartsWith(prefix + "Comp", StringComparison.Ordinal) || key == prefix + "Inverted")).ToArray();
+        if (candidates.Length != 1)
+            throw new McpException("MMM_SPECIALIZED_ROBOT_STRUCTURE: unresolved compensation source for " + id);
+        return candidates[0];
+    }
+
+    internal static string? PalletizingCompensation(KinematicNode extra, IReadOnlyDictionary<string, KinematicNode> nodes)
+    {
+        if (ExplicitPalletizingCompensation(extra.Id, nodes) is { } explicitSource) return explicitSource;
+        string? ancestor = extra.Parent;
+        while (ancestor != null && IsPalletizingExtraAxis(ancestor))
+            ancestor = nodes[ancestor].Parent;
+        return IsPalletizingMainJoint(ancestor) ? ancestor : null;
+    }
 
     private static Robot? SpecializedRobot(KinematicNode[] parts)
     {
@@ -49,14 +76,23 @@ internal static partial class ArchiveGraph
         {
             Require("HorizontalLockYoke_J2", "rotary", "Joint2");
             Require("HorizontalLock_J3", "rotary", "Joint3");
+            var preceding = new HashSet<string>(StringComparer.Ordinal);
             foreach (var extra in extras)
             {
                 Require(extra.Id, "rotary", extra.Parent);
-                if (extra.Parent is not ("RobotBase" or "Joint1" or "Joint2" or "Joint3" or "Joint4") ||
-                    (extra.Parent == "RobotBase") == (extra.Address == "Aux" + extra.Id) ||
-                    extra.Parent == "RobotBase" && extra.Id.EndsWith("Inverted", StringComparison.Ordinal) ||
-                    extra.Parent != "RobotBase" && extra.Direction.Zip(nodes[extra.Parent!].Direction, (a, b) => a * b).Sum() < 1 - 1e-10)
+                string? parent = extra.Parent;
+                if (parent == null || !nodes.ContainsKey(parent) ||
+                    parent is not ("RobotBase" or "Joint1" or "Joint2" or "Joint3" or "Joint4" or
+                        "HorizontalLockYoke_J2" or "HorizontalLock_J3") && !IsPalletizingExtraAxis(parent))
                     throw new McpException("MMM_SPECIALIZED_ROBOT_STRUCTURE: " + extra.Id);
+                string? compensation = PalletizingCompensation(extra, nodes);
+                if (compensation != null && IsPalletizingExtraAxis(compensation) && !preceding.Contains(compensation) ||
+                    (compensation != null) != (extra.Address == "Aux" + extra.Id) ||
+                    compensation == null && extra.Id.EndsWith("Inverted", StringComparison.Ordinal) ||
+                    compensation == parent && IsPalletizingMainJoint(parent) &&
+                    extra.Direction.Zip(nodes[parent].Direction, (a, b) => a * b).Sum() < 1 - 1e-10)
+                    throw new McpException("MMM_SPECIALIZED_ROBOT_STRUCTURE: " + extra.Id);
+                preceding.Add(extra.Id);
             }
             return new ArchivedPalletizing();
         }
@@ -115,6 +151,7 @@ internal static partial class ArchiveGraph
         {
             palletizing.HorizontalLock_J3 = firstPart;
             palletizing.HorizontalLockYoke_J2 = secondPart;
+            var sourceNodes = tree.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
             foreach (var extra in tree.Nodes.Where(node => IsPalletizingExtraAxis(node.Id)))
             {
                 var part = nodes[extra.Id];
@@ -126,7 +163,7 @@ internal static partial class ArchiveGraph
                     root.ConnectionPlaces.Add(socket);
                     part.Location = new(KinematicPoses.Multiply(mounting.Location.Values, part.Location.Values));
                 }
-                else part.AxisParameters = null;
+                if (PalletizingCompensation(extra, sourceNodes) != null) part.AxisParameters = null;
                 if (part.AxisParameters != null) part.AxisParameters.Id = owner.Nodes.Count;
                 owner.Nodes.Add(part);
                 palletizing.ExtraAxes.Add(new()
@@ -134,7 +171,8 @@ internal static partial class ArchiveGraph
                     Node = part,
                     AttachedToNode = parent,
                     InvertDirection = extra.Id.EndsWith("Inverted", StringComparison.Ordinal),
-                    CompensationNode = parent == root ? null : parent
+                    CompensationNode = ExplicitPalletizingCompensation(extra.Id, sourceNodes) is { } source ? nodes[source] :
+                        PalletizingCompensation(extra, sourceNodes) == extra.Parent ? parent : null
                 });
             }
         }

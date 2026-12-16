@@ -8,7 +8,7 @@ using Flips = MachineMakerMcp.RobotControllerConfigurationCodec.Flips;
 namespace MachineMakerMcp;
 
 [McpServerToolType]
-public static class RobotConfigurationTemplates
+public static partial class RobotConfigurationTemplates
 {
     [McpServerTool(Name = "map_robot_controller_configuration_template", ReadOnly = true, Idempotent = true),
      Description("Читать и строить конфигурацию неизвестного контроллера по наблюдаемым JSON-шаблонам ветвей с именованными полями.")]

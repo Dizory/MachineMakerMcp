@@ -92,7 +92,7 @@ internal sealed partial class AssemblyArchive
                     schema = "mm.mechanism-tree/1", sourceSha256 = digest, mechanismType = type,
                     sourceNames = recovered.Nodes.ToDictionary(n => n.Id, n => n.Id),
                     draftArguments = new { definition = driven },
-                    archiveArguments = new { definition = authored, includeScheme = true },
+                    archiveArguments = new { definition = authored, includeScheme = true, rotaryDriver = source.RotaryDrivers.Length > 0 },
                     projection = "authoredMechanism", nativeMetadataPreserved = false, editorVerified = false
                 }, Json);
             }
