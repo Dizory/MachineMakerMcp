@@ -17,7 +17,7 @@ public static partial class OsdTools
         JsonSerializer.Serialize(KinematicLatheLayouts.Generate(layout, settings), JsonSerializerOptions.Web);
 }
 
-internal static class KinematicLatheLayouts
+internal static partial class KinematicLatheLayouts
 {
     private const string Prefix = "LatheMillingMachine_";
     private sealed record Layout(string Id, string Caption, bool HasY = false, bool HasQuill = false,
@@ -65,6 +65,12 @@ internal static class KinematicLatheLayouts
 
         var layout = Layouts.SingleOrDefault(item => item.Id == layoutId) ??
             throw new McpException("KINEMATIC_LATHE_LAYOUT: " + layoutId);
+        var definition = BuildLayout(layout, settings);
+        return new { schema, layout, definition, notes = Notes };
+    }
+
+    private static JsonElement BuildLayout(Layout layout, JsonElement? settings)
+    {
         var fields = KinematicTree.Fields(settings ?? JsonSerializer.SerializeToElement(new { }), "settings",
             "name", "axes", "origins", "rotations", "turrets", "toolChange");
         string name = KinematicTree.ReadText(fields["name"], "settings.name", layout.Caption);
@@ -100,7 +106,7 @@ internal static class KinematicLatheLayouts
             : fields["toolChange"];
         var definition = JsonSerializer.SerializeToElement(new { name, group = "MillTurn", nodes, submachines, toolChange });
         _ = KinematicTree.ForPreview(definition);
-        return new { schema, layout, definition, notes = Notes };
+        return definition;
 
         void AddTurret(string suffix, int channel, double[] mountOrigin)
         {

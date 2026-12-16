@@ -100,6 +100,32 @@ internal static partial class KinematicClones
         state?.Add(axisCopies.SelectMany(copy => copy.Values));
     }
 
+    // Explicit alternative to keeping an offset in the donor frame. With no child or
+    // frame references, R * F * p is unchanged when F is carried by the local OSD.
+    internal static double[] DetachImageFrame(XElement source, JsonElement count)
+    {
+        if (count.ValueKind != JsonValueKind.Number || !count.TryGetInt32(out int copies) || copies < 1 ||
+            !CanLink(source) || source.Elements("ImageFile").ToArray() is not [var file] ||
+            string.IsNullOrEmpty(Value(file)) || source.Elements("Matrix").ToArray() is not [var frame] ||
+            !frame.HasElements || source.Elements().Any(e => e.Name.LocalName is not
+                ("Matrix" or "ImageFile" or "AxisType" or "VisualProperties")) ||
+            source.Descendants().Any(e => Id(e) == "VisMatrix") ||
+            source.Attributes().Any(a => a.Name.LocalName is not ("ID" or "Caption" or "Type" or "Enabled")))
+            throw Error("bakeFrame needs a fixed visual leaf with a local image, a literal frame and count > 0");
+        string[] order = ["TRotateX", "TRotateY", "TRotateZ", "TTranslateX", "TTranslateY", "TTranslateZ"];
+        int last = -1;
+        foreach (var transform in frame.Elements())
+        {
+            int index = Array.IndexOf(order, KinematicTemplateEditor.Type(transform));
+            if (index <= last || transform.Attribute("Enabled")?.Value.Equals("False", StringComparison.OrdinalIgnoreCase) == true)
+                throw Error("bakeFrame requires explicit XYZ rotations followed by XYZ translations");
+            last = index;
+        }
+        var delta = Matrix(source);
+        frame.Remove();
+        return delta;
+    }
+
     // The generic MM19 loader recognizes linked TMachineAxis siblings by donor ID.
     // It recreates them about parent Z at the origin, regardless of the stored matrices.
     internal static void Linked(XElement schema, XElement source, JsonElement count, HashSet<string> retired)

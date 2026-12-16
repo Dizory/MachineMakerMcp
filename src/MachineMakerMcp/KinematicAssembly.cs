@@ -61,7 +61,7 @@ internal static class KinematicAssembly
         return values.Count == 0 ? null : values;
     }
 
-    private static bool IsRobot(XElement machine)
+    internal static bool IsRobot(XElement machine)
     {
         if (Child(machine, "Group") is { } group)
             return (string?)group.Attribute("DefaultValue") == "Robot";

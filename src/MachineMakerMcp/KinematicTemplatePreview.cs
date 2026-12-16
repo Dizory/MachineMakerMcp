@@ -82,6 +82,7 @@ public static partial class OsdTools
             {
                 plan.Name, plan.Group, scope = "xmlNodeFrames", units = "mm", angleUnits = "deg",
                 matrixLayout = "rowMajor", vectorConvention = "column", axisPositions = commands,
+                bakedImageFrames = plan.Transforms,
                 nodes = result, addedDrives = new { plan.RequiresExternalCoordination, plan.NonlinearDrives }
             };
         }
@@ -193,8 +194,9 @@ public static partial class OsdTools
                     string? type = TemplateXmlType(item);
                     if (type is not ("TRotateX" or "TRotateY" or "TRotateZ" or "TTranslateX" or "TTranslateY" or "TTranslateZ"))
                         throw PreviewError("unsupported transform at " + path);
-                    var vector = type.StartsWith("TRotate", StringComparison.Ordinal) ? pose.Rotation : pose.Origin;
-                    vector[type[^1] - 'X'] += Literal(item);
+                    bool translation = type.StartsWith("TTranslate", StringComparison.Ordinal);
+                    var vector = translation ? pose.Origin : pose.Rotation;
+                    vector[type[^1] - 'X'] += Literal(item, matrixTranslation: translation);
                 }
             }
             if (mount != null)
@@ -226,10 +228,12 @@ public static partial class OsdTools
         private double Number(XElement source, string key, double fallback) =>
             Child(source, key) is { } field ? Literal(field) : fallback;
 
-        private double Literal(XElement field)
+        private double Literal(XElement field, bool matrixTranslation = false)
         {
             string value = Scalar(field);
             if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double result) && double.IsFinite(result))
+                return result;
+            if (matrixTranslation && KinematicDimensions.TryReadMatrixLink(machine, value, out result))
                 return result;
             if (value.Contains("[MachineDimensions.", StringComparison.Ordinal))
                 return KinematicDimensions.Evaluate(value, dimensions);

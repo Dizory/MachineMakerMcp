@@ -82,6 +82,7 @@ public static partial class OsdTools
                     .Reverse().Select(KinematicCollisions.Id)) : null,
                 clonedBy = (string?)n.Attribute("IsClonedByNode"),
                 visibleWithTool = (string?)n.Element("VisualProperties")?.Element("Visible")?.Attribute("VisToolHolderID"),
+                visualRotationTarget = RobotVisualRotationTarget(machine, schema, n),
                 applications = n.Elements().FirstOrDefault(e => KinematicCollisions.Id(e) == "SupportedToolTypes")?.Elements()
                     .Where(e => bool.TryParse((string?)e.Attribute("DefaultValue"), out bool active) && active)
                     .Select(KinematicCollisions.Id).ToArray(),

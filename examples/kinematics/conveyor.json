@@ -1,0 +1,23 @@
+{
+  "version":1,
+  "sections":[
+    {"id":"s1","name":"Belt","inletId":"in1","outletId":"out1","kind":"straightBelt",
+     "start":{"position":[0,0,800],"rotation":[0,0,0,1]},"length":2000,"width":400,
+     "radius":1000,"sweepDegrees":90,"rise":400,"transitionLength":200,"rollerDiameter":50,"rollerPitch":75},
+    {"id":"s2","name":"Rollers","inletId":"in2","outletId":"out2","kind":"roller",
+     "start":{"position":[0,2000,800],"rotation":[0,0,0,1]},"length":600,"width":400,
+     "radius":1000,"sweepDegrees":90,"rise":400,"transitionLength":200,"rollerDiameter":50,"rollerPitch":75}
+  ],
+  "connections":[{"id":"c1","fromSectionId":"s1","fromPortId":"out1","toSectionId":"s2","toPortId":"in2"}],
+  "drives":[
+    {"id":"d1","name":"Drive 1","workingSpeed":200,"speedLimit":200,"acceleration":500,"deceleration":500},
+    {"id":"d2","name":"Drive 2","workingSpeed":200,"speedLimit":200,"acceleration":500,"deceleration":500}
+  ],
+  "zones":[
+    {"id":"z1","name":"Zone 1","sectionId":"s1","driveId":"d1","sensorId":"","start":0,"end":2000,
+     "stopPosition":1800,"gap":10,"mode":"feed","releaseEnabled":true},
+    {"id":"z2","name":"Zone 2","sectionId":"s2","driveId":"d2","sensorId":"","start":0,"end":600,
+     "stopPosition":500,"gap":10,"mode":"feed","releaseEnabled":true}
+  ],
+  "sensors":[],"stations":[],"sources":[],"sinks":[]
+}
