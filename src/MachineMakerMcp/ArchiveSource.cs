@@ -29,6 +29,8 @@ internal sealed class ArchiveSource
     internal byte[]? CompiledScheme { get; set; }
     internal JsonElement? Draft { get; set; }
     internal JsonElement? FixedPose { get; set; }
+    internal sealed record Driver(string Address, string Slide, string DriverId);
+    internal Driver[] RotaryDrivers { get; set; } = [];
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
     private static McpException Error(string code = "INVALID") => new("MMA_SOURCE_" + code);
     private readonly JsonObject definition;
@@ -98,7 +100,8 @@ internal sealed class ArchiveSource
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = "mm.definition/1", descriptionSha256, modelSetSha256, definition, bindings, schemeOnly = SchemeOnly,
-            schemeSha256 = CompiledScheme == null ? null : Digest(CompiledScheme), fixedPose = FixedPose
+            schemeSha256 = CompiledScheme == null ? null : Digest(CompiledScheme), fixedPose = FixedPose,
+            rotaryDrivers = RotaryDrivers
         });
         return bytes.Length <= Limit ? bytes : throw Error("SIZE");
     }
@@ -114,15 +117,19 @@ internal sealed class ArchiveSource
         var source = new ArchiveSource(envelope["definition"]!.AsObject(), false)
         {
             SchemeOnly = envelope["schemeOnly"]!.Deserialize<string[]>() ?? throw Error(),
-            FixedPose = envelope["fixedPose"]?.Deserialize<JsonElement>()
+            FixedPose = envelope["fixedPose"]?.Deserialize<JsonElement>(),
+            RotaryDrivers = envelope["rotaryDrivers"]?.Deserialize<Driver[]>() ?? []
         };
+        if (source.RotaryDrivers.Length > 512 || source.RotaryDrivers.Any(d => d == null ||
+            string.IsNullOrEmpty(d.Address) || string.IsNullOrEmpty(d.Slide) || string.IsNullOrEmpty(d.DriverId)) ||
+            source.RotaryDrivers.Length > 0 && source.FixedPose.HasValue) throw Error("ROTARY_DRIVER");
         if (envelope["schemeSha256"] is { } hash)
         {
             if (!files.TryGetValue(SchemeEntry(index), out var scheme) || hash.GetValue<string>() != Digest(scheme))
                 throw Error("SCHEME_CHANGED");
             source.CompiledScheme = scheme;
         }
-        else if (source.FixedPose.HasValue) throw Error("SCHEME_MISSING");
+        else if (source.FixedPose.HasValue || source.RotaryDrivers.Length > 0) throw Error("SCHEME_MISSING");
         var bindings = envelope["bindings"]!.AsObject();
         if (bindings.Count != source.images.Count) throw Error("BINDING");
         foreach (var (id, image) in source.images)
@@ -137,7 +144,12 @@ internal sealed class ArchiveSource
     {
         // ForPreview only parses image metadata. Never open a path from the archive.
         foreach (var image in images.Values) image["path"] = "placeholder.osd";
-        try { return KinematicTree.ForPreview(ArchiveGraph.SchemeInput(JsonSerializer.SerializeToElement(definition), out _)); }
+        try
+        {
+            var input = JsonSerializer.SerializeToElement(definition);
+            return KinematicTree.ForPreview(CompiledScheme != null ? ArchiveGraph.ExportDefinition(input, out _) :
+                KinematicRobotLayout.DrivenFromArchive(ArchiveGraph.SchemeInput(input, out _)));
+        }
         finally { foreach (var image in images.Values) image.Remove("path"); }
     }
 
@@ -212,16 +224,21 @@ internal sealed partial class AssemblyArchive
         try
         {
             var definition = ExtractSource(source, folder, token);
-            var draft = ArchiveGraph.SchemeInput(definition, out var subAxial);
+            var draft = KinematicRobotLayout.DrivenFromArchive(ArchiveGraph.SchemeInput(definition, out var subAxial));
+            bool explicitSwiss = false;
+            if (source.CompiledScheme != null && definition.TryGetProperty("swiss", out _))
+                draft = ArchiveGraph.ExportDefinition(definition, out explicitSwiss);
             _ = KinematicTree.ForPreview(draft);
             var assemblyOnly = new List<string>();
-            if (definition.TryGetProperty("swiss", out _) && definition.TryGetProperty("submachines", out _))
+            if (!explicitSwiss && definition.TryGetProperty("swiss", out _) && definition.TryGetProperty("submachines", out _))
                 assemblyOnly.Add("submachines");
-            if (subAxial) assemblyOnly.Add("swiss.axialSide");
+            if (!explicitSwiss && subAxial) assemblyOnly.Add("swiss.axialSide");
             return JsonSerializer.Serialize(new
             {
                 sourceSha256 = digest, index, mechanisms = count, scope = "mechanismDefinition",
-                definition, source.SchemeOnly, source.FixedPose, draftArguments = subAxial ? null : new { definition = draft },
+                definition, source.SchemeOnly, source.FixedPose, source.RotaryDrivers,
+                archiveProjection = explicitSwiss ? "SwissType2FBMachineToExplicitTree" : null,
+                draftArguments = subAxial && !explicitSwiss ? null : new { definition = draft },
                 assemblyOnly
             }, Json);
         }

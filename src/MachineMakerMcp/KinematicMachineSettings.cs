@@ -15,6 +15,7 @@ public static partial class OsdTools
     public static string ListMachineSettings() => JsonSerializer.Serialize(new
     {
         schema = "mm.machine-settings/1", groups = KinematicMachineSettings.Groups,
+        archiveFields = AssemblyArchive.SettingCoverage(),
         chucks = new { selector = "mechanism", choices = KinematicChuckSettings.Planes },
         coolants = new { minNumber = 1, maxNumber = 20, fields = KinematicMachineSettings.Tube }
     }, JsonSerializerOptions.Web);
@@ -275,24 +276,25 @@ internal static class KinematicMachineSettings
             var leaf = Resolve(root, field.XmlPath, false);
             if (leaf == null || leaf.HasElements || leaf.Attribute("DefaultValueExpression") != null ||
                 leaf.Attribute("DefaultValue") is not { } raw) continue;
-            object? value = field.Kind switch
-            {
-                "reference" when ValidReference(field.Key, raw.Value) => raw.Value,
-                "linearAxis" when !string.IsNullOrWhiteSpace(raw.Value) && raw.Value.Length <= 128 => raw.Value,
-                "boolean" when bool.TryParse(raw.Value, out var flag) => flag,
-                "integer" when int.TryParse(raw.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) => n,
-                "text" when !string.IsNullOrWhiteSpace(raw.Value) && raw.Value.Length <= 128 => raw.Value,
-                "enum" when field.Choices!.Contains(raw.Value) => raw.Value,
-                "angle" when double.TryParse(raw.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var angle)
-                    && angle is >= 0 and <= 180 => angle,
-                "positive" or "nonnegative" when double.TryParse(raw.Value, NumberStyles.Float, CultureInfo.InvariantCulture,
-                    out var d) && float.IsFinite((float)d) && (field.Kind == "positive" ? (float)d > 0 : d >= 0) => d,
-                _ => null
-            };
+            object? value = ParseScalar(field, raw.Value);
             if (value != null) result.Add(field.Key, value);
         }
         return result;
     }
+
+    internal static object? ParseScalar(Field field, string raw) => field.Kind switch
+    {
+        "reference" when ValidReference(field.Key, raw) => raw,
+        "linearAxis" or "text" when !string.IsNullOrWhiteSpace(raw) && raw.Length <= 128 => raw,
+        "boolean" when bool.TryParse(raw, out var flag) => flag,
+        "integer" when int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) => n,
+        "enum" when field.Choices!.Contains(raw) => raw,
+        "angle" when double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var angle)
+            && angle is >= 0 and <= 180 => angle,
+        "positive" or "nonnegative" when double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture,
+            out var d) && float.IsFinite((float)d) && (field.Kind == "positive" ? (float)d > 0 : d >= 0) => d,
+        _ => null
+    };
 
     private static XElement? Resolve(XElement root, string path, bool write)
     {

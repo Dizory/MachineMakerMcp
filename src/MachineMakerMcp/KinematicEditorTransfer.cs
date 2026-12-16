@@ -58,7 +58,8 @@ public static partial class OsdTools
 
     internal sealed record EditorAxisTransfer(List<Dictionary<string, object>> Axes, List<object> Diagnostics);
 
-    internal static EditorAxisTransfer BuildEditorAxisTransfer(XDocument original, XDocument edited, string[] addresses)
+    internal static EditorAxisTransfer BuildEditorAxisTransfer(XDocument original, XDocument edited, string[] addresses,
+        bool includeSelectedSettings = false)
     {
         var before = EditorTransferMachine(original);
         var after = EditorTransferMachine(edited);
@@ -84,7 +85,8 @@ public static partial class OsdTools
             });
         if (!SameEditorTree(beforeSchema, afterSchema))
             issues.Add(new { code = "EDITOR_SCHEMA_DIFFERENCES_IGNORED" });
-        issues.Add(new { code = "EDITOR_POSES_GEOMETRY_AND_OTHER_SETTINGS_NOT_TRANSFERRED" });
+        issues.Add(new { code = includeSelectedSettings ? "EDITOR_ONLY_SELECTED_FIELDS_TRANSFERRED" :
+            "EDITOR_POSES_GEOMETRY_AND_OTHER_SETTINGS_NOT_TRANSFERRED" });
 
         foreach (var address in addresses)
         {

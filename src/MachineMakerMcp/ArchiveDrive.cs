@@ -6,6 +6,82 @@ namespace MachineMakerMcp;
 
 internal static partial class ArchiveGraph
 {
+    // Keep the command separate from the physical slide. In MM19 only a rotary
+    // donor dispatches the same raw position to both kinds of joint. Neither
+    // the synthetic parent-free motion nor its angular units belong in SC XML.
+    private static KinematicTree AddRotaryDrivers(KinematicTree tree, ArchiveSource recipe)
+    {
+        var targets = tree.Nodes.Where(n => n.Kind == "rotary" && n.Drive != null)
+            .Select(n => n.Drive!.RootId).ToHashSet(StringComparer.Ordinal);
+        var masters = tree.Nodes.Where(n => n.Kind == "linear" && n.Drive == null && targets.Contains(n.Id)).ToArray();
+        if (masters.Length == 0) throw new McpException("MMM_ROTARY_DRIVER: no linear command with rotary followers");
+        var ids = tree.Nodes.Select(n => n.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var donors = new Dictionary<string, KinematicNode>(StringComparer.Ordinal);
+        int serial = 0;
+        foreach (var slide in masters)
+        {
+            string id;
+            do { id = "McpRotaryDriver" + (++serial).ToString(System.Globalization.CultureInfo.InvariantCulture); }
+            while (!ids.Add(id));
+            donors.Add(slide.Id, new KinematicNode(id, tree.Nodes[0].Id, "rotary", [0,0,0], [0,0,1],
+                slide.Address, slide.Min, slide.Max, slide.Home, slide.Design, slide.Control, slide.Channel, 0, null)
+            {
+                Unlimited = slide.Unlimited, Increment = slide.Increment, HasBrake = slide.HasBrake, ClampId = slide.ClampId
+            });
+        }
+        recipe.RotaryDrivers = masters.Select(m => new ArchiveSource.Driver(m.Address!, m.Id, donors[m.Id].Id)).ToArray();
+        var nodes = tree.Nodes.Select(n =>
+        {
+            if (n.Drive is { } drive && donors.TryGetValue(drive.RootId, out var donor))
+                return n with { Drive = drive with { RootId = donor.Id } };
+            if (!donors.TryGetValue(n.Id, out var master)) return n;
+            return n with
+            {
+                Address = null,
+                Drive = new KinematicDrive(master.Id, n.Scale, 0)
+                {
+                    RootId = master.Id, RootRatio = n.Scale, RootDesign = n.Design, RootHome = n.Home
+                }
+            };
+        });
+        return tree with { Nodes = [..nodes, ..donors.Values] };
+    }
+
+    // MachineCore dispatches motions by the kind of the master connection. The
+    // linear dispatcher ignores rotary followers, even when Scale is supplied.
+    private static Dictionary<string, KinematicNode> LinkedArchiveDrives(KinematicTree tree)
+    {
+        var byId = tree.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        var links = new Dictionary<string, KinematicNode>(StringComparer.Ordinal);
+        foreach (var node in tree.Nodes)
+        {
+            if (node.Drive is not { } drive) continue;
+            var master = byId[drive.RootId];
+            if (drive.Nonlinear || !double.IsFinite(drive.RootRatio) || master.Drive != null ||
+                master.Address == null || master.Kind == "linear" && node.Kind != "linear")
+                throw new McpException("MMM_LINKED_MOTION: " + node.Id +
+                    ". For a linear command with rotary followers use rotaryDriver=true (angular editor input) or archivePose.");
+            links.Add(node.Id, master);
+        }
+        return links;
+    }
+
+    private static void ApplyLinkedArchiveDrives(Unit owner, Dictionary<string, Part> nodes,
+        Dictionary<string, KinematicNode> links, KinematicTree tree)
+    {
+        foreach (var node in tree.Nodes)
+        {
+            if (!links.TryGetValue(node.Id, out var master)) continue;
+            Part donor = nodes[master.Id], follower = nodes[node.Id];
+            // Keep the follower's image and sockets. Only the motion command is shared.
+            follower.AxisParameters = new(master, donor.AxisParameters!.Id) { Scale = node.XmlScale };
+            if (!owner.m_ClonedNodes.TryGetValue(donor, out var followers))
+                owner.m_ClonedNodes.Add(donor, followers = []);
+            followers.Add(follower);
+            owner.Nodes.Remove(follower);
+        }
+    }
+
     private static Dictionary<string, KinematicNode> NativeArchiveDrives(KinematicTree tree)
     {
         var result = new Dictionary<string, KinematicNode>(StringComparer.Ordinal);

@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.ComponentModel;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
@@ -7,17 +9,25 @@ namespace MachineMakerMcp;
 
 public static partial class OsdTools
 {
+    public sealed record SurfaceColorOverride(int? TriangleIndex, double[]? Rgb);
+
     [McpServerTool(Name = "replace_osd_surface", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Заменить поверхность OSD сеткой из .sc, .osd или фасетного .step/.stp. Matrix, линии и Snap остаются в системе исходника. " +
         "frame задаёт систему входной сетки: osd-local или osd-placed. Для .sc и STEP подтвердите units=mm. Для STEP с несколькими телами задайте stepPartIndex с нуля. " +
-        "Единый явный цвет исходника переносится автоматически. Для смешанных или неявных цветов " +
-        "укажите triangleColors, по одному RGB на треугольник входной сетки.")]
+        "Цвета исходника переносятся автоматически. Для нескольких цветов используется геометрическое соответствие с colorToleranceMm (по умолчанию 0.001 мм). " +
+        "При однозначном покрытии новый треугольник может быть разрезан по границам цветов. Для ручного назначения используйте triangleColors для всей сетки или colorOverrides с элементами {triangleIndex,rgb} для отдельных входных треугольников.")]
     public static Task<string> ReplaceSurface(string path, string sourceSha256, string replacementPath,
         string replacementSha256, string frame, string? units = null, double[][]? triangleColors = null,
         int? stepPartIndex = null,
-        CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
+        CancellationToken cancellationToken = default, double? colorToleranceMm = null,
+        SurfaceColorOverride?[]? colorOverrides = null) => Run(cancellationToken, async () =>
     {
         if (frame is not ("osd-local" or "osd-placed")) throw new McpException("OSD_REPLACEMENT_FRAME");
+        if (triangleColors != null && colorOverrides != null)
+            throw new McpException("OSD_SURFACE_COLOR_OVERRIDES: Specify either triangleColors or colorOverrides.");
+        double colorTolerance = colorToleranceMm ?? OsdSurfaceColors.DefaultToleranceMm;
+        if (!(colorTolerance > 0) || !double.IsFinite(colorTolerance * colorTolerance))
+            throw new McpException("OSD_SURFACE_COLOR_TOLERANCE: Specify a positive finite tolerance in millimeters.");
         byte[] source = await Snapshot(path, sourceSha256, cancellationToken);
         var original = OsdExchange.Read(source, cancellationToken, out int matrixOffset);
         if (string.IsNullOrEmpty(replacementPath)) throw new McpException("OSD_PATH");
@@ -58,8 +68,13 @@ public static partial class OsdTools
             mesh = OsdMesh.Decode(replacement, frame == "osd-placed", cancellationToken);
             if (original.metadataOnly && mesh.Triangles.Length == 0 && triangleColors == null &&
                 OsdExchange.Read(replacement, cancellationToken, out _).metadataOnly)
-                return Result(source, original, "preserve-empty", cancellationToken, sourceSha256, original.snapCount);
+            {
+                ReadColorOverrides(colorOverrides, 0, cancellationToken);
+                return WithOverrideCount(Result(source, original, "preserve-empty", cancellationToken,
+                    sourceSha256, original.snapCount), 0);
+            }
         }
+        var overrides = ReadColorOverrides(colorOverrides, mesh.Triangles.Length, cancellationToken);
         if (mesh.Triangles.Length == 0) throw new McpException("OSD_NO_SURFACE");
         if (frame == "osd-placed")
         {
@@ -81,12 +96,15 @@ public static partial class OsdTools
             }
             mesh = new OsdMesh(vertices, mesh.Triangles);
         }
-        byte[] result = ReplaceSurfaceRecords(source, matrixOffset, original, mesh, triangleColors, cancellationToken);
-        return Result(result, "replace-surface", cancellationToken, sourceSha256, original.snapCount, rebuilt: true);
+        byte[] result = ReplaceSurfaceRecords(source, matrixOffset, original, mesh, triangleColors, overrides,
+            colorTolerance, cancellationToken);
+        return WithOverrideCount(Result(result, "replace-surface", cancellationToken,
+            sourceSha256, original.snapCount, rebuilt: true), overrides.Count);
     });
 
     private static byte[] ReplaceSurfaceRecords(byte[] source, int matrixOffset, OsdExchange.Summary original,
-        OsdMesh mesh, double[][]? triangleColors, CancellationToken token)
+        OsdMesh mesh, double[][]? triangleColors, IReadOnlyDictionary<int, double[]> overrides,
+        double colorTolerance, CancellationToken token)
     {
         int start = MachineTools.NextRecord(source, matrixOffset);
         using var output = new MemoryStream();
@@ -105,7 +123,7 @@ public static partial class OsdTools
             if (op == 4) colorOffset = i;
             if (op == 3 && mode >= 4)
             {
-                if (firstSurfaceColor < 0 && original.surfaceVertices > 0 && colorOffset >= 0 && !mixed)
+                if (firstSurfaceColor < 0 && original.surfaceVertices > 0 && colorOffset >= 0)
                     firstSurfaceColor = colorOffset;
                 if (firstSurfaceColor < 0 || colorOffset < 0 || !source.AsSpan(colorOffset, 13).SequenceEqual(
                         source.AsSpan(firstSurfaceColor, 13)))
@@ -119,12 +137,32 @@ public static partial class OsdTools
             i = end;
         }
 
-        if (triangleColors == null && (mixed || firstSurfaceColor < 0))
-            throw new McpException("OSD_SURFACE_COLORS_REQUIRED");
-        double[] rgb = triangleColors == null
-            ? [ReadCoordinate(source.AsSpan(firstSurfaceColor + 1)), ReadCoordinate(source.AsSpan(firstSurfaceColor + 5)),
-                ReadCoordinate(source.AsSpan(firstSurfaceColor + 9))]
-            : Gray;
+        double[] rgb = Gray;
+        if (triangleColors == null)
+        {
+            if (overrides.Count == mesh.Triangles.Length)
+            {
+                triangleColors = Enumerable.Range(0, mesh.Triangles.Length).Select(i => overrides[i]).ToArray();
+            }
+            else if (firstSurfaceColor < 0)
+            {
+                if (overrides.Count == 0) throw new McpException("OSD_SURFACE_COLORS_REQUIRED");
+                int missing = Enumerable.Range(0, mesh.Triangles.Length).First(i => !overrides.ContainsKey(i));
+                throw OsdSurfaceColors.Failure("UNMATCHED", missing);
+            }
+            else if (mixed)
+            {
+                (mesh, triangleColors) = OsdSurfaceColors.Transfer(source, start, mesh, colorTolerance, token, overrides);
+            }
+            else
+            {
+                rgb = [ReadCoordinate(source.AsSpan(firstSurfaceColor + 1)), ReadCoordinate(source.AsSpan(firstSurfaceColor + 5)),
+                    ReadCoordinate(source.AsSpan(firstSurfaceColor + 9))];
+                if (overrides.Count != 0)
+                    triangleColors = Enumerable.Range(0, mesh.Triangles.Length)
+                        .Select(i => overrides.TryGetValue(i, out var manual) ? manual : rgb).ToArray();
+            }
+        }
         byte[] encoded = OsdMeshWriter.Encode(mesh, original.matrixRowMajor, "The CAM", rgb, token, triangleColors, writeWire: false);
         OsdExchange.Read(encoded, token, out int replacementMatrix);
         // The replacement contains only a surface. Bounds also include the original wire.
@@ -147,6 +185,31 @@ public static partial class OsdTools
                     limits[index / 3][index % 3]);
         }
         return result;
+    }
+
+    private static Dictionary<int, double[]> ReadColorOverrides(SurfaceColorOverride?[]? entries, int triangles,
+        CancellationToken token)
+    {
+        var overrides = new Dictionary<int, double[]>();
+        if (entries == null) return overrides;
+        foreach (var entry in entries)
+        {
+            token.ThrowIfCancellationRequested();
+            if (entry?.TriangleIndex is not int index || (uint)index >= (uint)triangles)
+                throw new McpException("OSD_SURFACE_COLOR_OVERRIDES: triangleIndex is outside the input mesh.");
+            if (entry.Rgb is not { Length: 3 } rgb || rgb.Any(value => !double.IsFinite(value) || value is < 0 or > 1))
+                throw new McpException("OSD_SURFACE_COLOR_OVERRIDES: rgb must contain three finite components between 0 and 1.");
+            if (!overrides.TryAdd(index, rgb))
+                throw new McpException("OSD_SURFACE_COLOR_OVERRIDES: duplicate triangleIndex.");
+        }
+        return overrides;
+    }
+
+    private static JsonObject WithOverrideCount(object result, int count)
+    {
+        var json = JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web)!.AsObject();
+        json["colorOverridesApplied"] = count;
+        return json;
     }
 
     private static double ReadCoordinate(ReadOnlySpan<byte> raw) => BinaryPrimitives.ReadSingleLittleEndian(raw);

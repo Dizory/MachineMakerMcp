@@ -56,7 +56,11 @@ internal static partial class KinematicStandard
             id, selection = "template.standard", inspectBeforeExpansion = true, requiresInstalledDeclarations = true, autonomousId = AutonomousPrefix + id
         }).ToArray(),
         autonomousLayouts = Resources.Keys.Concat(MillingLayouts).Concat(Robots.Keys).Concat(RobotTcpWorker.ProfileIds)
+            .Concat(KinematicLatheLayouts.Ids).Append("AbstractMachine")
+            .Concat(KinematicBuiltin.SwissLayouts.Select(layout => AutonomousSwissPrefix + layout))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(id => AutonomousPrefix + id).ToArray(),
+        autonomousTemplateProfiles = new { schema = AutonomousTemplateSchema, input = "parentProfile", output = "templateProfile" },
+        autonomousTemplateHierarchy = new { schema = AutonomousHierarchySchema, input = "parentProfile", maxLayers = 16 },
         autonomousSettingsProfiles = new { schema = AutonomousSettingsSchema, input = "parentProfile", output = "settingsProfile" },
         standaloneRoutes = new
         {
@@ -66,7 +70,8 @@ internal static partial class KinematicStandard
             swiss = new
             {
                 tool = "inspect_standard_template", ids = KinematicBuiltin.SwissLayouts.Select(layout => "Swiss/" + layout),
-                result = "definition", runtimeBaseType = "SwissLathe2ChannelTemplate"
+                result = "definition", runtimeBaseType = "SwissLathe2ChannelTemplate",
+                explicitIds = KinematicBuiltin.SwissLayouts.Select(layout => AutonomousPrefix + AutonomousSwissPrefix + layout)
             }
         },
         standaloneRobotProfiles = StandaloneRobotProfiles(),
@@ -83,16 +88,16 @@ internal static partial class KinematicStandard
     internal static bool IsMillingLayout(string id) => MillingLayouts.Contains(id, StringComparer.Ordinal);
 
     internal static object Inspect(string id, bool expand = false, int offset = 0, int limit = 100,
-        string? name = null, JsonElement? setup = null, JsonElement? properties = null, JsonElement? parentProfile = null)
+        string? name = null, JsonElement? setup = null, JsonElement? properties = null, JsonElement? parentProfile = null, JsonElement? robotInput = null)
     {
         if (IsAutonomous(id))
         {
             if (expand || offset != 0)
                 throw new McpException("Autonomous layouts already return an explicit definition.");
-            return InspectAutonomous(id, name, setup, properties, parentProfile);
+            return InspectAutonomous(id, name, setup, properties, parentProfile, robotInput);
         }
-        if (name != null || setup.HasValue || properties.HasValue || parentProfile.HasValue)
-            throw new McpException("name, setup, properties and parentProfile require an Autonomous/ identifier.");
+        if (name != null || setup.HasValue || properties.HasValue || parentProfile.HasValue || robotInput.HasValue)
+            throw new McpException("name, setup, properties, parentProfile and robotInput require an Autonomous/ identifier.");
         if (KinematicBuiltin.IsId(id))
         {
             if (expand) throw new McpException("KINEMATIC_STANDARD_EXPAND: builtin layout already returns definition");
@@ -331,15 +336,16 @@ public static partial class OsdTools
         [Description("Начало страницы полей с нуля при expand=true.")] int offset = 0,
         [Description("Число полей на странице от 1 до 500 при expand=true.")] int limit = 100,
         [Description("Имя экземпляра для Autonomous/ ID.")] string? name = null,
-        [Description("Настройки generate_robot_layout или generate_split_swiss_layout для Autonomous/ ID.")] JsonElement? setup = null,
+        [Description("Настройки генератора робота, токарного станка или Swiss. С parentProfile формата templateProfile это локальные изменения явной схемы.")] JsonElement? setup = null,
         [Description("Переопределения полей machineSettings автономного профиля.")] JsonElement? properties = null,
-        [Description("Снимок settingsProfile из предыдущего ответа для того же Autonomous/ ID.")] JsonElement? parentProfile = null)
+        [Description("Снимок templateProfile, settingsProfile или упорядоченная иерархия {schema,base,layers} для того же Autonomous/ ID.")] JsonElement? parentProfile = null,
+        [Description("Параметры команд панели для явного робота.")] JsonElement? robotInput = null)
     {
         if (offset < 0 || limit is < 1 or > 500) throw new McpException("KINEMATIC_TEMPLATE_PAGE");
-        if (id == null && (expand || name != null || setup.HasValue || properties.HasValue || parentProfile.HasValue))
+        if (id == null && (expand || name != null || setup.HasValue || properties.HasValue || parentProfile.HasValue || robotInput.HasValue))
             throw new McpException("KINEMATIC_STANDARD_ID");
         return JsonSerializer.Serialize(id == null ? KinematicStandard.List() :
-            KinematicStandard.Inspect(id, expand, offset, limit, name, setup, properties, parentProfile), JsonSerializerOptions.Web);
+            KinematicStandard.Inspect(id, expand, offset, limit, name, setup, properties, parentProfile, robotInput), JsonSerializerOptions.Web);
     }
 
     internal static void ApplyStandardAxes(XElement machine, XElement state, JsonElement axes) =>

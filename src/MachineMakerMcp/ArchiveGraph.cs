@@ -32,8 +32,18 @@ internal static partial class ArchiveGraph
         return JsonSerializer.SerializeToElement(source);
     }
 
+    // Keep the editor graph parametric. The independent scheme must carry
+    // channel references and the actual side of the axial holders explicitly.
+    internal static JsonElement ExportDefinition(JsonElement definition, out bool explicitSwiss)
+    {
+        var native = SchemeInput(definition, out var subAxial);
+        explicitSwiss = subAxial || definition.TryGetProperty("swiss", out _) &&
+            definition.TryGetProperty("submachines", out _);
+        return explicitSwiss ? ProjectSwissScheme(definition) : KinematicRobotLayout.DrivenFromArchive(native);
+    }
+
     internal static async Task<Built> Build(JsonElement definition, bool generateCh, CancellationToken token,
-        bool includeScheme = false, JsonElement? archivePose = null)
+        bool includeScheme = false, JsonElement? archivePose = null, bool rotaryDriver = false)
     {
         var tree = KinematicTree.ForPreview(SchemeInput(definition, out var subAxial), out var xml);
         if (tree.Nodes.Length == 0 || tree.Nodes.Length > 512) throw new McpException("MMM_NODE_COUNT");
@@ -41,8 +51,20 @@ internal static partial class ArchiveGraph
             tree.NativeSwiss || tree.Group == "Robot" || !tree.Nodes.Any(n => n.Drive != null)))
             throw new McpException("MMM_FIXED_POSE: supply includeScheme and an explicit driven machine tree.");
         var projection = archivePose.HasValue ? KinematicPoses.Solve(tree, archivePose).ToDictionary(p => p.Node.Id) : null;
-        var nativeDrives = projection == null ? NativeArchiveDrives(tree) : new Dictionary<string, KinematicNode>();
+        var authored = tree;
+        bool linked = includeScheme && projection == null && !tree.NativeSwiss && tree.Group != "Robot" &&
+            tree.Nodes.Any(n => n.Drive != null);
         var recipe = new ArchiveSource(definition) { FixedPose = archivePose };
+        if (rotaryDriver && !linked)
+            throw new McpException("MMM_ROTARY_DRIVER: use includeScheme and a driven tree without archivePose");
+        if (linked)
+        {
+            tree = KinematicDriveExport.Expand(tree);
+            if (rotaryDriver) tree = AddRotaryDrivers(tree, recipe);
+            if (tree.Nodes.Length > 512) throw new McpException("MMM_NODE_COUNT");
+        }
+        var nativeDrives = linked ? LinkedArchiveDrives(tree) :
+            projection == null ? NativeArchiveDrives(tree) : new Dictionary<string, KinematicNode>();
         var parts = tree.Nodes.Where(n => n.Kind is not ("tool" or "workpiece")).ToArray();
         Unit owner = (tree.NativeSwiss ? "Swiss" : tree.Group) switch
         {
@@ -56,7 +78,7 @@ internal static partial class ArchiveGraph
         owner.Caption = tree.Name;
         var nodes = new Dictionary<string, Part>(StringComparer.OrdinalIgnoreCase);
         var assets = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
-        var transforms = KinematicPoses.ImageTransforms(tree);
+        var transforms = linked ? KinematicDriveExport.ImageTransforms(authored, tree) : KinematicPoses.ImageTransforms(tree);
         int axis = 0;
         long remaining = 480L * 1024 * 1024;
         foreach (var n in tree.Nodes)
@@ -114,10 +136,15 @@ internal static partial class ArchiveGraph
             {
                 var parentPlace = new Socket(parent, n.Id + " Out") { Location = new(parentBasis) };
                 parent.ConnectionPlaces.Add(parentPlace);
+                // A clone receives the donor's raw coordinate. Its pose is evaluated in its
+                // own frame using the donor's zero and the follower's signed multiplier.
+                var motion = linked && nativeDrives.TryGetValue(n.Id, out var master)
+                    ? n with { Min = master.Min, Max = master.Max, Home = master.Home, Design = master.Design,
+                        Unlimited = master.Unlimited } : n;
                 incoming.Connection = parentPlace.Connection = (projection == null ? n.Kind : "fixed") switch
                 {
-                    "linear" => new Slide(parentPlace, incoming, n),
-                    "rotary" => new Turn(parentPlace, incoming, n),
+                    "linear" => new Slide(parentPlace, incoming, motion),
+                    "rotary" => new Turn(parentPlace, incoming, motion),
                     _ => new Rigid(parentPlace, incoming)
                 };
             }
@@ -128,7 +155,7 @@ internal static partial class ArchiveGraph
                 part.AxisParameters = new(n, ++axis);
                 owner.JointsDirections.Add(part, new(n.Direction));
             }
-            if (nativeDrives.ContainsKey(n.Id) || n.Image is not { } image) continue;
+            if ((!linked && nativeDrives.ContainsKey(n.Id)) || n.Image is not { } image) continue;
             if (remaining <= 0) throw new McpException("MMM_SIZE");
             var bytes = await OsdTools.Snapshot(image.Path, image.Sha256, token, limit: (int)Math.Min(remaining, 128 * 1024 * 1024));
             var original = bytes;
@@ -149,8 +176,12 @@ internal static partial class ArchiveGraph
                 assets.Add(part.VisualModel.CHFileName = key + ".ch", hull);
             }
         }
-        ApplyNativeArchiveDrives(owner, nodes, nativeDrives);
-        foreach (var (id, donor) in nativeDrives) recipe.BindClone(id, donor.Id);
+        if (linked) ApplyLinkedArchiveDrives(owner, nodes, nativeDrives, tree);
+        else
+        {
+            ApplyNativeArchiveDrives(owner, nodes, nativeDrives);
+            foreach (var (id, donor) in nativeDrives) recipe.BindClone(id, donor.Id);
+        }
         if (owner is Swiss) CompleteSwiss(owner, tree, nodes, xml, subAxial);
         if (tree.Group == "Robot") CompleteRobot(owner, tree, nodes, assets, generateCh, ref remaining, token);
         using var buffer = new MemoryStream();
