@@ -52,7 +52,7 @@ internal static partial class RobotTcpWorker
                 profiles = Profiles.Select(profile => new
                 {
                     profile.Template, profile.Brand, profile.RotationFields, profile.RotationUnits,
-                    profile.Format, profile.MappingStatus, available = profile.Rules != null
+                    profile.Format, profile.MappingStatus, orderSource = profile.Rules?.OrderSource, available = profile.Rules != null
                 })
             }, JsonSerializerOptions.Web);
         }
@@ -69,7 +69,7 @@ internal static partial class RobotTcpWorker
         return JsonSerializer.Serialize(new
         {
             schema = Schema, editorVersion = (string?)null, profileBaseline = ProfileBaseline, standalone = true,
-            profile.Template, profile.Brand, profile.RotationFields, profile.RotationUnits, profile.MappingStatus,
+            profile.Template, profile.Brand, profile.RotationFields, profile.RotationUnits, profile.MappingStatus, orderSource = profile.Rules?.OrderSource,
             positionUnits = "mm", toolOrientation = orientation, toolLength = job.ToolLength,
             tcpInToolOwner = pose.Frame, tcpVisualWithOwnerAtConnector = pose.Visual,
             frameEdit = KinematicTcp.FrameEdit(job.NodeId, pose.Frame)
