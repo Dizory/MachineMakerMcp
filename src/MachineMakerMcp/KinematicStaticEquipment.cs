@@ -14,7 +14,7 @@ public static partial class OsdTools
         [Description("Исходное definition.nodes.")] JsonElement definition,
         [Description("Профиль {id,parent,mechanism,origin?,rotation?,image?,surface?,holder?,geometry?}. " +
             "FixedTable требует holder {id,number,channel?,origin?,rotation?}; surface — рама {origin?,rotation?}. " +
-            "FixedObject принимает локальный image {path,sha256,...}. geometry для FixedTable: {plateWidth,plateDepth,plateThickness,pedestalWidth,pedestalDepth,pedestalHeight} в мм.")] JsonElement setup,
+            "FixedObject принимает локальный image {path,sha256,...}. geometry для FixedTable: {plateWidth,plateDepth,plateThickness,pedestalWidth,pedestalDepth,pedestalHeight,plateShape?:rectangular|round,support?:pedestal|fourLegs,legWidth?,legDepth?,tSlots?:{count,pitch,mouthWidth,cavityWidth,lip,depth}}. Размеры в мм.")] JsonElement setup,
         CancellationToken cancellationToken = default)
     {
         var tree = KinematicTree.Parse(definition);

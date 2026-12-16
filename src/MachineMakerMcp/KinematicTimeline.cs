@@ -80,6 +80,10 @@ internal sealed partial class AssemblyArchive
             !selected.IsSubsetOf(tree.Nodes.Select(n => n.Id)))) throw Error("TIMELINE_NODES");
         if (times == null || (long)times.Length * (selected?.Count ?? tree.Nodes.Length) > 20000 ||
             (long)times.Length * tree.Nodes.Length > 250000) throw Error("TIMELINE_SIZE");
+        if (source.ClosedMotion is { } config)
+            return OsdTools.SolveClosedTimeline(tree, config.Closures, config.Axes, keyframes, times,
+                config.InitialPositions, config.PositionToleranceMm, config.AngleToleranceDeg, config.MaxIterations,
+                token, selected, digest, index, source.FixedPose);
         var commands = KinematicTimeline.Sample(tree, keyframes, times, []);
         var frames = commands.Select((input, i) =>
         {

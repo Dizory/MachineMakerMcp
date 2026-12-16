@@ -20,23 +20,24 @@ public static partial class OsdTools
             "Palletizing extraAxes: attachTo, point, compensation?, invertDirection?, image?. Крепление к RobotBase, Joint1–Joint4, HorizontalLockYoke_J2, HorizontalLock_J3 или предыдущей ExtraAxisN. " +
             "Для независимой оси укажите direction,min,max и при необходимости address,home,design. " +
             "compensation задаёт явный источник Joint1–Joint4, HorizontalLockYoke_J2, HorizontalLock_J3 или предыдущую ExtraAxisN.")]
-        JsonElement setup) =>
-        JsonSerializer.Serialize(KinematicRobotLayout.GenerateSpecialized(name, robotClass, setup), JsonSerializerOptions.Web);
+        JsonElement setup,
+        [Description("ID встроенного или авторского профиля для setup.nativeTcp.")] string? robotProfile = null) =>
+        JsonSerializer.Serialize(KinematicRobotLayout.GenerateSpecialized(name, robotClass, setup, robotProfile), JsonSerializerOptions.Web);
 }
 
 internal static partial class KinematicRobotLayout
 {
-    internal static object GenerateSpecialized(string name, string robotClass, JsonElement setup)
+    internal static object GenerateSpecialized(string name, string robotClass, JsonElement setup, string? robotProfile = null)
     {
         bool pallet = robotClass == "Palletizing";
         bool flexible = robotClass == "Robot6AxesFlexibleHeavyDuty";
         if (!pallet && !flexible && robotClass != "Robot6AxesHeavyDuty")
             throw Error("robotClass", "expected Robot6AxesHeavyDuty, Robot6AxesFlexibleHeavyDuty or Palletizing");
-        var fields = KinematicTree.Fields(setup, "setup", "base", "joints", "flange", "tcp", "links", "extraAxes");
+        var fields = KinematicTree.Fields(setup, "setup", "base", "joints", "flange", "tcp", "nativeTcp", "links", "extraAxes");
         var serialSetup = JsonNode.Parse(setup.GetRawText())!.AsObject();
         serialSetup.Remove("links");
         serialSetup.Remove("extraAxes");
-        var serial = JsonSerializer.SerializeToElement(Generate(name, JsonSerializer.SerializeToElement(serialSetup), "Internal"));
+        var serial = JsonSerializer.SerializeToElement(Generate(name, JsonSerializer.SerializeToElement(serialSetup), "Internal", robotProfile));
         var definition = serial.GetProperty("draftArguments").GetProperty("definition");
         var tree = KinematicTree.ForPreview(definition);
         var joints = tree.Nodes.Where(node => node.IsMotion).ToArray();

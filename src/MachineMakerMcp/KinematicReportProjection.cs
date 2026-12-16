@@ -6,7 +6,8 @@ namespace MachineMakerMcp;
 
 internal static partial class KinematicReport
 {
-    private sealed record Dimension(string View, string Orientation, double Offset, double[] First, double[] Second);
+    private sealed record Dimension(string View, string Orientation, double Offset, double[] First, double[] Second,
+        string? LineColor, string? TextColor, double? LineWidth, double? TextSize);
 
     private static List<Dimension> ReadDimensions(JsonElement definition, KinematicPoses.Pose[] poses)
     {
@@ -20,7 +21,11 @@ internal static partial class KinematicReport
             if (a == null || b == null) continue;
             result.Add(new(row.GetProperty("view").GetString()!,
                 row.TryGetProperty("orientation", out var orientation) ? orientation.GetString()! : "Auto",
-                row.TryGetProperty("offset", out var offset) ? offset.GetDouble() : 0, a, b));
+                row.TryGetProperty("offset", out var offset) ? offset.GetDouble() : 0, a, b,
+                Text("lineColor"), Text("textColor"), Number("lineWidth"), Number("textSize")));
+
+            string? Text(string key) => row.TryGetProperty(key, out var value) ? value.GetString() : null;
+            double? Number(string key) => row.TryGetProperty(key, out var value) ? value.GetDouble() : null;
         }
         return result;
 
@@ -119,11 +124,13 @@ internal static partial class KinematicReport
         foreach (var dim in viewDims)
         {
             var (a, b) = DimensionLine(dim, view);
-            svg.Add(Line(dim.First[x], dim.First[y], a.X, a.Y, "#338452"),
-                Line(dim.Second[x], dim.Second[y], b.X, b.Y, "#338452"),
-                Line(a.X, a.Y, b.X, b.Y, "#205c3a"),
+            string lineColor = dim.LineColor ?? "#205c3a";
+            string extensionColor = dim.LineColor ?? "#338452";
+            svg.Add(Line(dim.First[x], dim.First[y], a.X, a.Y, extensionColor, dim.LineWidth),
+                Line(dim.Second[x], dim.Second[y], b.X, b.Y, extensionColor, dim.LineWidth),
+                Line(a.X, a.Y, b.X, b.Y, lineColor, dim.LineWidth),
                 Label((X(a.X) + X(b.X)) / 2 + 3, (Y(a.Y) + Y(b.Y)) / 2 - 4,
-                    F(Delta(dim, view).Length) + " мм", "#205c3a"));
+                    F(Delta(dim, view).Length) + " мм", dim.TextColor ?? "#205c3a", dim.TextSize ?? 11));
             if (drawingScale.HasValue)
             {
                 double ax = X(a.X), ay = Y(a.Y), bx = X(b.X), by = Y(b.Y);
@@ -132,25 +139,26 @@ internal static partial class KinematicReport
                 {
                     double ux = (bx - ax) / length, uy = (by - ay) / length;
                     double arrow = Math.Min(8, length / 3);
-                    svg.Add(Arrow(ax, ay, ux, uy, arrow), Arrow(bx, by, -ux, -uy, arrow));
+                    svg.Add(Arrow(ax, ay, ux, uy, arrow, lineColor), Arrow(bx, by, -ux, -uy, arrow, lineColor));
                 }
             }
         }
         return svg;
 
-        static XElement Arrow(double x, double y, double ux, double uy, double size)
+        static XElement Arrow(double x, double y, double ux, double uy, double size, string fill)
         {
             double backX = x + ux * size, backY = y + uy * size, half = size / 3;
             string Point(double px, double py) => F(px) + "," + F(py);
-            return S("polygon", new XAttribute("fill", "#205c3a"), new XAttribute("points",
+            return S("polygon", new XAttribute("fill", fill), new XAttribute("points",
                 Point(x, y) + " " + Point(backX - uy * half, backY + ux * half) + " " +
                 Point(backX + uy * half, backY - ux * half)));
         }
 
-        XElement Line(double ax, double ay, double bx, double by, string stroke) =>
-            S("line", A("x1", X(ax)), A("x2", X(bx)), A("y1", Y(ay)), A("y2", Y(by)), new XAttribute("stroke", stroke));
-        static XElement Label(double x, double y, string text, string fill) =>
-            S("text", A("x", x), A("y", y), new XAttribute("font-size", "11"), new XAttribute("fill", fill), text);
+        XElement Line(double ax, double ay, double bx, double by, string stroke, double? width = null) =>
+            S("line", A("x1", X(ax)), A("x2", X(bx)), A("y1", Y(ay)), A("y2", Y(by)), new XAttribute("stroke", stroke),
+                width is double w ? new XAttribute("stroke-width", V(w)) : null);
+        static XElement Label(double x, double y, string text, string fill, double size = 11) =>
+            S("text", A("x", x), A("y", y), new XAttribute("font-size", V(size)), new XAttribute("fill", fill), text);
         static XAttribute A(string name, double value) => new(name, F(value));
     }
 

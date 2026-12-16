@@ -4,7 +4,7 @@ using Interval = MachineMakerMcp.KinematicInterval;
 
 namespace MachineMakerMcp;
 
-internal sealed class KinematicExpression
+internal sealed partial class KinematicExpression
 {
     private const int MaxLength = 512;
     private const int MaxNodes = 96;
@@ -86,7 +86,7 @@ internal sealed class KinematicExpression
 
     private McpException Error(string message) => new($"KINEMATIC_DRIVE: {_path}: {message}");
 
-    private enum Op { Constant, Input, Negate, Add, Subtract, Multiply, Divide, Power, Sin, Cos, Sqrt, Tan, Asin, Acos, Atan }
+    private enum Op { Constant, Pi, Input, Negate, Add, Subtract, Multiply, Divide, Power, Sin, Cos, Sqrt, Tan, Asin, Acos, Atan }
 
     // Half-angle reduction keeps |t| below 0.2. The alternating expansion
     // through t^25 has a remainder bounded by 0.2^27 / 27 < 6e-21.
@@ -116,7 +116,7 @@ internal sealed class KinematicExpression
     {
         internal double Evaluate(double x)
         {
-            if (Operation == Op.Constant) return Number;
+            if (Operation is Op.Constant or Op.Pi) return Number;
             if (Operation == Op.Input) return x;
             double a = Left!.Evaluate(x);
             double result = Operation switch
@@ -140,6 +140,11 @@ internal sealed class KinematicExpression
         internal Jet Bound(Interval x)
         {
             if (Operation == Op.Constant) return new(Interval.Point(Number), Zero, Zero, Zero);
+            if (Operation == Op.Pi)
+            {
+                double upper = Math.BitIncrement(Number);
+                return new(new Interval(Number, upper), Zero, Zero, Interval.Point(upper - Number));
+            }
             if (Operation == Op.Input) return new(x, One, Zero, Zero);
             var a = Left!.Bound(x);
             return Operation switch
@@ -322,7 +327,7 @@ internal sealed class KinematicExpression
                 switch (name)
                 {
                     case "x": return Make(Op.Input);
-                    case "pi": return Make(Op.Constant, number: Math.PI);
+                    case "pi": return Make(Op.Pi, number: Math.PI);
                     case "e": return Make(Op.Constant, number: Math.E);
                 }
 

@@ -34,8 +34,10 @@ public static partial class OsdTools
     public static async Task<string> CreateMmmMechanism(JsonElement definition, CancellationToken cancellationToken,
         bool generateCh = false, bool includeScheme = false, JsonElement? archivePose = null,
         [Description("При includeScheme дать линейной оси с поворотными ведомыми звеньями служебный поворотный привод. В редакторе 1° соответствует 1 мм команды. XML остаётся линейным.")] bool rotaryDriver = false,
-        [Description("Сохранить законы без аппроксимации и дополнительных адресов для sample_archive_motion. Граф MM19 при этом фиксирован в archivePose или home. Для движения только в MCP оставьте includeScheme=false.")] bool exactMotion = false) =>
-        AssemblyArchive.WriteNew(await ArchiveGraph.Build(definition, generateCh, cancellationToken, includeScheme, archivePose, rotaryDriver, exactMotion),
+        [Description("Сохранить законы без аппроксимации и дополнительных адресов для sample_archive_motion. Граф MM19 при этом фиксирован в archivePose или home. Для движения только в MCP оставьте includeScheme=false.")] bool exactMotion = false,
+        [Description("Экспериментальный граф SwissType2FBMachine для independent из generate_split_swiss_layout. В поле B хранится B1, у B2 отдельный узел. Совместимость с редактором не подтверждена.")] bool splitSwissGraph = false,
+        [Description("Сохранить уравнения замыкания и пассивные оси {closures,axes,initialPositions?}. Расчёт в MCP без аппроксимации приводов, граф редактора фиксирован. Используйте includeScheme=false.")] ArchiveClosureSetup? closedMotion = null) =>
+        AssemblyArchive.WriteNew(await ArchiveGraph.Build(definition, generateCh, cancellationToken, includeScheme, archivePose, rotaryDriver, exactMotion, splitSwissGraph, closedMotion),
             true, cancellationToken);
 
     [McpServerTool(Name = "create_mma_project", ReadOnly = false, Destructive = false, Idempotent = false),
@@ -44,8 +46,10 @@ public static partial class OsdTools
         JsonElement? mechanisms = null, string? name = null, bool generateCh = false, bool includeScheme = false,
         JsonElement? archivePose = null,
         [Description("При includeScheme дать линейной оси с поворотными ведомыми звеньями служебный поворотный привод. В редакторе 1° соответствует 1 мм команды. XML остаётся линейным.")] bool rotaryDriver = false,
-        [Description("Сохранить законы без аппроксимации и дополнительных адресов для sample_archive_motion. Граф MM19 при этом фиксирован в archivePose или home. Для движения только в MCP оставьте includeScheme=false.")] bool exactMotion = false) =>
-        AssemblyArchive.Assemble(definition, mechanisms, name, generateCh, cancellationToken, includeScheme, archivePose, rotaryDriver, exactMotion);
+        [Description("Сохранить законы без аппроксимации и дополнительных адресов для sample_archive_motion. Граф MM19 при этом фиксирован в archivePose или home. Для движения только в MCP оставьте includeScheme=false.")] bool exactMotion = false,
+        [Description("Экспериментальный граф SwissType2FBMachine для independent из generate_split_swiss_layout. В поле B хранится B1, у B2 отдельный узел. Совместимость с редактором не подтверждена.")] bool splitSwissGraph = false,
+        [Description("Сохранить уравнения замыкания и пассивные оси {closures,axes,initialPositions?}. Расчёт в MCP без аппроксимации приводов, граф редактора фиксирован. Используйте includeScheme=false.")] ArchiveClosureSetup? closedMotion = null) =>
+        AssemblyArchive.Assemble(definition, mechanisms, name, generateCh, cancellationToken, includeScheme, archivePose, rotaryDriver, exactMotion, splitSwissGraph, closedMotion);
 
     [McpServerTool(Name = "export_mmm_mechanism", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Сохранить отдельный механизм из .mma в новый библиотечный .mmm. Индекс с нуля, внешние межмеханизмовые соединения отсоединяются.")]
@@ -70,6 +74,7 @@ internal sealed partial class AssemblyArchive
         if (version == 2 && root.Descendants().Any(n => n.Ancestors().Take(64).Count() >= 64))
             throw Error("READER_DEPTH: the editor permits a graph depth of 64");
         var parts = mechanism ? [root] : Child(root, "Mechanisms")!.Elements().ToArray();
+        var backups = WriteGraphRecipes(built, parts);
         string title = Child(root, mechanism ? "Caption" : "Name")?.Value ?? "";
         string? guid = Child(root, mechanism ? "GUID" : "Guid")?.Value;
         var index = Objects(root);
@@ -149,7 +154,9 @@ internal sealed partial class AssemblyArchive
                 axes,
                 assets = assets.Count,
                 schemeOnly,
-                scheme = built.Sources.GetValueOrDefault(0)?.Draft,
+                scheme = built.Sources.GetValueOrDefault(0)?.Draft, graphRecipes = backups,
+                splitSwissGraph = built.Sources.Where(p => p.Value.SplitSwissGraph).Select(p => new { index = p.Key,
+                    primaryB = "B1", auxiliaryAxis = "B2", editorVerified = false }).ToArray(),
                 rotaryDrivers = built.Sources.SelectMany(p => p.Value.RotaryDrivers.Select(d =>
                     new { index = p.Key, d.Address, d.Slide, d.DriverId, editorUnit = "deg", schemeUnit = "mm" })).ToArray(),
                 exactMotion = built.Sources.Where(p => p.Value.ExactMotion).Select(p => new { index = p.Key,
@@ -220,9 +227,9 @@ internal sealed partial class AssemblyArchive
 
     internal static async Task<string> Assemble(JsonElement? definition, JsonElement? mechanisms, string? name,
         bool generateCh, CancellationToken token, bool includeScheme = false, JsonElement? archivePose = null,
-        bool rotaryDriver = false, bool exactMotion = false)
+        bool rotaryDriver = false, bool exactMotion = false, bool splitSwissGraph = false, ArchiveClosureSetup? closedMotion = null)
     {
-        if (definition == null && (includeScheme || archivePose.HasValue || rotaryDriver || exactMotion)) throw Error("DEFINITION_REQUIRED");
+        if (definition == null && (includeScheme || archivePose.HasValue || rotaryDriver || exactMotion || splitSwissGraph || closedMotion != null)) throw Error("DEFINITION_REQUIRED");
         var parts = new List<XElement>();
         var assets = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         string[] schemeOnly = [];
@@ -252,7 +259,7 @@ internal sealed partial class AssemblyArchive
         }
         if (definition is { } input)
         {
-            var built = primary = await ArchiveGraph.Build(input, generateCh, token, includeScheme, archivePose, rotaryDriver, exactMotion);
+            var built = primary = await ArchiveGraph.Build(input, generateCh, token, includeScheme, archivePose, rotaryDriver, exactMotion, splitSwissGraph, closedMotion);
             schemeOnly = built.SchemeOnly;
             name ??= Child(built.Root, "Caption")!.Value;
             budget -= built.Assets.Values.Sum(x => (long)x.Length);
@@ -290,9 +297,9 @@ internal sealed partial class AssemblyArchive
         if (definition is { } source)
         {
             schemeOnly = ApplyArchiveSettings(root, source, schemeOnly);
-            if (!archivePose.HasValue && !exactMotion)
+            if (!archivePose.HasValue && !exactMotion && closedMotion == null)
             {
-                schemeOnly = ApplyArchiveChannels(root, source, schemeOnly, includeScheme);
+                schemeOnly = ApplyArchiveChannels(root, source, schemeOnly, includeScheme || splitSwissGraph);
                 schemeOnly = ApplyArchiveMotion(root, primary!.Scheme!, source, schemeOnly);
             }
             schemeOnly = ApplyArchiveDecorations(root, primary!.Scheme!, source, schemeOnly);

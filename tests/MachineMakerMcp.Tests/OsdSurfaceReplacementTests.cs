@@ -6,6 +6,125 @@ namespace MachineMakerMcp.Tests;
 public class OsdSurfaceReplacementTests
 {
     [Fact]
+    public async Task ReplacesOppositeDiagonalAtRigidPoseAndCarriesWireAndSnap()
+    {
+        double[] pose = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        double[] delta = [0, -1, 0, 10, 1, 0, 0, 20, 0, 0, 1, 30, 0, 0, 0, 1];
+        double[] red = [1, 0, 0], blue = [0, 0, 1];
+        var original = new OsdMesh([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0, 1, 2], [0, 2, 3]]);
+        byte[] source = OsdMeshWriter.Encode(original, pose, "The CAM", red, default, [red, blue]);
+        int wireStart = 299;
+        while (source[wireStart] != 1) wireStart = MachineTools.NextRecord(source, wireStart);
+        wireStart++;
+        byte[] snap = new byte[49];
+        snap[0] = 8;
+        BinaryPrimitives.WriteDoubleLittleEndian(snap.AsSpan(1), 0.5);
+        BinaryPrimitives.WriteDoubleLittleEndian(snap.AsSpan(25), 1);
+        source = [..source, ..snap];
+        byte[] replacement = OsdScContainer.Encode(
+            new OsdMesh([[10, 20, 30], [10, 21, 30], [9, 21, 30], [9, 20, 30]], [[0, 1, 3], [1, 2, 3]]), default);
+        string directory = Directory.CreateTempSubdirectory("osd-rigid-retessellation-").FullName;
+        string? published = null;
+        try
+        {
+            string target = Path.Combine(directory, "source.osd");
+            string edit = Path.Combine(directory, "edit.sc");
+            await File.WriteAllBytesAsync(target, source);
+            await File.WriteAllBytesAsync(edit, replacement);
+            using var response = JsonDocument.Parse(await OsdTools.ReplaceSurface(target, OsdTools.Hash(source),
+                edit, OsdTools.Hash(replacement), "osd-placed", "mm", deltaRowMajor: delta));
+            published = response.RootElement.GetProperty("path").GetString()!;
+            byte[] data = await File.ReadAllBytesAsync(published);
+            var info = OsdExchange.Read(data, default, out int matrix);
+            Assert.Equal(delta, info.matrixRowMajor);
+            var placed = OsdMesh.Decode(data, true, default);
+            Assert.Equal(4, placed.Triangles.Length);
+            Assert.Contains(placed.Vertices, point => point.SequenceEqual(new double[] { 9.5, 20.5, 30 }));
+            int wire = MachineTools.NextRecord(data, matrix);
+            while (data[wire] != 0) wire = MachineTools.NextRecord(data, wire);
+            Assert.True(source.AsSpan(wireStart).SequenceEqual(data.AsSpan(wire, source.Length - wireStart)));
+            int surface = wire + source.Length - wireStart;
+            var surfaceColors = new List<(float Red, float Blue)>();
+            (float Red, float Blue) color = default;
+            for (int i = MachineTools.NextRecord(data, surface); data[i] != 1; i = MachineTools.NextRecord(data, i))
+            {
+                if (data[i] == 4)
+                    color = (BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(i + 1)),
+                        BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(i + 9)));
+                if (data[i] == 3) surfaceColors.Add(color);
+            }
+            Assert.Equal(6, surfaceColors.Count(value => value == (1, 0)));
+            Assert.Equal(6, surfaceColors.Count(value => value == (0, 1)));
+            using var snaps = JsonDocument.Parse(await OsdTools.InspectSnaps(published, placed: true));
+            var geometry = snaps.RootElement.GetProperty("records")[0].GetProperty("geometry");
+            Assert.Equal(new double[] { 10, 20.5, 30 }, geometry.GetProperty("position").EnumerateArray().Select(p => p.GetDouble()));
+            Assert.Equal(new double[] { 0, 1, 0 }, geometry.GetProperty("normal").EnumerateArray().Select(p => p.GetDouble()));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+            if (published != null) Directory.Delete(Path.GetDirectoryName(published)!, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ReportsVertexGradientAsAmbiguousForFlatColorTransfer()
+    {
+        double[] identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        var mesh = new OsdMesh([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]]);
+        byte[] source = OsdMeshWriter.Encode(mesh, identity, "The CAM", [1, 0, 0], default, writeWire: false);
+        OsdExchange.Read(source, default, out int matrix);
+        int start = MachineTools.NextRecord(source, matrix);
+        int secondVertex = start + 5 + 13 + 13 + 13;
+        byte[] blue = new byte[13];
+        blue[0] = 4;
+        BinaryPrimitives.WriteSingleLittleEndian(blue.AsSpan(9), 1);
+        source = [..source[..secondVertex], ..blue, ..source[secondVertex..]];
+
+        var error = Assert.Throws<ModelContextProtocol.McpException>(() =>
+            OsdSurfaceColors.Transfer(source, start, mesh, 0.001, default));
+        Assert.Contains("OSD_SURFACE_COLOR_AMBIGUOUS triangleIndex=0", error.Message);
+    }
+
+    [Fact]
+    public async Task RetainsUniformColorWhenSignedZeroDiffersAcrossSourceFacets()
+    {
+        double[] pose = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        var mesh = new OsdMesh([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], [[0, 1, 2], [1, 3, 2]]);
+        double[] red = [1, 0, 0];
+        byte[] source = OsdMeshWriter.Encode(mesh, pose, "The CAM", red, default,
+            [red, [1, -0.0, 0]]);
+        byte[] replacement = OsdScContainer.Encode(
+            new OsdMesh([[0, 0, 20], [1, 0, 20], [0, 1, 20]], [[0, 1, 2]]), default);
+        string directory = Directory.CreateTempSubdirectory("osd-signed-color-").FullName;
+        string? published = null;
+        try
+        {
+            string target = Path.Combine(directory, "source.osd");
+            string edit = Path.Combine(directory, "edit.sc");
+            await File.WriteAllBytesAsync(target, source);
+            await File.WriteAllBytesAsync(edit, replacement);
+            using var result = JsonDocument.Parse(await OsdTools.ReplaceSurface(target, OsdTools.Hash(source),
+                edit, OsdTools.Hash(replacement), "osd-local", "mm"));
+            published = result.RootElement.GetProperty("path").GetString()!;
+            byte[] data = await File.ReadAllBytesAsync(published);
+            OsdExchange.Read(data, default, out int matrix);
+            int lastColor = -1;
+            for (int i = MachineTools.NextRecord(data, matrix); i < data.Length; i = MachineTools.NextRecord(data, i))
+                if (data[i] == 4) lastColor = i;
+            Assert.True(lastColor >= 0);
+            Assert.Equal(1f, BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(lastColor + 1)));
+            Assert.Equal(0f, BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(lastColor + 5)));
+            Assert.Equal(0f, BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(lastColor + 9)));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+            if (published != null) Directory.Delete(Path.GetDirectoryName(published)!, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task ReplacesChangedScSurfaceWithoutMovingSourceWireOrSnap()
     {
         double[] pose = [0, -1, 0, 10, 1, 0, 0, 20, 0, 0, 1, 30, 0, 0, 0, 1];

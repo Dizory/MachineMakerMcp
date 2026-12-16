@@ -16,8 +16,9 @@ public static class ConveyorMotionTools
         [Description("Существующее определение секционного конвейера ConveyorDefinition v1.")] JsonElement definition,
         [Description("Сценарий {startSectionId,times,fallbackSpeed?,loads,stationDwells?,axisMode?}. " +
             "startSectionId — первая секция расчётного маршрута. times — возрастающие секунды. " +
-            "loads — [{id,startTime?,startDistance?,length,width,height?}], размеры в мм. " +
+            "loads — [{id,startTime?,startDistance?,sourceId?,length,width,height?}], размеры в мм. " +
             "fallbackSpeed — мм/с вне зон, stationDwells — объект {ID станции: секунды}. " +
+            "dynamics:{acceleration,deceleration,gap?,step?,sources?:[{id,distance?}],receiver?:{id,availableAt?,serviceTime?,capacity?}}. " +
             "axisMode для экспорта в XML: externalAxisPositions (по умолчанию) или routeAxis, либо timeAxis с допусками positionToleranceMm и angleToleranceDeg.")] JsonElement scenario,
         CancellationToken cancellationToken = default)
     {
@@ -41,7 +42,7 @@ internal static partial class ConveyorMotion
 
     private sealed record Station(string Id, double Position, double Dwell);
     private sealed record Sensor(string Id, double Position);
-    internal sealed record Load(string Id, double StartTime, double Distance, double Length, double Width, double Height);
+    internal sealed record Load(string Id, double StartTime, double Distance, double Length, double Width, double Height, string? Source = null);
     internal sealed record Phase(double EndTime, double StartTime, double Distance, double Speed, string State);
     internal sealed record LoadFrame(double[] Position, double[] Rotation, double Yaw, double Pitch);
     internal sealed record Placement(Load Load, LoadFrame InitialFrame);
@@ -58,7 +59,7 @@ internal static partial class ConveyorMotion
         token.ThrowIfCancellationRequested();
         var sections = (parsedSections ?? ConveyorRoute.Read(new("Conveyor preview", definition)))
             .ToDictionary(section => section.Id, StringComparer.Ordinal);
-        var input = KinematicTree.Fields(scenario, "scenario", "startSectionId", "times", "fallbackSpeed", "loads", "stationDwells", "axisMode", "positionToleranceMm", "angleToleranceDeg");
+        var input = KinematicTree.Fields(scenario, "scenario", "startSectionId", "times", "fallbackSpeed", "loads", "stationDwells", "axisMode", "positionToleranceMm", "angleToleranceDeg", "dynamics");
         if (Encoding.UTF8.GetByteCount(scenario.GetRawText()) > 256 * 1024) throw Error("scenario exceeds 256 KiB");
         string first = Text(input["startSectionId"], "scenario.startSectionId");
         var successors = Collection(definition, "connections").ToDictionary(item => Name(item, "fromSectionId"), item => Name(item, "toSectionId"));
@@ -89,18 +90,29 @@ internal static partial class ConveyorMotion
 
         double fallback = Number(input["fallbackSpeed"], "scenario.fallbackSpeed", 0);
         var (zones, stations, sensors) = Devices(definition, input["stationDwells"], route);
+        var dynamics = input["dynamics"].ValueKind == JsonValueKind.Undefined ? null :
+            ReadDynamics(input["dynamics"], end);
+        if (dynamics != null && axisMode == "timeAxis") throw Error("dynamics uses externalAxisPositions or routeAxis");
         var loadIds = new HashSet<string>(StringComparer.Ordinal);
         var loads = new List<Load>();
         foreach (var item in Array(input["loads"], 1, 32, "scenario.loads"))
         {
-            var fields = KinematicTree.Fields(item, "load", "id", "startTime", "startDistance", "length", "width", "height");
+            var fields = KinematicTree.Fields(item, "load", "id", "startTime", "startDistance", "length", "width", "height", "sourceId");
             string id = Text(fields["id"], "load.id");
             if (!loadIds.Add(id)) throw Error("duplicate load ID " + id);
             double distance = Number(fields["startDistance"], id + ".startDistance", 0);
+            string? sourceId = null;
+            if (fields["sourceId"].ValueKind != JsonValueKind.Undefined)
+            {
+                sourceId = Text(fields["sourceId"], id + ".sourceId");
+                if (dynamics == null || !dynamics.Sources.TryGetValue(sourceId, out distance) ||
+                    fields["startDistance"].ValueKind != JsonValueKind.Undefined)
+                    throw Error(id + ": sourceId requires a configured source and replaces startDistance");
+            }
             if (distance > end) throw Error(id + ".startDistance lies beyond the route");
             double height = fields["height"].ValueKind == JsonValueKind.Undefined ? 50 : Positive(fields["height"], id + ".height");
             loads.Add(new(id, Number(fields["startTime"], id + ".startTime", 0), distance,
-                Positive(fields["length"], id + ".length"), Positive(fields["width"], id + ".width"), height));
+                Positive(fields["length"], id + ".length"), Positive(fields["width"], id + ".width"), height, sourceId));
         }
 
         var boundaries = route.Select(segment => segment.End)
@@ -110,7 +122,8 @@ internal static partial class ConveyorMotion
         var dwells = stations.GroupBy(station => station.Position)
             .ToDictionary(group => group.Key, group => group.Sum(station => station.Dwell));
         var timelines = loads.ToDictionary(load => load.Id,
-            load => Plan(load, boundaries, zones, stops, dwells, fallback, token));
+            load => dynamics == null ? Plan(load, boundaries, zones, stops, dwells, fallback, token) : []);
+        var simulation = dynamics == null ? null : new DynamicsRun(dynamics, loads, boundaries, zones, stops, dwells, fallback);
         var cursors = loads.ToDictionary(load => load.Id, _ => 0);
         var samples = new List<Sample>();
         double previous = -1;
@@ -123,28 +136,47 @@ internal static partial class ConveyorMotion
             var positions = new List<LoadPosition>();
             var diagnostics = new List<object>();
             var occupied = new List<(Load Load, double Position)>();
+            simulation?.Advance(time, token);
             foreach (var load in loads)
             {
                 if (time < load.StartTime) continue;
-                var timeline = timelines[load.Id];
-                int index = cursors[load.Id];
-                while (time >= timeline[index].EndTime) index++;
-                cursors[load.Id] = index;
-                var phase = timeline[index];
-                double distance = Math.Min(end, phase.Distance + (time - phase.StartTime) * phase.Speed);
+                double distance, speed;
+                string state;
+                if (simulation != null)
+                {
+                    (distance, speed, state) = simulation.Position(load, time);
+                    if (state == "waitingSource")
+                    {
+                        diagnostics.Add(new { code = state, loadId = load.Id, sourceId = load.Source });
+                        continue;
+                    }
+                }
+                else
+                {
+                    var timeline = timelines[load.Id];
+                    int index = cursors[load.Id];
+                    while (time >= timeline[index].EndTime) index++;
+                    cursors[load.Id] = index;
+                    var phase = timeline[index];
+                    distance = Math.Min(end, phase.Distance + (time - phase.StartTime) * phase.Speed);
+                    (speed, state) = (phase.Speed, phase.State);
+                }
+                if (simulation != null && state is ("waitingReceiver" or "finished"))
+                    diagnostics.Add(new { code = state == "finished" ? "received" : state,
+                        loadId = load.Id, receiverId = simulation.ReceiverId });
                 var segment = AtDistance(distance);
                 var frame = Frame(segment, distance);
-                if (phase.State != "finished")
+                if (state != "finished")
                 {
                     occupied.Add((load, distance));
                     if (load.Width > segment.Section.Width)
                         diagnostics.Add(new { code = "loadWiderThanSection", loadId = load.Id, sectionId = segment.Section.Id });
                 }
                 positions.Add(new(load.Id, segment.Section.Id, distance - segment.Start, distance,
-                    frame.Position, frame.Rotation, phase.Speed, phase.State,
-                    sensors.Where(sensor => phase.State != "finished" &&
+                    frame.Position, frame.Rotation, speed, state,
+                    sensors.Where(sensor => state != "finished" &&
                         Math.Abs(sensor.Position - distance) <= load.Length / 2).Select(sensor => sensor.Id).Distinct().ToArray(),
-                    stations.Where(station => phase.State != "finished" &&
+                    stations.Where(station => state != "finished" &&
                         Math.Abs(station.Position - distance) <= load.Length / 2).Select(station => station.Id).ToArray(),
                     frame));
             }

@@ -5,6 +5,27 @@ using ModelContextProtocol.Server;
 
 namespace MachineMakerMcp;
 
+public sealed record ArchiveClosureSetup(KinematicClosure[] Closures, string[] Axes,
+    JsonElement? InitialPositions = null, double PositionToleranceMm = .001, double AngleToleranceDeg = .01,
+    int MaxIterations = 100)
+{
+    internal JsonElement SolvePose(KinematicTree tree, JsonElement? pose, CancellationToken token)
+    {
+        if (Axes is not { Length: >= 1 and <= 32 } || Axes.Any(string.IsNullOrWhiteSpace))
+            throw new McpException("KINEMATIC_CLOSED_MOTION: expected passive axes.");
+        var all = tree.Nodes.Where(n => n.Address != null && n.Drive == null)
+            .ToDictionary(n => n.Address!, StringComparer.OrdinalIgnoreCase);
+        var passive = Axes.ToHashSet(all.Comparer);
+        var start = KinematicPoses.ReadPositions(InitialPositions, all.Where(p => passive.Contains(p.Key)).ToDictionary(all.Comparer));
+        foreach (var (address, value) in KinematicPoses.ReadPositions(pose, all)) start[address] = value;
+        var result = KinematicSolve.Run(tree, Closures, Axes, JsonSerializer.SerializeToElement(start),
+            PositionToleranceMm, AngleToleranceDeg, MaxIterations, token);
+        if (result.Status != "converged")
+            throw new McpException("KINEMATIC_CLOSED_MOTION: " + result.Status + " " + result.Reason);
+        return JsonSerializer.SerializeToElement(result.Positions);
+    }
+}
+
 public static partial class OsdTools
 {
     [McpServerTool(Name = "solve_closed_motion", ReadOnly = true, Idempotent = true),
@@ -17,7 +38,14 @@ public static partial class OsdTools
         [Description("Времена выдачи поз, по возрастанию, в секундах.")] double[] times,
         [Description("Начальные приближения только для пассивных осей. Остальные пассивные берутся из home.")] JsonElement? initialPositions = null,
         double positionToleranceMm = 0.001, double angleToleranceDeg = 0.01, int maxIterations = 100,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        SolveClosedTimeline(KinematicTree.ForPreview(definition), closures, axes, keyframes, times,
+            initialPositions, positionToleranceMm, angleToleranceDeg, maxIterations, cancellationToken);
+
+    internal static string SolveClosedTimeline(KinematicTree tree, KinematicClosure[] closures, string[] axes,
+        JsonElement keyframes, double[] times, JsonElement? initialPositions, double positionToleranceMm,
+        double angleToleranceDeg, int maxIterations, CancellationToken cancellationToken,
+        HashSet<string>? selected = null, string? sourceSha256 = null, int index = 0, JsonElement? editorFixedPose = null)
     {
         if (axes is not { Length: >= 1 and <= 32 } || axes.Any(string.IsNullOrWhiteSpace) ||
             times is not { Length: >= 1 and <= 256 } || times.Any(t => !double.IsFinite(t)) ||
@@ -25,7 +53,6 @@ public static partial class OsdTools
             keyframes.ValueKind != JsonValueKind.Array || keyframes.GetArrayLength() is < 2 or > 256)
             throw new McpException("KINEMATIC_CLOSED_MOTION: expected passive axes, keyframes and finite strictly increasing times.");
 
-        var tree = KinematicTree.ForPreview(definition);
         if ((long)times.Length * tree.Nodes.Length > 20_000)
             throw new McpException("KINEMATIC_CLOSED_MOTION: too many requested node poses.");
         var passive = axes.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -70,7 +97,8 @@ public static partial class OsdTools
 
             seed = solution.Positions.Where(item => passive.Contains(item.Key)).ToDictionary(independent.Comparer);
             if (!requested.Contains(time)) continue;
-            var nodes = KinematicPoses.Solve(tree, JsonSerializer.SerializeToElement(solution.Positions)).Select(pose => new
+            var nodes = KinematicPoses.Solve(tree, JsonSerializer.SerializeToElement(solution.Positions))
+                .Where(p => selected == null || selected.Contains(p.Node.Id)).Select(pose => new
             {
                 id = pose.Node.Id, pose.Node.Parent, pose.Path, pose.Position, pose.Displacement,
                 localMatrix = pose.Local, worldMatrix = pose.World
@@ -86,7 +114,7 @@ public static partial class OsdTools
         {
             schema = "mm.closed-motion/1", status = failure == null ? "converged" : "not_converged",
             timeUnits = "s", units = "mm", angleUnits = "deg", matrixLayout = "rowMajor", vectorConvention = "column",
-            positionToleranceMm, angleToleranceDeg, frames, failure
+            positionToleranceMm, angleToleranceDeg, frames, failure, sourceSha256, index, editorFixedPose
         }, JsonSerializerOptions.Web);
     }
 }

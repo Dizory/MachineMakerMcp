@@ -19,6 +19,7 @@ internal sealed class KinematicLaw
     internal bool IsSine => _expression == null && _points.Length == 0 && _coefficients.Length == 0;
     internal double Frequency => _frequency;
     internal double Amplitude => _amplitude;
+    internal KinematicExpression? Expression => _expression;
     internal bool IsTable => _points.Length != 0;
 
     internal IEnumerable<double> Breakpoints => _points.Select(point => point.X);
@@ -30,7 +31,12 @@ internal sealed class KinematicLaw
         if (min == max)
             return true;
         if (_expression != null)
-            return false;
+        {
+            if (!_expression.TryNativeForm(out var affine, out var terms) ||
+                terms.Any(term => !term.PiSlope.IsZero) || (affine.IsZero && _expression.UsesInput)) return false;
+            slope = (affine.Numerator, affine.Denominator);
+            return true;
+        }
         if (IsSine)
             return _amplitude == 0 || _frequency == 0;
         if (!IsTable)

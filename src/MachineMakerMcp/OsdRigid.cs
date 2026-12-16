@@ -69,7 +69,11 @@ internal static class OsdRigid
         }
 
         int resultOffset;
-        try { after = OsdExchange.Read(result, token, out resultOffset, projections: projections); }
+        try
+        {
+            after = OsdExchange.Read(result, token, out resultOffset, projections: projections);
+            ValidateWirePlacement(result, resultOffset, expected, token);
+        }
         catch (InvalidDataException) { throw new McpException("OSD_RESULT_MATRIX"); }
 
         if (resultOffset != sourceOffset || !AssemblyTools.IsRigid(after.matrixRowMajor))
@@ -89,5 +93,30 @@ internal static class OsdRigid
 
         token.ThrowIfCancellationRequested();
         return result;
+    }
+
+    private static void ValidateWirePlacement(byte[] data, int matrixOffset, double[] matrix, CancellationToken token)
+    {
+        var wire = new OsdExchange.SurfaceBounds(matrix);
+        int mode = 0;
+        for (int i = MachineTools.NextRecord(data, matrixOffset); i < data.Length; i = MachineTools.NextRecord(data, i))
+        {
+            token.ThrowIfCancellationRequested();
+            var payload = data.AsSpan(i + 1);
+            switch (data[i])
+            {
+                case 0:
+                    mode = BinaryPrimitives.ReadInt32LittleEndian(payload);
+                    break;
+                case 1:
+                    mode = 0;
+                    break;
+                case 3 when mode is >= 1 and <= 3:
+                    wire.Add(BinaryPrimitives.ReadSingleLittleEndian(payload),
+                        BinaryPrimitives.ReadSingleLittleEndian(payload[4..]),
+                        BinaryPrimitives.ReadSingleLittleEndian(payload[8..]));
+                    break;
+            }
+        }
     }
 }

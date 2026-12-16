@@ -43,10 +43,17 @@ internal static partial class ArchiveGraph
     }
 
     internal static async Task<Built> Build(JsonElement definition, bool generateCh, CancellationToken token,
-        bool includeScheme = false, JsonElement? archivePose = null, bool rotaryDriver = false, bool exactMotion = false)
+        bool includeScheme = false, JsonElement? archivePose = null, bool rotaryDriver = false, bool exactMotion = false,
+        bool splitSwissGraph = false, ArchiveClosureSetup? closedMotion = null)
     {
         var tree = KinematicTree.ForPreview(SchemeInput(definition, out var subAxial), out var xml);
         if (tree.Nodes.Length == 0 || tree.Nodes.Length > 512) throw new McpException("MMM_NODE_COUNT");
+        if (closedMotion != null)
+        {
+            if (includeScheme) throw new McpException("MMM_CLOSED_MOTION: XML cannot execute arbitrary closure equations. Use includeScheme=false.");
+            exactMotion = true;
+            archivePose = closedMotion.SolvePose(tree, archivePose, token);
+        }
         if (exactMotion)
         {
             if (rotaryDriver || tree.Nodes.Any(n => n.Drive?.OutputAddress != null))
@@ -54,13 +61,17 @@ internal static partial class ArchiveGraph
             archivePose ??= JsonSerializer.SerializeToElement(new { });
         }
         if (archivePose.HasValue && (!(includeScheme || exactMotion) || archivePose.Value.ValueKind != JsonValueKind.Object ||
-            tree.NativeSwiss || tree.Group == "Robot" || !tree.Nodes.Any(n => n.Drive != null)))
+            tree.NativeSwiss || tree.Group == "Robot" || closedMotion == null && !tree.Nodes.Any(n => n.Drive != null)))
             throw new McpException("MMM_FIXED_POSE: supply includeScheme and an explicit driven machine tree.");
         var projection = archivePose.HasValue ? KinematicPoses.Solve(tree, archivePose).ToDictionary(p => p.Node.Id) : null;
         var authored = tree;
         bool linked = includeScheme && projection == null && !tree.NativeSwiss && tree.Group != "Robot" &&
             tree.Nodes.Any(n => n.Drive != null);
-        var recipe = new ArchiveSource(definition) { FixedPose = archivePose, ExactMotion = exactMotion };
+        if (splitSwissGraph && (tree.Group != "Swiss" || tree.NativeSwiss || projection != null ||
+            tree.Nodes.Any(n => n.Drive != null) || rotaryDriver))
+            throw SplitSwissError("expected independent Swiss axes without archivePose or adapters");
+        var recipe = new ArchiveSource(definition) { FixedPose = archivePose, ExactMotion = exactMotion, SplitSwissGraph = splitSwissGraph,
+            ClosedMotion = closedMotion };
         if (rotaryDriver && !linked)
             throw new McpException("MMM_ROTARY_DRIVER: use includeScheme and a driven tree without archivePose");
         if (linked)
@@ -74,6 +85,7 @@ internal static partial class ArchiveGraph
         var parts = tree.Nodes.Where(n => n.Kind is not ("tool" or "workpiece")).ToArray();
         Unit owner = (tree.NativeSwiss ? "Swiss" : tree.Group) switch
         {
+            "Swiss" when splitSwissGraph => new Swiss(),
             "Swiss" when !tree.NativeSwiss && (includeScheme || exactMotion) => new Lathe(),
             "Swiss" => NewSwiss(tree),
             "Robot" => NewRobot(tree, parts),
@@ -188,7 +200,8 @@ internal static partial class ArchiveGraph
             ApplyNativeArchiveDrives(owner, nodes, nativeDrives);
             foreach (var (id, donor) in nativeDrives) recipe.BindClone(id, donor.Id);
         }
-        if (owner is Swiss) CompleteSwiss(owner, tree, nodes, xml, subAxial);
+        if (splitSwissGraph) CompleteSplitSwiss(owner, tree, nodes, xml);
+        else if (owner is Swiss) CompleteSwiss(owner, tree, nodes, xml, subAxial);
         if (tree.Group == "Robot") CompleteRobot(owner, tree, nodes, assets, generateCh, ref remaining, token);
         using var buffer = new MemoryStream();
         new DataContractSerializer(typeof(Unit), AdditionalRobotTypes()).WriteObject(buffer, owner);

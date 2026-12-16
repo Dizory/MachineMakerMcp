@@ -18,12 +18,12 @@ internal static class OsdSurfaceColors
         double tolerance, CancellationToken token, IReadOnlyDictionary<int, double[]>? overrides = null)
     {
         var original = OsdMesh.Decode(source, placed: false, token);
-        var colors = ReadColors(source, start, original.Triangles.Length, token);
+        var styles = ReadColors(source, start, original.Triangles.Length, token);
         var facets = new Facet[original.Triangles.Length];
         for (int i = 0; i < facets.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            facets[i] = MakeFacet(original, i, colors[i]);
+            facets[i] = MakeFacet(original, i, styles[i]);
         }
 
         Node? tree = Build(facets, 0, facets.Length, token);
@@ -41,7 +41,7 @@ internal static class OsdSurfaceColors
                 continue;
             }
 
-            Facet facet = MakeFacet(target, i, null);
+            Facet facet = MakeFacet(target, i, default);
             var projection = new Projection(facet);
             if (!(projection.NormalLength > 0) || !double.IsFinite(projection.NormalLength))
                 throw Failure("PRECISION", i);
@@ -108,9 +108,9 @@ internal static class OsdSurfaceColors
         colors.Add([color.R, color.G, color.B]);
     }
 
-    private static Rgb?[] ReadColors(byte[] source, int start, int triangleCount, CancellationToken token)
+    private static FaceStyle[] ReadColors(byte[] source, int start, int triangleCount, CancellationToken token)
     {
-        var colors = new Rgb?[triangleCount];
+        var colors = new FaceStyle[triangleCount];
         int mode = 0, count = 0, triangle = 0;
         Rgb? current = null, first = null, previous = null, penultimate = null;
         for (int offset = start; offset < source.Length; offset = MachineTools.NextRecord(source, offset))
@@ -136,7 +136,11 @@ internal static class OsdSurfaceColors
                     if (count >= 2 && (mode != 4 || count % 3 == 2))
                     {
                         Rgb? other = mode == 6 ? first : penultimate;
-                        colors[triangle++] = current == previous && current == other ? current : null;
+                        colors[triangle++] = current == null || previous == null || other == null
+                            ? default
+                            : current == previous && current == other
+                                ? new FaceStyle(current, false)
+                                : new FaceStyle(null, true);
                     }
                     penultimate = previous;
                     previous = current;
@@ -186,13 +190,14 @@ internal static class OsdSurfaceColors
             if (!facet.Box.Overlaps(target, tolerance)) continue;
             Uv[] footprint = projection.Footprint(facet, tolerance);
             if (Area(footprint) <= AreaEpsilon) continue;
-            Overlay(footprint, facet.Color, cells, triangle, ref budget, token);
+            Overlay(footprint, facet.Style, cells, triangle, ref budget, token);
         }
     }
 
-    private static void Overlay(Uv[] footprint, Rgb? color, List<Cell> cells,
+    private static void Overlay(Uv[] footprint, FaceStyle style, List<Cell> cells,
         int triangle, ref int budget, CancellationToken token)
     {
+        var color = style.Color;
         int initialCount = cells.Count;
         for (int i = initialCount - 1; i >= 0; i--)
         {
@@ -212,6 +217,7 @@ internal static class OsdSurfaceColors
             }
 
             if (Area(inside) <= AreaEpsilon) continue;
+            if (style.Gradient) throw Failure("AMBIGUOUS", triangle);
             if (color == null) throw Failure("UNMATCHED", triangle);
             if (cell.Color != null) throw Failure("AMBIGUOUS", triangle);
             if (cells.Count + outside.Count > CellLimit || inside.Length > CellVertexLimit ||
@@ -257,20 +263,21 @@ internal static class OsdSurfaceColors
         if ((budget & 1023) == 0) token.ThrowIfCancellationRequested();
     }
 
-    private static Facet MakeFacet(OsdMesh mesh, int index, Rgb? color)
+    private static Facet MakeFacet(OsdMesh mesh, int index, FaceStyle style)
     {
         int[] triangle = mesh.Triangles[index];
         Point a = Point.Read(mesh.Vertices[triangle[0]]);
         Point b = Point.Read(mesh.Vertices[triangle[1]]);
         Point c = Point.Read(mesh.Vertices[triangle[2]]);
         return new Facet(a, b, c, Point.Cross(b - a, c - a),
-            new Bounds(Point.Min(Point.Min(a, b), c), Point.Max(Point.Max(a, b), c)), color);
+            new Bounds(Point.Min(Point.Min(a, b), c), Point.Max(Point.Max(a, b), c)), style);
     }
 
     private readonly record struct Rgb(float R, float G, float B);
+    private readonly record struct FaceStyle(Rgb? Color, bool Gradient);
     private readonly record struct Cell(Uv[] Polygon, Rgb? Color);
     private sealed record Node(Bounds Box, int Start, int Count, Node? Left, Node? Right);
-    private readonly record struct Facet(Point A, Point B, Point C, Point Normal, Bounds Box, Rgb? Color);
+    private readonly record struct Facet(Point A, Point B, Point C, Point Normal, Bounds Box, FaceStyle Style);
 
     private readonly struct Projection
     {

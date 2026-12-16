@@ -2,6 +2,7 @@
 
 mod appearance;
 mod assembly;
+mod sheets;
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Write};
@@ -48,8 +49,9 @@ fn run() -> Fallible<()> {
         return Err("source must contain 1 byte to 512 MiB".into());
     }
     let text = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
-    let exchange =
+    let mut exchange =
         p21::parse(text.trim_start_matches('\u{feff}')).map_err(|error| error.to_string())?;
+    sheets::normalize(&mut exchange)?;
     let structure = solidcore_record::step::product::read(&exchange)?;
     let styles = appearance::read(&exchange, &structure)?;
     if std::env::args().nth(1).as_deref() == Some("--appearance") {

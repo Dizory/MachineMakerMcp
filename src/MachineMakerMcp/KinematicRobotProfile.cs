@@ -16,7 +16,9 @@ internal static partial class KinematicRobotLayout
 
         try
         {
-            var profile = RobotTcpWorker.FindProfile(template);
+            JsonElement? author = input.ValueKind == JsonValueKind.Object && input.TryGetProperty("tcpProfile", out var saved)
+                ? saved : null;
+            var profile = author is { } source ? RobotTcpWorker.ReadAuthorProfile(source, template) : RobotTcpWorker.FindProfile(template);
             if (profile == null)
             {
                 if (!KinematicStandard.IsRobotLayout(template)) RobotTcpWorker.Profile(template);
@@ -30,7 +32,7 @@ internal static partial class KinematicRobotLayout
             if (node.ContainsKey("origin") || node.ContainsKey("rotation"))
                 throw Error(context, "replaces tcp.origin and tcp.rotation");
             var fields = KinematicTree.Fields(input, context, "position", "rotation", "toolLength",
-                "toolOrientation", "measuredFrame", "acceptProfileMapping", "rotationTurns");
+                "toolOrientation", "measuredFrame", "acceptProfileMapping", "rotationTurns", "tcpProfile");
             bool panelMapping = fields["measuredFrame"].ValueKind == JsonValueKind.Undefined;
             var accepts = fields["acceptProfileMapping"];
             if (accepts.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.True or JsonValueKind.False))
@@ -56,7 +58,7 @@ internal static partial class KinematicRobotLayout
                 fields["toolOrientation"].ValueKind == JsonValueKind.Undefined ? null :
                     KinematicTree.ReadText(fields["toolOrientation"], context + ".toolOrientation"),
                 MeasuredFrame: panelMapping ? null : fields["measuredFrame"],
-                AcceptProfileMapping: accepts.ValueKind == JsonValueKind.True, RotationTurns: turns);
+                AcceptProfileMapping: accepts.ValueKind == JsonValueKind.True, RotationTurns: turns, TcpProfile: author);
             var frame = RobotTcpWorker.ResolvePose(profile, job).Frame;
             SetFrame(node, frame);
 
