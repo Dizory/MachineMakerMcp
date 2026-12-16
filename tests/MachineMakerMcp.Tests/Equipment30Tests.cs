@@ -72,9 +72,9 @@ public sealed class Equipment30Tests
         var definition = Data("""
             {"name":"Transfer cell","nodes":[{"id":"Base","kind":"base"},
               {"id":"BeltMount","kind":"fixed","parent":"Base","origin":[100,50,12],"rotation":[0,0,90]},
-              {"id":"FeederFrame","kind":"fixed","parent":"Base","origin":[100,50,12],"rotation":[0,0,90]},
+              {"id":"FeederFrame","kind":"fixed","parent":"Base","origin":[100,50,72],"rotation":[0,0,90]},
               {"id":"Rail","kind":"linear","parent":"Base","direction":[-1,0,0],"address":"X","min":0,"max":100},
-              {"id":"Grip","kind":"tool","parent":"Rail","origin":[100,50,17],"rotation":[0,0,90],"number":1,
+              {"id":"Grip","kind":"tool","parent":"Rail","origin":[100,50,77],"rotation":[0,0,90],"number":1,
                "applications":["Gripper"]},
               {"id":"Part","kind":"workpiece","parent":"Base","number":1}]}
             """);
@@ -82,7 +82,7 @@ public sealed class Equipment30Tests
             {"workpiece":"Part","owner":"Feeder","sources":[{"id":"Feeder","node":"FeederFrame","origin":[0,0,5]}],
              "conveyor":{"id":"Pallet","anchor":"BeltMount","loadId":"Carrier","origin":[0,0,5],
                "definition":{"version":1,"sections":[{"id":"Belt","inletId":"I","outletId":"O","kind":"straightBelt",
-                 "start":{"position":[0,0,0],"rotation":[0,0,0,1]},"length":100,"width":100}]},
+                 "start":{"position":[0,0,60],"rotation":[0,0,0,1]},"length":100,"width":100}]},
                "motion":{"startSectionId":"Belt","fallbackSpeed":10,"loads":[{"id":"Carrier","startTime":1,"length":20,"width":20}]}},
              "samples":[
                {"time":0,"positions":{"X":0},"closed":["Grip"],"transfer":{"from":"Feeder","to":"Grip"}},
@@ -101,7 +101,7 @@ public sealed class Equipment30Tests
         Assert.Equal("Pallet", Owner(3));
         Assert.Equal(90, samples[3].GetProperty("worldMatrix")[3].GetDouble(), 9);
         Assert.Equal(50, samples[3].GetProperty("worldMatrix")[7].GetDouble(), 9);
-        Assert.Equal(17, samples[3].GetProperty("worldMatrix")[11].GetDouble(), 9);
+        Assert.Equal(77, samples[3].GetProperty("worldMatrix")[11].GetDouble(), 9);
         Assert.Equal(1, samples[3].GetProperty("worldMatrix")[4].GetDouble(), 9);
         Assert.Equal(10, samples[3].GetProperty("conveyor").GetProperty("routeDistance").GetDouble(), 9);
         Assert.Equal("transferred", Status(4));

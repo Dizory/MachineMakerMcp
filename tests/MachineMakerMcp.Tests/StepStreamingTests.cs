@@ -55,7 +55,15 @@ public sealed class StepStreamingTests
         using var reader = new BinaryReader(buffer);
         var styles = new StepStyles.Model(StepStyles.Read(reader), 1, [31]);
         var osd = StepFacetImage.EncodeKernel(reader, 1, styles);
-        Assert.Equal(240 + 52 + 39, osd.Count);
+        var summary = OsdExchange.Read(osd.AsSpan(), default, out int matrix);
+        Assert.Equal(3, summary.surfaceVertices);
+        int begin = MachineTools.NextRecord(osd.AsSpan(), matrix);
+        int color = MachineTools.NextRecord(osd.AsSpan(), begin);
+        var rgb = osd.AsSpan()[color..];
+        Assert.Equal((byte)4, rgb[0]);
+        Assert.Equal(1f, System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(rgb[1..]));
+        Assert.Equal(0f, System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(rgb[5..]));
+        Assert.Equal(0f, System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(rgb[9..]));
         Assert.Equal(new System.Numerics.Vector3(1, 0, 0), Assert.Single(styles.Colors!));
         Assert.Equal(new StepTransparency(0.25, 0, 1), Assert.Single(styles.Finish()!.Transparency!));
     }
