@@ -21,11 +21,12 @@ public static class RobotTcpTools
         [Description("ID либо путь Schema/… для frameEdit в явном дереве. Родитель должен совпадать с владельцем TCP.")] string? nodeId = null,
         [Description("Измеренная матрица TCP во фланце, 4×4 по строкам. Заменяет position, rotation, toolLength и toolOrientation.")] JsonElement? measuredFrame = null,
         [Description("Явно принять поведение MM19 при противоречивом или отсутствующем соглашении.")] bool acceptProfileMapping = false,
-        [Description("Авторское разложение углов в градусах. Axis: 1=X, 2=Y, 3=Z. Field: ±1…±3.")] RotationTurn[]? rotationTurns = null)
+        [Description("Авторское разложение углов в градусах. Axis: 1=X, 2=Y, 3=Z. Field: ±1…±3.")] RotationTurn[]? rotationTurns = null,
+        [Description("Сохраняемый объект mm.robot-tcp-profile/1 с template, rotationFields и turns.")] JsonElement? tcpProfile = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (nodeId != null) KinematicTcp.FrameId(nodeId);
-        var job = new RobotTcpWorker.Job(template, position, rotation, toolLength, toolOrientation, nodeId, measuredFrame, acceptProfileMapping, rotationTurns);
+        var job = new RobotTcpWorker.Job(template, position, rotation, toolLength, toolOrientation, nodeId, measuredFrame, acceptProfileMapping, rotationTurns, tcpProfile);
         try { return RobotTcpWorker.Calculate(job); }
         catch (InvalidDataException ex) { throw new McpException(ex.Message); }
     }

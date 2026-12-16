@@ -114,8 +114,8 @@ builder.Services.AddMcpServer(options =>
         "Проверьте позу явного XML после правок в preview_kinematic_template. Для смены активной оснастки задайте equipmentSelections. " +
         "Передайте полученный template и привязки images в create_kinematic_draft. Явное дерево меняйте через definition.edits, каналы через submachines. " +
         "У штатного класса смотрите properties. Для изменения структуры вызовите inspect_standard_template с expand=true. " +
-        "Для стороннего MMA или MMM с неизвестными классами используйте open_native_archive и save_native_archive. Для комплекта XML разных типов используйте inspect_template_declarations. " +
-        "Для расчёта движения в MCP сохраните явное дерево с exactMotion=true и используйте sample_archive_motion. В редакторе поза будет фиксированной. Для замкнутых механизмов используйте solve_closed_motion. " +
+        "Для стороннего MMA или MMM используйте open_native_archive, для правки свойств save_native_archive, для структуры edit_native_graph. Для восстановления из AdditionalData используйте recover_graph_project. Переносимый шаблон из деклараций создаёт compile_template_declarations. " +
+        "Для расчёта движения в MCP сохраните явное дерево с exactMotion=true и используйте sample_archive_motion. В редакторе поза будет фиксированной. Для замкнутых механизмов используйте solve_closed_motion или сохраните closedMotion в MMA или MMM без includeScheme. Экспериментальный splitSwissGraph для B1 и B2 не проверен в редакторе. " +
         "Для аппроксимации нелинейного привода в XML задайте drive.xmlTolerance в мм для ползуна или в градусах для поворотной оси. " +
         "Для нелинейной связи задайте drive.law. При requiresExternalCoordination=true XML не управляет ведомой осью автоматически. " +
         "Для проверки всех активных пар передайте pathBodies как bodies в check_kinematic_collisions. " +

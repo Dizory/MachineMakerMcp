@@ -11,7 +11,8 @@ public static partial class OsdTools
 {
     [McpServerTool(Name = "create_robot_spec", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Создать JSON для загрузки параметров Generic Robot того же класса в MachineMaker " +
-        "или подготовить явное дерево для Robot4Axes и Robot5Axes.")]
+        "или подготовить явное дерево для Robot4Axes и Robot5Axes. " +
+        "Четырёхосевой Generic Robot поддерживает конкретные классы Scara4Axes и Palletizing.")]
     public static string CreateRobotSpec(
         [Description("Объект {name, class, brand?, model?, plane?:ZX|ZY, baseAtJ2?, joints, tcp?}. " +
             "class: Robot6Axes, Robot6AxesHeavyDuty, Robot6AxesFlexibleHeavyDuty, Cobot6Axes, Cobot7Axes, Scara4Axes или Palletizing. " +

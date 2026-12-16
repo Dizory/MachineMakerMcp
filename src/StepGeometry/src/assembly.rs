@@ -159,6 +159,41 @@ impl<'a> Walk<'a> {
             let rep = &self.structure.representations[index];
             self.representations(&group, IDENTITY, &[name(&rep.name, "Unnamed part")], &[], 0)?;
         }
+        // The product reader seeds its traversal with solid items. A loose
+        // representation listing an OPEN_SHELL directly is not such a seed.
+        // Only look at representation items, never the shells inside a BREP.
+        let visited: HashSet<_> = self.structure.representations.iter().map(|r| r.entity).collect();
+        let mut loose = HashMap::new();
+        let exchange = self.exchange;
+        for (&id, entity) in &exchange.entities {
+            if visited.contains(&id) || !entity.name().ends_with("SHAPE_REPRESENTATION") {
+                continue;
+            }
+            let p = entity.params();
+            let Some(items) = p.get(1).and_then(Param::as_list) else { continue };
+            let context = p.get(2).and_then(Param::as_ref_id);
+            let mut bodies = Vec::new();
+            for item in items.iter().filter_map(Param::as_ref_id) {
+                if !exchange.get(item).is_some_and(|s| matches!(s.name(), "OPEN_SHELL" | "ORIENTED_OPEN_SHELL")) {
+                    continue;
+                }
+                self.validate_units(context)?;
+                if let Some(previous) = loose.insert(item, context) {
+                    if previous != context {
+                        return Err(format!("shell #{item} has conflicting representation contexts"));
+                    }
+                    continue;
+                }
+                if !self.body_entities.insert(item) {
+                    return Err(format!("shell #{item} has ambiguous placement"));
+                }
+                bodies.push(Body { entity: item, definition: 0, context, world: IDENTITY });
+            }
+            if !bodies.is_empty() {
+                let label = p.first().and_then(Param::as_str).unwrap_or("");
+                self.add_part(&[name(label, "Unnamed part")], &[], bodies)?;
+            }
+        }
         // Never label a body as millimetres when there is no length context.
         if self.parts.is_empty() {
             return Err("no representation with explicit length units".into());
@@ -196,7 +231,8 @@ impl<'a> Walk<'a> {
             if rep
                 .items
                 .iter()
-                .any(|item| matches!(item.kind, ItemKind::Body(_) | ItemKind::Mapped { .. }))
+                .any(|item| matches!(item.kind, ItemKind::Body(_) | ItemKind::Mapped { .. })
+                    || open_shell(&rep.kind, &item.kind))
             {
                 self.validate_units(rep.context)?;
             }
@@ -223,7 +259,7 @@ impl<'a> Walk<'a> {
                             ));
                         }
                     }
-                    ItemKind::Body(_) => {
+                    kind if matches!(kind, ItemKind::Body(_)) || open_shell(&rep.kind, kind) => {
                         if let Some(previous) = contexts.insert(item.entity, rep.context) {
                             if previous != rep.context {
                                 return Err(format!(
@@ -241,6 +277,7 @@ impl<'a> Walk<'a> {
                             });
                         }
                     }
+                    ItemKind::Body(_) => unreachable!("body matched above"),
                     ItemKind::Other(kind) => {
                         if kind.contains("FACE_SET")
                             || kind.starts_with("TESSELLATED_")
@@ -354,6 +391,11 @@ impl<'a> Walk<'a> {
         self.parts.push(Part { path, scopes: scopes.to_vec(), bodies });
         Ok(())
     }
+}
+
+fn open_shell(representation: &str, item: &ItemKind) -> bool {
+    representation.ends_with("SHAPE_REPRESENTATION")
+        && matches!(item, ItemKind::Other(name) if matches!(name.as_str(), "OPEN_SHELL" | "ORIENTED_OPEN_SHELL"))
 }
 
 fn name<'a>(preferred: &'a str, fallback: &'a str) -> &'a str {

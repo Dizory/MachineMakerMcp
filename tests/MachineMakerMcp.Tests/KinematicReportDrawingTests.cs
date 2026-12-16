@@ -52,4 +52,38 @@ public sealed class KinematicReportDrawingTests
             Directory.Delete(Path.GetDirectoryName(htmlPath)!);
         }
     }
+
+    [Fact]
+    public async Task AppliesEditorDimensionStyleToReportAndSheet()
+    {
+        using var definition = JsonDocument.Parse("""
+            {"name":"Assembly","nodes":[{"id":"Base","kind":"base"}],
+             "drawingDimensions":[{"view":"Front","first":[0,0,0],"second":[20,0,0],
+                 "lineColor":"#123456","textColor":"#abcdef","lineWidth":2.5,"textSize":14}]}
+            """);
+        using var drawing = JsonDocument.Parse("""
+            {"scale":{"paper":1,"model":1},"views":[{"name":"Front"}]}
+            """);
+        using var response = JsonDocument.Parse(await OsdTools.CreateKinematicReport(
+            definition.RootElement, drawing: drawing.RootElement));
+        string htmlPath = response.RootElement.GetProperty("path").GetString()!;
+        string svgPath = response.RootElement.GetProperty("drawingSheets")[0].GetProperty("path").GetString()!;
+        try
+        {
+            XNamespace ns = "http://www.w3.org/2000/svg";
+            var svg = XDocument.Load(svgPath);
+            Assert.Equal(3, svg.Descendants(ns + "line").Count(line =>
+                (string?)line.Attribute("stroke") == "#123456" && (double?)line.Attribute("stroke-width") == 2.5));
+            Assert.Equal(2, svg.Descendants(ns + "polygon").Count(e => (string?)e.Attribute("fill") == "#123456"));
+            Assert.Contains(svg.Descendants(ns + "text"), e => e.Value == "20 мм" &&
+                (string?)e.Attribute("fill") == "#abcdef" && (double?)e.Attribute("font-size") == 14);
+            string html = await File.ReadAllTextAsync(htmlPath);
+            Assert.Contains("stroke-width=\"2.5\"", html);
+            Assert.Contains("fill=\"#abcdef\"", html);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(htmlPath)!, recursive: true);
+        }
+    }
 }

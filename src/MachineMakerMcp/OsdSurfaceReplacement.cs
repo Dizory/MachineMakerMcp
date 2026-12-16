@@ -13,14 +13,15 @@ public static partial class OsdTools
 
     [McpServerTool(Name = "replace_osd_surface", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Заменить поверхность OSD сеткой из .sc, .osd или фасетного .step/.stp. Matrix, линии и Snap остаются в системе исходника. " +
-        "frame задаёт систему входной сетки: osd-local или osd-placed. Для .sc и STEP подтвердите units=mm. Для STEP с несколькими телами задайте stepPartIndex с нуля. " +
+        "frame задаёт систему входной сетки: osd-local или osd-placed. deltaRowMajor задаёт общее жёсткое преобразование OSD. " +
+        "Сетка osd-placed задаётся в итоговых координатах после deltaRowMajor. Для .sc и STEP подтвердите units=mm. Для STEP с несколькими телами задайте stepPartIndex с нуля. " +
         "Цвета исходника переносятся автоматически. Для нескольких цветов используется геометрическое соответствие с colorToleranceMm (по умолчанию 0.001 мм). " +
         "При однозначном покрытии новый треугольник может быть разрезан по границам цветов. Для ручного назначения используйте triangleColors для всей сетки или colorOverrides с элементами {triangleIndex,rgb} для отдельных входных треугольников.")]
     public static Task<string> ReplaceSurface(string path, string sourceSha256, string replacementPath,
         string replacementSha256, string frame, string? units = null, double[][]? triangleColors = null,
         int? stepPartIndex = null,
         CancellationToken cancellationToken = default, double? colorToleranceMm = null,
-        SurfaceColorOverride?[]? colorOverrides = null) => Run(cancellationToken, async () =>
+        SurfaceColorOverride?[]? colorOverrides = null, double[]? deltaRowMajor = null) => Run(cancellationToken, async () =>
     {
         if (frame is not ("osd-local" or "osd-placed")) throw new McpException("OSD_REPLACEMENT_FRAME");
         if (triangleColors != null && colorOverrides != null)
@@ -29,6 +30,7 @@ public static partial class OsdTools
         if (!(colorTolerance > 0) || !double.IsFinite(colorTolerance * colorTolerance))
             throw new McpException("OSD_SURFACE_COLOR_TOLERANCE: Specify a positive finite tolerance in millimeters.");
         byte[] source = await Snapshot(path, sourceSha256, cancellationToken);
+        if (deltaRowMajor != null) source = OsdRigid.Apply(source, deltaRowMajor, cancellationToken);
         var original = OsdExchange.Read(source, cancellationToken, out int matrixOffset);
         if (string.IsNullOrEmpty(replacementPath)) throw new McpException("OSD_PATH");
         string extension = Path.GetExtension(replacementPath).ToLowerInvariant();
@@ -125,8 +127,7 @@ public static partial class OsdTools
             {
                 if (firstSurfaceColor < 0 && original.surfaceVertices > 0 && colorOffset >= 0)
                     firstSurfaceColor = colorOffset;
-                if (firstSurfaceColor < 0 || colorOffset < 0 || !source.AsSpan(colorOffset, 13).SequenceEqual(
-                        source.AsSpan(firstSurfaceColor, 13)))
+                if (firstSurfaceColor < 0 || colorOffset < 0 || !SameColor(source, colorOffset, firstSurfaceColor))
                     mixed = true;
             }
             // Drop old facet normals along with their vertices. Preserve color state for later wire records.
@@ -210,6 +211,15 @@ public static partial class OsdTools
         var json = JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web)!.AsObject();
         json["colorOverridesApplied"] = count;
         return json;
+    }
+
+    private static bool SameColor(byte[] data, int first, int second)
+    {
+        if (first == second) return true;
+        for (int component = 1; component <= 9; component += sizeof(float))
+            if (ReadCoordinate(data.AsSpan(first + component)) != ReadCoordinate(data.AsSpan(second + component)))
+                return false;
+        return true;
     }
 
     private static double ReadCoordinate(ReadOnlySpan<byte> raw) => BinaryPrimitives.ReadSingleLittleEndian(raw);

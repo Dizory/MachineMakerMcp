@@ -27,7 +27,7 @@ public static partial class OsdTools
             "drive:{source,ratio,offset?} задаёт зависимость оси от ID другой оси для режима Internal. " +
             "assembly:{parallelJoints23?,connectedJoints34?,connectedJoints46?,connectedJoints56?}. " +
             "jointCouplings:{j23?,j34?,j46?,j56?} заменяет стандартные поправки по флагам для команд панели. " +
-            "nativeTcp:{position,rotation,toolLength,toolOrientation?,acceptProfileMapping?,rotationTurns?} или {measuredFrame} задаёт TCP для robotProfile. " +
+            "nativeTcp:{position,rotation,toolLength,toolOrientation?,acceptProfileMapping?,rotationTurns?,tcpProfile?} или {measuredFrame} задаёт TCP для robotProfile. " +
             "Для фирменных WH заполните workpieceOnFlange и fixedTool, оба с measuredFrame. " +
             "Рама заготовки задана во фланце, рама неподвижного инструмента в мировой системе. " +
             "Для неоднозначного профиля передайте измеренную матрицу либо явно примите отображение полей панели. " +
@@ -39,7 +39,7 @@ public static partial class OsdTools
             "Robot6Axes и FanucCobot6 требуют ровно 6 вращательных осей. Palletizing требует, чтобы первые 3 оси были вращательными. " +
             "Для команд панели укажите явные positions. model задаёт преобразование координат суставов.")]
         string model = "Internal",
-        [Description("Точный ID встроенного фирменного профиля TCP. Геометрия и пределы задаются в setup.")]
+        [Description("ID встроенного профиля TCP или template из авторского tcpProfile. Геометрия и пределы задаются в setup.")]
         string? robotProfile = null) =>
         JsonSerializer.Serialize(KinematicRobotLayout.Generate(name, setup, model, robotProfile), JsonSerializerOptions.Web);
 }

@@ -4,7 +4,7 @@ using ModelContextProtocol;
 namespace MachineMakerMcp;
 
 // The schema exposes a common axis parameter and a constant Scale.
-internal static class KinematicDriveExport
+internal static partial class KinematicDriveExport
 {
     internal static KinematicTree Expand(KinematicTree tree,
         IDictionary<string, KinematicHarmonicApproximation>? approximations = null, bool approximationsOnly = false)
@@ -91,6 +91,7 @@ internal static class KinematicDriveExport
                 continue;
             }
             KinematicHarmonic[] harmonics;
+            double linearScale = 0;
             if (drive.XmlTolerance == null && HasDirectSine(node, drive))
             {
                 var law = drive.Law!;
@@ -104,6 +105,12 @@ internal static class KinematicDriveExport
                     throw new McpException("KINEMATIC_DRIVE_XML_RANGE: " + node.Id);
                 else
                     harmonics = [new(frequency, amplitude * double.CosPi(phase), amplitude * double.SinPi(phase))];
+            }
+            else if (drive.XmlTolerance == null && node.Kind == "linear" &&
+                TryNativeExpression(drive, root, byId[drive.Source], out harmonics, out linearScale))
+            {
+                if (harmonics.Length > Math.Max(0, (128 - depth) / 3))
+                    throw new McpException("KINEMATIC_DRIVE_XML_DEPTH: " + node.Id);
             }
             else if (node.Kind == "linear" && drive.XmlTolerance is { } tolerance)
             {
@@ -154,9 +161,23 @@ internal static class KinematicDriveExport
                 Joint(3 * i + 3, harmonic.Frequency, Arm(-1));
                 origin = d.Select(component => -harmonic.Cosine * component).ToArray();
             }
-            Add(node with { Parent = parent, Kind = "fixed", Drive = null, ParameterId = null,
-                Origin = origin, OriginExpressions = harmonics.Length == 0 ? node.OriginExpressions : null,
-                Home = 0, Design = 0 });
+            var relocated = node with
+            {
+                Parent = parent, Origin = origin,
+                OriginExpressions = harmonics.Length == 0 ? node.OriginExpressions : null
+            };
+            Add(linearScale == 0
+                ? relocated with { Kind = "fixed", Drive = null, ParameterId = null, Home = 0, Design = 0 }
+                : relocated with
+                {
+                    Home = linearScale * root.Home, Design = linearScale * root.Design,
+                    Drive = MakeRotation(root, linearScale) with
+                    {
+                        Minimum = Math.Min(linearScale * root.Min, linearScale * root.Max),
+                        Maximum = Math.Max(linearScale * root.Min, linearScale * root.Max),
+                        SpeedFactor = Math.Abs(linearScale)
+                    }
+                });
         }
         return tree with { Nodes = nodes.ToArray() };
 

@@ -76,6 +76,7 @@ internal sealed partial class AssemblyArchive
         // The conventional single-axis importer cannot reconstruct unequal clone
         // scales or a manufacturer's auxiliary joints from an unannotated graph.
         if ((type is "Robot6AxesHeavyDuty" or "Robot6AxesFlexibleHeavyDuty" or "Palletizing" ||
+             (type == "SwissType2FBMachine" && CopySource(0)?.SplitSwissGraph == true) ||
              Child(root, "m_ClonedNodes")?.HasElements == true) && files.ContainsKey(ArchiveSource.SchemeEntry(0)))
         {
             var source = SourceFor(sha, 0, out _);
@@ -92,7 +93,8 @@ internal sealed partial class AssemblyArchive
                     schema = "mm.mechanism-tree/1", sourceSha256 = digest, mechanismType = type,
                     sourceNames = recovered.Nodes.ToDictionary(n => n.Id, n => n.Id),
                     draftArguments = new { definition = driven },
-                    archiveArguments = new { definition = authored, includeScheme = true, rotaryDriver = source.RotaryDrivers.Length > 0 },
+                    archiveArguments = new { definition = authored, includeScheme = true, rotaryDriver = source.RotaryDrivers.Length > 0,
+                        splitSwissGraph = source.SplitSwissGraph },
                     projection = "authoredMechanism", nativeMetadataPreserved = false, editorVerified = false
                 }, Json);
             }

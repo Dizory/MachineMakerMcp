@@ -20,8 +20,12 @@ internal static class StepStandalone
     internal static void Export(byte[] input, string output, bool splitBodies = false, string? sourceDirectory = null)
     {
         // Avoid allocating an entire faceted graph for ordinary analytic/spline BREP files.
-        if (BrepAvailable && input.AsSpan().IndexOf("FACETED_BREP"u8) < 0 &&
-            input.AsSpan().IndexOf("POLY_LOOP"u8) < 0)
+        var text = input.AsSpan();
+        bool containsSheets = text.IndexOf("FACE_BASED_SURFACE_MODEL"u8) >= 0 ||
+            text.IndexOf("OPEN_SHELL"u8) >= 0;
+        if (containsSheets && !BrepAvailable) throw new McpException("STEP_GEOMETRY_UNAVAILABLE");
+        if (BrepAvailable && (containsSheets ||
+            text.IndexOf("FACETED_BREP"u8) < 0 && text.IndexOf("POLY_LOOP"u8) < 0))
         {
             RunKernel(output, splitBodies, sourceDirectory);
             return;

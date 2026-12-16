@@ -267,7 +267,7 @@ internal sealed partial class AssemblyArchive
 
     internal async Task<string> SaveCopy(string sourceSha256, JsonElement? edits, JsonElement? replacements,
         CancellationToken token, bool regeneratePreview = false, byte[]? original = null,
-        Dictionary<XElement, string>? native = null)
+        Dictionary<XElement, string>? native = null, int graphEdits = 0)
     {
         if (!digest.Equals(sourceSha256, StringComparison.OrdinalIgnoreCase)) throw Error("DIGEST_MISMATCH");
         var changes = new Dictionary<string, string>();
@@ -304,7 +304,7 @@ internal sealed partial class AssemblyArchive
             foreach (var (leaf, value) in native) leaf.Value = value;
             ValidateNativeChanges(native.Keys);
         }
-        bool xmlChanged = changes.Count > 0 || native is { Count: > 0 };
+        bool xmlChanged = changes.Count > 0 || native is { Count: > 0 } || graphEdits > 0;
         if (xmlChanged)
         {
             RefreshFrames(fields.Where(f=>changes.ContainsKey(f.Id)).Select(f=>f.Element)
@@ -346,7 +346,7 @@ internal sealed partial class AssemblyArchive
         if (regeneratePreview) files[PreviewEntry] = ArchivePreview.Render(xml.Root!, files, token,out previewBoundsOnly);
         byte[] outputBytes;
         if (original != null)
-            outputBytes = UpdateNativeZip(original, xmlChanged, replaced, regeneratePreview, token);
+            outputBytes = UpdateNativeZip(original, xmlChanged, replaced, regeneratePreview, token, graphEdits > 0);
         else
         {
             using var result = new MemoryStream();
@@ -374,7 +374,7 @@ internal sealed partial class AssemblyArchive
             folder.Write(name, outputBytes, check.digest);
             return JsonSerializer.Serialize(new { path = Path.Combine(folder.Path, name), sha256 = check.digest,
                 sourceSha256 = digest, project = original == null ? Info() : NativeInfo(), edited = changes.Keys,
-                changedNativeFields = native?.Count ?? 0, byteIdentical = digest == check.digest,
+                changedNativeFields = native?.Count ?? 0, graphEdits, byteIdentical = digest == check.digest,
                 snapshotMayBeStale = (xmlChanged || replaced.Count > 0) && files.Keys.Any(k =>
                     Key(k).StartsWith("MCP/definition-", StringComparison.OrdinalIgnoreCase)),
                 replaced, archiveVerified = true,

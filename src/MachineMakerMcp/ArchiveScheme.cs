@@ -74,7 +74,7 @@ internal sealed partial class AssemblyArchive
         {
             token.ThrowIfCancellationRequested();
             if (pose.ValueKind != JsonValueKind.Object) throw Error("POSE_FORMAT");
-            frames.Add(KinematicPoses.Preview(tree, pose));
+            frames.Add(KinematicPoses.Preview(tree, source.ClosedMotion?.SolvePose(tree, pose, token) ?? pose));
         }
         return JsonSerializer.Serialize(new { scope = "authoredMechanism", sourceSha256 = digest, index,
             source.FixedPose, frames, camVerified = false }, Json);
@@ -86,10 +86,12 @@ internal sealed partial class AssemblyArchive
 
     internal async Task<string> RebuildSource(string sha, int index, JsonElement? axes, JsonElement? archivePose,
         bool? generateCh, CancellationToken token, JsonElement? machineSettings = null, bool restoreMotion = false,
-        bool? rotaryDriver = null, JsonElement? drives = null, bool? exactMotion = null)
+        bool? rotaryDriver = null, JsonElement? drives = null, bool? exactMotion = null,
+        ArchiveSource? recovered = null)
     {
         if (restoreMotion && (archivePose.HasValue || exactMotion == true)) throw Error("POSE_CONFLICT");
-        var source = SourceFor(sha, index, out _);
+        var source = recovered ?? SourceFor(sha, index, out _);
+        if (source.ClosedMotion != null && (restoreMotion || exactMotion == false)) throw Error("CLOSED_MOTION_REQUIRES_SOLVER");
         var folder = StepImageDirectory.CreateKinematicDraft();
         try
         {
@@ -133,12 +135,13 @@ internal sealed partial class AssemblyArchive
             bool exact = !restoreMotion && (exactMotion ?? source.ExactMotion);
             if (exact && rotaryDriver == true) throw Error("POSE_CONFLICT");
             var pose = restoreMotion ? null : archivePose ?? (source.ExactMotion && !exact ? null : source.FixedPose);
-            bool includeScheme = !exact || source.ExactMotion && source.CompiledScheme != null;
+            bool includeScheme = source.RecoveredIncludeScheme ?? (!exact || source.ExactMotion && source.CompiledScheme != null);
             bool adapter = rotaryDriver ?? (!pose.HasValue && source.RotaryDrivers.Length > 0);
             return mechanism
-                ? await OsdTools.CreateMmmMechanism(input, token, hulls, includeScheme, pose, adapter && !exact, exact)
+                ? await OsdTools.CreateMmmMechanism(input, token, hulls, includeScheme, pose, adapter && !exact, exact, source.SplitSwissGraph, source.ClosedMotion)
                 : await OsdTools.CreateMmaProject(token, input, generateCh: hulls, includeScheme: includeScheme, archivePose: pose,
-                    rotaryDriver: adapter && !exact, exactMotion: exact);
+                    rotaryDriver: adapter && !exact, exactMotion: exact, splitSwissGraph: source.SplitSwissGraph,
+                    closedMotion: source.ClosedMotion);
         }
         finally { folder.Cleanup(); }
     }

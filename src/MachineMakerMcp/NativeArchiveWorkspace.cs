@@ -245,7 +245,7 @@ internal sealed partial class AssemblyArchive
             }
             if (left.Value == right.Value) return;
             string name = left.Name.LocalName;
-            if (ChannelNil(left) || left.Attribute(References + "Ref") != null ||
+            if (IsGraphRecipe(left) || IsGraphRecipe(right) || ChannelNil(left) || left.Attribute(References + "Ref") != null ||
                 left.Nodes().Any(n => n is not XText) || right.Nodes().Any(n => n is not XText) ||
                 left.Parent?.Name.LocalName == "Matrix" || left == Child(xml.Root, mechanism ? "Caption" : "Name") ||
                 name.Equals("Key", StringComparison.OrdinalIgnoreCase) || name.Equals("Address", StringComparison.OrdinalIgnoreCase) ||
@@ -289,7 +289,7 @@ internal sealed partial class AssemblyArchive
     }
 
     private byte[] UpdateNativeZip(byte[] original, bool xmlChanged, HashSet<string> replaced, bool preview,
-        CancellationToken token)
+        CancellationToken token, bool structural = false)
     {
         if (!xmlChanged && replaced.Count == 0 && !preview) return original;
         using var buffer = new MemoryStream();
@@ -300,7 +300,8 @@ internal sealed partial class AssemblyArchive
             foreach (var (name, data) in files)
             {
                 token.ThrowIfCancellationRequested();
-                if (!(xmlChanged && name.Equals(description, StringComparison.OrdinalIgnoreCase) ||
+                if (!(structural && (name.Equals(Params, StringComparison.OrdinalIgnoreCase) || zip.GetEntry(name) == null) ||
+                    xmlChanged && name.Equals(description, StringComparison.OrdinalIgnoreCase) ||
                     preview && name.Equals(PreviewEntry, StringComparison.OrdinalIgnoreCase) || replaced.Contains(Key(name)))) continue;
                 var entry = zip.GetEntry(name) ?? zip.CreateEntry(name, CompressionLevel.Fastest);
                 using var target = entry.Open();
