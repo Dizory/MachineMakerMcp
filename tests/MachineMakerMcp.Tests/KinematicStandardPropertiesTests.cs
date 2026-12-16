@@ -7,6 +7,43 @@ namespace MachineMakerMcp.Tests;
 public class KinematicStandardPropertiesTests
 {
     [Fact]
+    public void NumericFormulasReadOriginalValuesAndApplyAtomically()
+    {
+        var resources = XElement.Parse("""
+            <SCCollection>
+              <SCType ID="StockMachine" Type="ComplexType">
+                <SCType ID="Distance" Type="Double" DefaultValue="2" />
+                <SCType ID="Count" Type="Integer" DefaultValue="4" />
+              </SCType>
+            </SCCollection>
+            """);
+        var catalog = KinematicStandardProperties.Inspect(resources.Elements().Single(), [resources]);
+        var machine = XElement.Parse("""<SCType><Distance DefaultValue="3" /></SCType>""");
+        using var request = JsonDocument.Parse("""
+            [
+              {"path":"Distance","value":{"formula":"x * 2 + [Count]"}},
+              {"path":"Count","value":{"formula":"[Distance] + 2"}}
+            ]
+            """);
+        KinematicStandardProperties.Apply(machine, request.RootElement, catalog);
+        Assert.Equal("10", (string?)machine.Element("Distance")?.Attribute("DefaultValue"));
+        Assert.Equal("5", (string?)machine.Element("Count")?.Attribute("DefaultValue"));
+
+        var before = new XElement(machine);
+        foreach (string formula in new[] { "x / 0", "x / 3", "[distance]", "unknown(1)" })
+        {
+            var invalid = JsonSerializer.SerializeToElement(new object[]
+            {
+                new { path = "Distance", value = 2 },
+                new { path = "Count", value = new { formula } }
+            });
+            var error = Assert.Throws<McpException>(() => KinematicStandardProperties.Apply(machine, invalid, catalog));
+            Assert.StartsWith("KINEMATIC_STANDARD_PROPERTIES: properties.Count.value:", error.Message);
+            Assert.True(XNode.DeepEquals(before, machine));
+        }
+    }
+
+    [Fact]
     public void DiscoversLiteralSettingsInInheritedGroups()
     {
         var resources = XElement.Parse("""

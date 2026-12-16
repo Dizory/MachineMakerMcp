@@ -67,6 +67,77 @@ public sealed class KinematicClonesTests
         Assert.True(XNode.DeepEquals(clonedBefore, schema));
     }
 
+    [Fact]
+    public void ClonesOffsetMovingBranchWithIndependentParameters()
+    {
+        var schema = XElement.Parse("""
+            <Schema>
+              <SCType ID="Fixture" Type="TMachineNode">
+                <Matrix><SCType ID="T1" Type="TTranslateX" DefaultValue="4"/></Matrix>
+                <SCType ID="Slide" Type="TMachineAxis">
+                  <AxisType DefaultValue="Linear"/><ParameterName DefaultValue="SlidePos"/>
+                  <Matrix><SCType ID="T1" Type="TTranslateZ" DefaultValue="6"/></Matrix>
+                  <SCType ID="Spindle" Type="TMachineAxis">
+                    <AxisType DefaultValue="Rotary"/><ParameterName DefaultValue="SpindlePos"/>
+                    <SCType ID="Tool" Type="TToolHolderNode">
+                      <SpindleParamID DefaultValue="SpindlePos"/><XAxisID DefaultValue="Slide"/>
+                    </SCType>
+                  </SCType>
+                </SCType>
+              </SCType>
+            </Schema>
+            """);
+        var state = XElement.Parse("""
+            <MachineStateParameters>
+              <SCType ID="SlidePos" Type="TMachineStateParameter">
+                <Address DefaultValue="X"/><Max DefaultValue="10"/>
+              </SCType>
+              <SCType ID="SpindlePos" Type="TMachineStateParameter"><Address DefaultValue="C"/></SCType>
+            </MachineStateParameters>
+            """);
+        var source = Child(schema, "Fixture");
+        var edits = KinematicTree.Fields(JsonSerializer.SerializeToElement(new
+        {
+            count = 2,
+            axes = new[]
+            {
+                new { Slide = new { parameter = "Slide2Pos", address = "U" },
+                    Spindle = new { parameter = "Spindle2Pos", address = "A" } },
+                new { Slide = new { parameter = "Slide3Pos", address = "V" },
+                    Spindle = new { parameter = "Spindle3Pos", address = "B" } }
+            }
+        }), "edits.clone", "count", "center", "axes");
+        var schemaBefore = new XElement(schema);
+        var existingAddress = Child(state, "SpindlePos").Element("Address")!;
+        existingAddress.SetAttributeValue("DefaultValue", "v");
+        var stateBefore = new XElement(state);
+        Assert.Contains("duplicate or retired axis address", Assert.Throws<McpException>(() =>
+            KinematicClones.Apply(schema, source, edits, new HashSet<string>(), state)).Message);
+        Assert.True(XNode.DeepEquals(schemaBefore, schema));
+        Assert.True(XNode.DeepEquals(stateBefore, state));
+        existingAddress.SetAttributeValue("DefaultValue", "C");
+
+        KinematicClones.Apply(schema, source, edits, new HashSet<string>(), state);
+
+        var first = Child(schema, "Fixture_1");
+        Assert.Equal(-2, Transform(first, "TTranslateX"), 8);
+        Assert.Equal(2 * Math.Sqrt(3), Transform(first, "TTranslateY"), 8);
+        Assert.Null(first.Attribute("IsClonedByNode"));
+        var slide = Child(first, "Slide_1");
+        var spindle = Child(slide, "Spindle_1");
+        var tool = Child(spindle, "Tool_1");
+        Assert.Equal(6, Transform(slide, "TTranslateZ"), 8);
+        Assert.Equal("Slide2Pos", Value(slide.Element("ParameterName")!));
+        Assert.Equal("Spindle2Pos", Value(spindle.Element("ParameterName")!));
+        Assert.Equal("Spindle2Pos", Value(tool.Element("SpindleParamID")!));
+        Assert.Equal("Slide_1", Value(tool.Element("XAxisID")!));
+        Assert.Equal("10", Value(Child(state, "Slide2Pos").Element("Max")!));
+        Assert.Equal("U", Value(Child(state, "Slide2Pos").Element("Address")!));
+        Assert.Equal("V", Value(Child(state, "Slide3Pos").Element("Address")!));
+        Assert.Equal("A", Value(Child(state, "Spindle2Pos").Element("Address")!));
+        Assert.Equal("B", Value(Child(state, "Spindle3Pos").Element("Address")!));
+    }
+
     private static double Transform(XElement element, string type) =>
         (double?)element.Element("Matrix")!.Elements("SCType").SingleOrDefault(e => (string?)e.Attribute("Type") == type)
             ?.Attribute("DefaultValue") ?? 0;

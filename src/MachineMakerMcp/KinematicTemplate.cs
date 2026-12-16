@@ -49,7 +49,7 @@ public static partial class OsdTools
         }).ToArray();
 
     private static async Task<KinematicPlan> PrepareKinematics(JsonElement definition, string id, Guid guid,
-        bool generateCh, CancellationToken token, bool editorReady = false)
+        bool generateCh, CancellationToken token, bool editorReady = false, bool framesOnly = false)
     {
         if (definition.ValueKind == JsonValueKind.Object && definition.TryGetProperty("swiss", out _))
             return KinematicSwiss.Build(definition, id, guid);
@@ -68,7 +68,14 @@ public static partial class OsdTools
                 NonlinearDrives = DescribeDrives(tree, reports)
             };
         }
-        var fields = KinematicTree.Fields(definition, "definition", "name", "template", "images", "axes", "collisionPairs", "hulls", "machineDimensions", "holders", "submachines", "toolChange", "edits", "properties", "floorCS", "assembly", "leads", "drawingDimensions", "visual", "latheConnectors");
+        var fields = KinematicTree.Fields(definition, "definition", "name", "template", "images", "axes", "collisionPairs", "hulls", "machineDimensions", "holders", "submachines", "toolChange", "edits", "properties", "floorCS", "assembly", "leads", "drawingDimensions", "visual", "latheConnectors", "equipmentSelections");
+        if (framesOnly)
+        {
+            if (fields["name"].ValueKind == JsonValueKind.Undefined)
+                fields["name"] = JsonSerializer.SerializeToElement("Preview");
+            fields["images"] = JsonSerializer.SerializeToElement(new { });
+            fields["hulls"] = default;
+        }
         var template = KinematicTree.Fields(fields["template"], "template", "path", "standard", "sha256", "expand", "baseSha256");
         string hash = KinematicTree.ReadText(template["sha256"], "template.sha256");
         if (template["standard"].ValueKind != JsonValueKind.Undefined)
@@ -84,19 +91,19 @@ public static partial class OsdTools
                 if (KinematicStandard.IsMillingLayout(standard))
                     throw new McpException("KINEMATIC_STANDARD_EXPAND: milling layout is already explicit");
                 return PrepareTemplate(KinematicStandard.Expand(standard, hash, name, id, guid, fields["properties"]),
-                    fields, definition, id, guid, generateCh, "", editorReady);
+                    fields, definition, id, guid, generateCh, "", editorReady, framesOnly);
             }
             var inherited = KinematicStandard.Build(standard, hash, name,
                 id, guid, fields["axes"], fields["images"], fields["toolChange"], fields["properties"]);
             if (TemplateXmlType(inherited.Root!.Element("SCType")!) != "AbstractMachine")
             {
-                if (editorReady || new[] { "machineDimensions", "holders", "submachines", "edits" }
+                if (editorReady || new[] { "machineDimensions", "holders", "submachines", "edits", "equipmentSelections" }
                     .Any(k => fields[k].ValueKind != JsonValueKind.Undefined))
                     throw new McpException("KINEMATIC_STANDARD_PROFILE: use template.expand for structural edits");
                 fields["axes"] = default;
                 fields["toolChange"] = default;
             }
-            return PrepareTemplate(inherited, fields, definition, id, guid, generateCh, "", editorReady);
+            return PrepareTemplate(inherited, fields, definition, id, guid, generateCh, "", editorReady, framesOnly);
         }
         bool resolve = template["expand"].ValueKind != JsonValueKind.Undefined &&
             TemplateBool(template["expand"], "template.expand") == "True";
@@ -115,11 +122,11 @@ public static partial class OsdTools
             local = KinematicStandard.ExpandInherited(local, source, baseHash, fields["properties"]).Doc;
         }
         return PrepareTemplate(local, fields, definition, id, guid, generateCh,
-            Path.GetDirectoryName(Path.GetFullPath(path))!, editorReady);
+            Path.GetDirectoryName(Path.GetFullPath(path))!, editorReady, framesOnly);
     }
 
     private static KinematicPlan PrepareTemplate(XDocument doc, Dictionary<string, JsonElement> fields,
-        JsonElement definition, string id, Guid guid, bool generateCh, string folder, bool editorReady)
+        JsonElement definition, string id, Guid guid, bool generateCh, string folder, bool editorReady, bool framesOnly)
     {
         string name = KinematicTree.ReadText(fields["name"], "name");
         if (doc.Root is not { } root || root.Name != "SCCollection" ||
@@ -160,6 +167,50 @@ public static partial class OsdTools
         if (fields["drawingDimensions"].ValueKind != JsonValueKind.Undefined)
             KinematicDrawing.Apply(schema, JsonSerializer.SerializeToElement(Array.Empty<int>()));
         changes.Apply(fields["edits"]);
+        if (fields["equipmentSelections"].ValueKind != JsonValueKind.Undefined && type != "AbstractMachine")
+            throw new McpException("KINEMATIC_STANDARD_PROFILE: expand before selecting equipment");
+        KinematicEquipmentSelections.Apply(schema, fields["equipmentSelections"]);
+        var (bindings, hulls) = framesOnly
+            ? (new Dictionary<string, KinematicImage>(), new Dictionary<string, (string Path, string Hash)>())
+            : BindTemplateGeometry(root, schema, fields, type, folder, generateCh);
+        ApplyTemplateDimensions(machine, fields["machineDimensions"]);
+        ApplyTemplateHolders(schema, fields["holders"]);
+        ApplyTemplateSubmachines(machine, schema, fields["submachines"]);
+        ApplyAxes(machine, state, fields["axes"], type == "AbstractMachine");
+        KinematicSettings.ToolChange(machine, fields["toolChange"]);
+        KinematicCollisions.Apply(machine, definition);
+        KinematicLatheConnectors.Apply(machine, fields["latheConnectors"]);
+        KinematicDrawing.Apply(schema, fields["drawingDimensions"]);
+        KinematicVisual.Apply(machine, fields["visual"]);
+        KinematicLeads.Apply(machine, fields["leads"]);
+        changes.Validate(definition);
+        KinematicFloor.Apply(machine, fields["floorCS"]);
+        KinematicAssembly.Apply(machine, fields["assembly"]);
+        string? group = (string?)machine.Element("Group")?.Attribute("DefaultValue");
+        string fallbackGroup = type switch
+        {
+            "SwissLathe2ChannelTemplate" => "Swiss",
+            "AbstractMillMachine" => "Milling",
+            "AbstractWireEDMMachine" => "WireEDM",
+            "AbstractArticulatedRobot" => "Robot",
+            _ when KinematicStandard.IsRobotLayout(type) => "Robot",
+            _ => "Inherited"
+        };
+        if (editorReady) KinematicTemplateEditor.Validate(doc, id);
+        return new(doc, name, type == "SwissLathe2ChannelTemplate" ? fallbackGroup : group ?? fallbackGroup, type, group,
+            schema.DescendantsAndSelf().Count(e => e == schema || e.Element("ImageFile") != null ||
+                IsBranchElement(e)),
+            state.Elements().Count(e => e.HasElements), bindings, new())
+        {
+            OriginalHulls = hulls, NonlinearDrives = changes.Drives.ToArray(),
+            RequiresExternalCoordination = changes.ExternalCoordination
+        };
+    }
+
+    private static (Dictionary<string, KinematicImage>, Dictionary<string, (string Path, string Hash)>)
+        BindTemplateGeometry(XElement root, XElement schema, Dictionary<string, JsonElement> fields,
+            string type, string folder, bool generateCh)
+    {
         // Never follow paths in a template. Only the caller's pinned local bindings are opened.
         if (fields["images"].ValueKind != JsonValueKind.Object) throw new McpException("KINEMATIC_TEMPLATE_IMAGES");
         var bindings = new Dictionary<string, KinematicImage>(StringComparer.Ordinal);
@@ -216,38 +267,7 @@ public static partial class OsdTools
             link.SetAttributeValue("DefaultValue", $@"Images\{key}.osd");
         }
         if (available.Count != 0) throw new McpException("KINEMATIC_TEMPLATE_UNUSED_IMAGE: " + available.First());
-        ApplyTemplateDimensions(machine, fields["machineDimensions"]);
-        ApplyTemplateHolders(schema, fields["holders"]);
-        ApplyTemplateSubmachines(machine, schema, fields["submachines"]);
-        ApplyAxes(machine, state, fields["axes"], type == "AbstractMachine");
-        KinematicSettings.ToolChange(machine, fields["toolChange"]);
-        KinematicCollisions.Apply(machine, definition);
-        KinematicLatheConnectors.Apply(machine, fields["latheConnectors"]);
-        KinematicDrawing.Apply(schema, fields["drawingDimensions"]);
-        KinematicVisual.Apply(machine, fields["visual"]);
-        KinematicLeads.Apply(machine, fields["leads"]);
-        changes.Validate(definition);
-        KinematicFloor.Apply(machine, fields["floorCS"]);
-        KinematicAssembly.Apply(machine, fields["assembly"]);
-        string? group = (string?)machine.Element("Group")?.Attribute("DefaultValue");
-        string fallbackGroup = type switch
-        {
-            "SwissLathe2ChannelTemplate" => "Swiss",
-            "AbstractMillMachine" => "Milling",
-            "AbstractWireEDMMachine" => "WireEDM",
-            "AbstractArticulatedRobot" => "Robot",
-            _ when KinematicStandard.IsRobotLayout(type) => "Robot",
-            _ => "Inherited"
-        };
-        if (editorReady) KinematicTemplateEditor.Validate(doc, id);
-        return new(doc, name, type == "SwissLathe2ChannelTemplate" ? fallbackGroup : group ?? fallbackGroup, type, group,
-            schema.DescendantsAndSelf().Count(e => e == schema || e.Element("ImageFile") != null ||
-                IsBranchElement(e)),
-            state.Elements().Count(e => e.HasElements), bindings, new())
-        {
-            OriginalHulls = hulls, NonlinearDrives = changes.Drives.ToArray(),
-            RequiresExternalCoordination = changes.ExternalCoordination
-        };
+        return (bindings, hulls);
     }
 
     private static void ApplyAxes(XElement machine, XElement state, JsonElement overrides, bool canRename)

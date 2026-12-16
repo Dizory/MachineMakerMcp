@@ -183,32 +183,61 @@ internal static class KinematicStandardProperties
             string path = KinematicTree.ReadText(fields["path"], "properties.path");
             if (!known.TryGetValue(path, out var property) || requests.ContainsKey(path))
                 throw new McpException(Error);
-            requests.Add(path, Format(property, fields["value"]));
+            var value = fields["value"];
+            requests.Add(path, value.ValueKind == JsonValueKind.Object
+                ? KinematicPropertyFormula.Format(property, value, ReadNumericReference)
+                : Format(property, value));
         }
 
         if (requests.Count == 0) return;
         var updated = new XElement(machine);
         foreach (var (path, value) in requests)
         {
-            var parent = updated;
-            foreach (string part in path.Split('.'))
-            {
-                var matches = parent.Elements().Where(e => string.Equals(Id(e), part, StringComparison.OrdinalIgnoreCase)).ToArray();
-                if (matches.Length == 0)
-                {
-                    var added = new XElement(part);
-                    parent.Add(added);
-                    parent = added;
-                }
-                else if (matches is [var match] && Id(match) == part) parent = match;
-                else throw new McpException(Error);
-            }
-            if (parent.Attributes().Any(a => a.Name != "DefaultValue" &&
-                a.Name.LocalName.Equals("DefaultValue", StringComparison.OrdinalIgnoreCase))) throw new McpException(Error);
+            var parent = FindMember(updated, path, create: true)!;
             parent.SetAttributeValue("DefaultValue", value);
         }
         machine.ReplaceNodes(updated.Nodes());
+
+        double? ReadNumericReference(string reference)
+        {
+            if (!known.TryGetValue(reference, out var property) || property.Kind is not ("integer" or "number"))
+                return null;
+            var member = FindMember(machine, reference, create: false);
+            var value = member?.Attribute("DefaultValue") is { } literal
+                ? DefaultValue(property.Kind, literal.Value, null)
+                : property.DefaultValue;
+            return value switch { int integer => integer, double number when double.IsFinite(number) => number, _ => null };
+        }
     }
+
+    private static XElement? FindMember(XElement parent, string path, bool create)
+    {
+        foreach (string part in path.Split('.'))
+        {
+            var matches = parent.Elements().Where(e => string.Equals(Id(e), part, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (matches is [var match] && Id(match) == part) parent = match;
+            else if (matches.Length != 0) throw new McpException(Error + ": " + path + ": ambiguous XML member");
+            else if (!create) return null;
+            else
+            {
+                var added = new XElement(part);
+                parent.Add(added);
+                parent = added;
+            }
+        }
+        if (parent.HasElements || !string.IsNullOrWhiteSpace(parent.Value) || parent.Attribute("DefaultValueExpression") != null)
+            throw new McpException(Error + ": " + path + ": expected a literal property");
+        if (parent.Attributes().Any(a => a.Name != "DefaultValue" &&
+            a.Name.LocalName.Equals("DefaultValue", StringComparison.OrdinalIgnoreCase)))
+            throw new McpException(Error + ": " + path + ": ambiguous DefaultValue attribute");
+        return parent;
+    }
+
+    internal static bool IsValidNumber(Property property, double number) =>
+        float.IsFinite((float)number) && (number == 0 || (float)number != 0) &&
+        number <= (property.Maximum ?? double.MaxValue) &&
+        (property.MinimumExclusive ? number > property.Minimum.GetValueOrDefault() :
+            number >= (property.Minimum ?? double.MinValue));
 
     private static string Format(Property property, JsonElement value)
     {
@@ -219,9 +248,7 @@ internal static class KinematicStandardProperties
             case "integer" when value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int integer):
                 return integer.ToString(CultureInfo.InvariantCulture);
             case "number" when value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double number) &&
-                float.IsFinite((float)number) && (number == 0 || (float)number != 0) && number <= (property.Maximum ?? double.MaxValue) &&
-                (property.MinimumExclusive ? number > property.Minimum.GetValueOrDefault() :
-                    number >= (property.Minimum ?? double.MinValue)):
+                IsValidNumber(property, number):
                 return number.ToString("R", CultureInfo.InvariantCulture);
             case "enum" when value.ValueKind == JsonValueKind.String && value.GetString() is { } choice &&
                 property.AllowedValues!.Contains(choice, StringComparer.Ordinal):

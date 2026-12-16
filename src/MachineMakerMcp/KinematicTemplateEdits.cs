@@ -87,7 +87,7 @@ public static partial class OsdTools
                     "value" => ["op", "path", "value"],
                     "image" => ["op", "id", "enabled"],
                     "visibility" => ["op", "id", "holder"],
-                    "clone" => ["op", "id", "count", "center"],
+                    "clone" => ["op", "id", "count", "center", "axes"],
                     "linkedCopies" => ["op", "id", "count"],
                     _ => throw Error("unknown op " + op)
                 };
@@ -156,7 +156,7 @@ public static partial class OsdTools
                 if (node == schema || TemplateXmlType(node) == "TMachineEquipmentBaseNode")
                     throw Error("protected node " + Id(node));
                 var branch = WithFrame(node);
-                if (driveNodes.Contains(branch) || op == "remove" && branch.Descendants().Any(driveNodes.Contains))
+                if (driveNodes.Contains(branch) || (op is "remove" or "clone") && branch.Descendants().Any(driveNodes.Contains))
                     throw Error("set the drive geometry in edits.add.nodes");
                 if (op is "clone" or "linkedCopies")
                 {
@@ -164,7 +164,7 @@ public static partial class OsdTools
                         throw Error("missing clone parent");
                     foreach (var e in branch.Ancestors().TakeWhile(n => n != machine)) affectedParents.Add(Id(e));
                     if (op == "linkedCopies") KinematicClones.Linked(schema, branch, f["count"], removed);
-                    else KinematicClones.Apply(schema, branch, f, removed);
+                    else KinematicClones.Apply(schema, branch, f, removed, state, removedAddresses);
                     continue;
                 }
                 if (op == "axis") EditAxis(node, f);
