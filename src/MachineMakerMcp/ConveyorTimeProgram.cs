@@ -3,7 +3,8 @@ namespace MachineMakerMcp;
 internal static partial class ConveyorMotion
 {
     internal sealed record TimeKnot(double Time, LoadFrame Frame);
-    internal sealed record TimeProgram(double End, double PositionTolerance, double AngleTolerance, TimeKnot[][] Tracks);
+    internal sealed record TimeProgram(double End, double PositionTolerance, double AngleTolerance, TimeKnot[][] Tracks,
+        bool IsDistance = false);
 
     private static TimeProgram BuildTimeProgram(List<Segment> route, Placement[] placements,
         Dictionary<string, List<Phase>> timelines, double end, double positionTolerance, double angleTolerance,

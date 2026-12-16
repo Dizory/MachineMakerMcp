@@ -114,7 +114,9 @@ builder.Services.AddMcpServer(options =>
         "Проверьте позу явного XML после правок в preview_kinematic_template. Для смены активной оснастки задайте equipmentSelections. " +
         "Передайте полученный template и привязки images в create_kinematic_draft. Явное дерево меняйте через definition.edits, каналы через submachines. " +
         "У штатного класса смотрите properties. Для изменения структуры вызовите inspect_standard_template с expand=true. " +
-        "Для автономного нелинейного привода задайте drive.xmlTolerance в мм для ползуна или в градусах для поворотной оси. " +
+        "Для стороннего MMA или MMM с неизвестными классами используйте open_native_archive и save_native_archive. Для комплекта XML разных типов используйте inspect_template_declarations. " +
+        "Для расчёта движения в MCP сохраните явное дерево с exactMotion=true и используйте sample_archive_motion. В редакторе поза будет фиксированной. Для замкнутых механизмов используйте solve_closed_motion. " +
+        "Для аппроксимации нелинейного привода в XML задайте drive.xmlTolerance в мм для ползуна или в градусах для поворотной оси. " +
         "Для нелинейной связи задайте drive.law. При requiresExternalCoordination=true XML не управляет ведомой осью автоматически. " +
         "Для проверки всех активных пар передайте pathBodies как bodies в check_kinematic_collisions. " +
         "Смотрите coverageComplete и separationProven. Для одной пары используйте check_kinematic_path. " +

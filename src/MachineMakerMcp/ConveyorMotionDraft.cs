@@ -12,12 +12,16 @@ internal sealed partial class ConveyorMotionDraft
     private readonly LoadBinding[] bindings;
     private readonly ConveyorRoute.Section? routeAxisSection;
 
-    private sealed record LoadBinding(string LoadId, string NodeId, string Suffix, string[] Addresses);
+    private sealed record LoadBinding(string LoadId, string NodeId, string Suffix, string[] Addresses)
+    {
+        public string RouteAddress => Suffix == "1" ? PathAddress : PathAddress + Suffix;
+        public string RouteNode => Suffix == "1" ? PathNode : PathNode + Suffix;
+    }
 
     private ConveyorMotionDraft(ConveyorMotion.Result motion, ConveyorRoute.Section[] sections)
     {
         this.motion = motion;
-        if (motion.AxisMode == "routeAxis")
+        if (motion.AxisMode == "routeAxis" && motion.Program == null)
             routeAxisSection = sections.Single(section => section.Id == motion.Sections[0]);
         bindings = motion.Placements.Select((placement, index) =>
         {
@@ -87,8 +91,6 @@ internal sealed partial class ConveyorMotionDraft
     private void WriteRouteAxis(List<object> nodes, List<string> files, StepImageDirectory images,
         ConveyorRoute.Section section, CancellationToken token)
     {
-        var placement = motion.Placements[0];
-        var binding = bindings[0];
         bool curved = section.Kind == "curvedBelt";
         string kind = curved ? "rotary" : "linear";
         var (sin, cos) = Math.SinCos(section.Yaw);
@@ -97,19 +99,25 @@ internal sealed partial class ConveyorMotionDraft
         double[] pivot = [section.Position.X - radial[0], section.Position.Y - radial[1], section.Position.Z];
         double[] direction = curved ? [0, 0, Math.Sign(section.Sweep)] : [-sin, cos, 0];
         double max = PathValue(section.PathLength);
-        nodes.Add(new
+        for (int i = 0; i < bindings.Length; i++)
         {
-            id = PathNode, parent = "Conveyor", kind, address = PathAddress,
-            direction, home = PathValue(placement.Load.Distance), min = 0, max,
-            supportShortestPathRotation = curved ? (bool?)false : null
-        });
-        string follower = binding.NodeId + "Travel";
-        nodes.Add(new
-        {
-            id = follower, parent = "Conveyor", kind, origin = pivot, direction, min = 0, max,
-            drive = new { source = PathNode, ratio = 1 }
-        });
-        WriteBox(nodes, files, images, binding.NodeId, follower, placement.Load, radial, section.Yaw * Degrees, token);
+            token.ThrowIfCancellationRequested();
+            var placement = motion.Placements[i];
+            var binding = bindings[i];
+            nodes.Add(new
+            {
+                id = binding.RouteNode, parent = "Conveyor", kind, address = binding.RouteAddress,
+                direction, home = PathValue(placement.Load.Distance), min = 0, max,
+                supportShortestPathRotation = curved ? (bool?)false : null
+            });
+            string follower = binding.NodeId + "Travel";
+            nodes.Add(new
+            {
+                id = follower, parent = "Conveyor", kind, origin = pivot, direction, min = 0, max,
+                drive = new { source = binding.RouteNode, ratio = 1 }
+            });
+            WriteBox(nodes, files, images, binding.NodeId, follower, placement.Load, radial, section.Yaw * Degrees, token);
+        }
     }
 
     private static void WriteBox(List<object> nodes, List<string> files, StepImageDirectory images, string id, string parent,
@@ -135,10 +143,17 @@ internal sealed partial class ConveyorMotionDraft
             token.ThrowIfCancellationRequested();
             var visible = sample.Loads.ToDictionary(position => position.LoadId, StringComparer.Ordinal);
             var positions = new Dictionary<string, double>(bindings.Length * 5, StringComparer.Ordinal);
-            if (motion.Program != null)
+            if (motion.Program is { IsDistance: false })
                 positions.Add(TimeAddress, sample.Time);
-            else if (routeAxisSection != null)
-                positions.Add(PathAddress, PathValue(sample.Loads.FirstOrDefault()?.RouteDistance ?? motion.Placements[0].Load.Distance));
+            else if (motion.AxisMode == "routeAxis")
+            {
+                for (int i = 0; i < bindings.Length; i++)
+                {
+                    var binding = bindings[i];
+                    var load = visible.GetValueOrDefault(binding.LoadId);
+                    positions.Add(binding.RouteAddress, PathValue(load?.RouteDistance ?? motion.Placements[i].Load.Distance));
+                }
+            }
             else
             {
                 for (int i = 0; i < bindings.Length; i++)
@@ -160,12 +175,21 @@ internal sealed partial class ConveyorMotionDraft
         return new
         {
             schema = "mm.conveyor-axis-motion/1", mode = motion.AxisMode, motion.RouteLength, motion.Sections,
-            pathAxis = routeAxisSection == null ? null : new
+            pathAxes = motion.AxisMode != "routeAxis" ? null : bindings.Select(binding => new
             {
-                address = PathAddress, units = routeAxisSection.Kind == "curvedBelt" ? "deg" : "mm", min = 0,
-                max = PathValue(routeAxisSection.PathLength)
+                binding.LoadId, address = binding.RouteAddress, units = routeAxisSection?.Kind == "curvedBelt" ? "deg" : "mm",
+                min = 0, max = PathValue(motion.RouteLength)
+            }).ToArray(),
+            pathAxis = motion.AxisMode != "routeAxis" ? null : new
+            {
+                address = PathAddress, units = routeAxisSection?.Kind == "curvedBelt" ? "deg" : "mm", min = 0,
+                max = PathValue(motion.RouteLength)
             },
-            timeAxis = motion.Program is { } time ? new
+            routeTolerance = motion.Program is { IsDistance: true } distance ? new
+            {
+                positionToleranceMm = distance.PositionTolerance, angleToleranceDeg = distance.AngleTolerance
+            } : null,
+            timeAxis = motion.Program is { IsDistance: false } time ? new
             {
                 address = TimeAddress, units = "s", min = 0, max = time.End,
                 positionToleranceMm = time.PositionTolerance, angleToleranceDeg = time.AngleTolerance
@@ -174,10 +198,10 @@ internal sealed partial class ConveyorMotionDraft
             {
                 binding.LoadId, binding.NodeId,
                 model = "Images/" + binding.NodeId + ".osd",
-                axisAddresses = motion.Program != null ? (object)new { time = TimeAddress } : routeAxisSection == null
+                axisAddresses = motion.Program is { IsDistance: false } ? (object)new { time = TimeAddress } : motion.AxisMode != "routeAxis"
                     ? (object)new { x = binding.Addresses[0], y = binding.Addresses[1], z = binding.Addresses[2],
                         yaw = binding.Addresses[3], pitch = binding.Addresses[4] }
-                    : new { path = PathAddress }
+                    : new { path = binding.RouteAddress }
             }).ToArray(),
             samples
         };

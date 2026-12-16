@@ -13,7 +13,7 @@ public static partial class OsdTools
         "Возвращает OSD, draftArguments и расчёт прямого отрезка проволоки при заданных координатах.")]
     public static Task<string> GenerateWireEdmGeometry(
         [Description("Имя станка.")] string name,
-        [Description("Уровни lowerZ, upperZ, workpieceZ и габариты bedWidth, bedDepth, bedHeight, tableWidth, tableDepth, tableThickness, guideDiameter, guideHeight. Все величины в мм.")] JsonElement? dimensions = null,
+        [Description("Уровни lowerZ, upperZ, workpieceZ, workpieceThickness (необязательно, растёт по +Z от workpieceZ) и габариты bedWidth, bedDepth, bedHeight, tableWidth, tableDepth, tableThickness, guideDiameter, guideHeight. Все величины в мм.")] JsonElement? dimensions = null,
         [Description("Ходы по адресам X, Y, U, V. Для каждой оси можно задать min, max, home в мм.")] JsonElement? axes = null,
         [Description("Координаты контрольной позы {X?,Y?,U?,V?} в мм. Пропущенные оси принимают положение home.")] JsonElement? positions = null,
         CancellationToken cancellationToken = default) => Run(cancellationToken, () =>
@@ -29,7 +29,7 @@ internal static class KinematicWireGeometry
         var empty = JsonSerializer.SerializeToElement(new { });
         var fields = KinematicTree.Fields(input ?? empty, "dimensions", "lowerZ", "upperZ", "workpieceZ",
             "bedWidth", "bedDepth", "bedHeight", "tableWidth", "tableDepth", "tableThickness",
-            "guideDiameter", "guideHeight");
+            "guideDiameter", "guideHeight", "workpieceThickness");
         var dimensions = new Dictionary<string, double>();
         double Read(string key, double fallback, double min = 1)
         {
@@ -43,6 +43,10 @@ internal static class KinematicWireGeometry
         double lower = Read("lowerZ", 0, -100000), upper = Read("upperZ", 150, -100000);
         double workpiece = Read("workpieceZ", 40, -100000);
         if (lower >= workpiece || workpiece >= upper) throw new McpException("WIRE_EDM_LEVELS: lowerZ < workpieceZ < upperZ");
+        double thickness = fields["workpieceThickness"].ValueKind == JsonValueKind.Undefined
+            ? 0 : Read("workpieceThickness", 0, 0.0001);
+        if (thickness > upper - workpiece)
+            throw new McpException("WIRE_EDM_LEVELS: workpieceZ + workpieceThickness must not exceed upperZ");
         double bedWidth = Read("bedWidth", 650), bedDepth = Read("bedDepth", 550), bedHeight = Read("bedHeight", 90);
         double tableWidth = Read("tableWidth", 400), tableDepth = Read("tableDepth", 320), plate = Read("tableThickness", 20);
         double diameter = Read("guideDiameter", 24), guideHeight = Read("guideHeight", 25);
@@ -86,10 +90,31 @@ internal static class KinematicWireGeometry
         double dx = top[0] - bottom[0], dy = top[1] - bottom[1], dz = top[2] - bottom[2];
         double horizontal = double.Hypot(dx, dy), length = double.Hypot(horizontal, dz);
         if (!double.IsFinite(length)) throw new McpException("WIRE_EDM_POSITION");
-        double ratio = (part[2] - bottom[2]) / dz;
-        double[] intersection = [bottom[0] + dx * ratio, bottom[1] + dy * ratio, part[2]];
+        double[] AtElevation(double z)
+        {
+            double ratio = (z - bottom[2]) / dz;
+            return [bottom[0] + dx * ratio, bottom[1] + dy * ratio, z];
+        }
+
+        double[] intersection = AtElevation(part[2]);
         double[] intersectionInWorkpiece = [intersection[0] - part[0], intersection[1] - part[1], 0];
         if (!intersectionInWorkpiece.All(double.IsFinite)) throw new McpException("WIRE_EDM_POSITION");
+
+        object? workpieceSection = null;
+        if (thickness > 0)
+        {
+            double[] upperIntersection = AtElevation(part[2] + thickness);
+            double[] upperInWorkpiece =
+                [upperIntersection[0] - part[0], upperIntersection[1] - part[1], thickness];
+            if (!upperInWorkpiece.All(double.IsFinite)) throw new McpException("WIRE_EDM_POSITION");
+            workpieceSection = new
+            {
+                lower = intersection, upper = upperIntersection,
+                lowerInWorkpiece = intersectionInWorkpiece, upperInWorkpiece = upperInWorkpiece,
+                offsetMm = double.Hypot(upperInWorkpiece[0] - intersectionInWorkpiece[0],
+                    upperInWorkpiece[1] - intersectionInWorkpiece[1])
+            };
+        }
 
         var directory = StepImageDirectory.Create(facets: true);
         var models = new List<object>();
@@ -131,7 +156,7 @@ internal static class KinematicWireGeometry
                 {
                     lowerEndpoint = bottom, upperEndpoint = top, lengthMm = length,
                     tiltDegFromPositiveZ = Math.Atan2(horizontal, dz) * (180 / Math.PI),
-                    intersection, intersectionInWorkpiece
+                    intersection, intersectionInWorkpiece, workpieceSection
                 },
                 draftArguments = new { definition = Definition() }
             };

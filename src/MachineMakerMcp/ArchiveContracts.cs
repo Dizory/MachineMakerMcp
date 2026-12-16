@@ -7,6 +7,14 @@ namespace MachineMakerMcp;
 internal static partial class ArchiveGraph
 {
     internal const string Prefix = "http://schemas.datacontract.org/2004/07/";
+    internal static string[]? NativeChoices(XElement field) => field.Name.LocalName switch
+    {
+        "HolderConnectorApplicationSet.MachiningApplication" => Enum.GetNames<Use>(),
+        "HolderType" => Enum.GetNames<SwissHolderType>(),
+        "CurrentKinematicType" => Enum.GetNames<ScaraMotion>(),
+        _ when field.Parent?.Name.LocalName == "ToolTypes" => Enum.GetNames<Use>(),
+        _ => null
+    };
     internal static void WritePose(Stream output, double[] frame) =>
         new DataContractSerializer(typeof(Pose)).WriteObject(output, new Pose(frame));
     internal const string Model = Prefix + "Assets.Scripts.Model";

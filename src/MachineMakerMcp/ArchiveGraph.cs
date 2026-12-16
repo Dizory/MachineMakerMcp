@@ -43,18 +43,24 @@ internal static partial class ArchiveGraph
     }
 
     internal static async Task<Built> Build(JsonElement definition, bool generateCh, CancellationToken token,
-        bool includeScheme = false, JsonElement? archivePose = null, bool rotaryDriver = false)
+        bool includeScheme = false, JsonElement? archivePose = null, bool rotaryDriver = false, bool exactMotion = false)
     {
         var tree = KinematicTree.ForPreview(SchemeInput(definition, out var subAxial), out var xml);
         if (tree.Nodes.Length == 0 || tree.Nodes.Length > 512) throw new McpException("MMM_NODE_COUNT");
-        if (archivePose.HasValue && (!includeScheme || archivePose.Value.ValueKind != JsonValueKind.Object ||
+        if (exactMotion)
+        {
+            if (rotaryDriver || tree.Nodes.Any(n => n.Drive?.OutputAddress != null))
+                throw new McpException("MMM_EXACT_MOTION: supply authored laws without rotaryDriver or outputAddress");
+            archivePose ??= JsonSerializer.SerializeToElement(new { });
+        }
+        if (archivePose.HasValue && (!(includeScheme || exactMotion) || archivePose.Value.ValueKind != JsonValueKind.Object ||
             tree.NativeSwiss || tree.Group == "Robot" || !tree.Nodes.Any(n => n.Drive != null)))
             throw new McpException("MMM_FIXED_POSE: supply includeScheme and an explicit driven machine tree.");
         var projection = archivePose.HasValue ? KinematicPoses.Solve(tree, archivePose).ToDictionary(p => p.Node.Id) : null;
         var authored = tree;
         bool linked = includeScheme && projection == null && !tree.NativeSwiss && tree.Group != "Robot" &&
             tree.Nodes.Any(n => n.Drive != null);
-        var recipe = new ArchiveSource(definition) { FixedPose = archivePose };
+        var recipe = new ArchiveSource(definition) { FixedPose = archivePose, ExactMotion = exactMotion };
         if (rotaryDriver && !linked)
             throw new McpException("MMM_ROTARY_DRIVER: use includeScheme and a driven tree without archivePose");
         if (linked)
@@ -68,7 +74,7 @@ internal static partial class ArchiveGraph
         var parts = tree.Nodes.Where(n => n.Kind is not ("tool" or "workpiece")).ToArray();
         Unit owner = (tree.NativeSwiss ? "Swiss" : tree.Group) switch
         {
-            "Swiss" when !tree.NativeSwiss && includeScheme => new Lathe(),
+            "Swiss" when !tree.NativeSwiss && (includeScheme || exactMotion) => new Lathe(),
             "Swiss" => NewSwiss(tree),
             "Robot" => NewRobot(tree, parts),
             "Turning" or "MillTurn" => new Lathe(),

@@ -29,6 +29,7 @@ internal sealed class ArchiveSource
     internal byte[]? CompiledScheme { get; set; }
     internal JsonElement? Draft { get; set; }
     internal JsonElement? FixedPose { get; set; }
+    internal bool ExactMotion { get; set; }
     internal sealed record Driver(string Address, string Slide, string DriverId);
     internal Driver[] RotaryDrivers { get; set; } = [];
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
@@ -101,7 +102,7 @@ internal sealed class ArchiveSource
         {
             schema = "mm.definition/1", descriptionSha256, modelSetSha256, definition, bindings, schemeOnly = SchemeOnly,
             schemeSha256 = CompiledScheme == null ? null : Digest(CompiledScheme), fixedPose = FixedPose,
-            rotaryDrivers = RotaryDrivers
+            rotaryDrivers = RotaryDrivers, exactMotion = ExactMotion
         });
         return bytes.Length <= Limit ? bytes : throw Error("SIZE");
     }
@@ -118,6 +119,7 @@ internal sealed class ArchiveSource
         {
             SchemeOnly = envelope["schemeOnly"]!.Deserialize<string[]>() ?? throw Error(),
             FixedPose = envelope["fixedPose"]?.Deserialize<JsonElement>(),
+            ExactMotion = envelope["exactMotion"]?.GetValue<bool>() ?? false,
             RotaryDrivers = envelope["rotaryDrivers"]?.Deserialize<Driver[]>() ?? []
         };
         if (source.RotaryDrivers.Length > 512 || source.RotaryDrivers.Any(d => d == null ||
@@ -129,7 +131,8 @@ internal sealed class ArchiveSource
                 throw Error("SCHEME_CHANGED");
             source.CompiledScheme = scheme;
         }
-        else if (source.FixedPose.HasValue || source.RotaryDrivers.Length > 0) throw Error("SCHEME_MISSING");
+        else if (source.FixedPose.HasValue && !source.ExactMotion || source.RotaryDrivers.Length > 0) throw Error("SCHEME_MISSING");
+        if (source.ExactMotion && source.FixedPose is not { ValueKind: JsonValueKind.Object }) throw Error("EXACT_MOTION");
         var bindings = envelope["bindings"]!.AsObject();
         if (bindings.Count != source.images.Count) throw Error("BINDING");
         foreach (var (id, image) in source.images)
@@ -236,7 +239,7 @@ internal sealed partial class AssemblyArchive
             return JsonSerializer.Serialize(new
             {
                 sourceSha256 = digest, index, mechanisms = count, scope = "mechanismDefinition",
-                definition, source.SchemeOnly, source.FixedPose, source.RotaryDrivers,
+                definition, source.SchemeOnly, source.FixedPose, source.RotaryDrivers, source.ExactMotion,
                 archiveProjection = explicitSwiss ? "SwissType2FBMachineToExplicitTree" : null,
                 draftArguments = subAxial && !explicitSwiss ? null : new { definition = draft },
                 assemblyOnly

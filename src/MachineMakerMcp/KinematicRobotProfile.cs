@@ -30,19 +30,33 @@ internal static partial class KinematicRobotLayout
             if (node.ContainsKey("origin") || node.ContainsKey("rotation"))
                 throw Error(context, "replaces tcp.origin and tcp.rotation");
             var fields = KinematicTree.Fields(input, context, "position", "rotation", "toolLength",
-                "toolOrientation", "measuredFrame", "acceptProfileMapping");
+                "toolOrientation", "measuredFrame", "acceptProfileMapping", "rotationTurns");
             bool panelMapping = fields["measuredFrame"].ValueKind == JsonValueKind.Undefined;
             var accepts = fields["acceptProfileMapping"];
             if (accepts.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.True or JsonValueKind.False))
                 throw Error(context + ".acceptProfileMapping", "expected boolean");
-            if (panelMapping && profile.MappingStatus != "Behaviour" && accepts.ValueKind != JsonValueKind.True)
-                throw Error(context, "provide measuredFrame or explicitly accept the profile mapping");
+            RobotTcpTools.RotationTurn[]? turns = null;
+            var rawTurns = fields["rotationTurns"];
+            if (rawTurns.ValueKind != JsonValueKind.Undefined)
+            {
+                if (rawTurns.ValueKind != JsonValueKind.Array || rawTurns.GetArrayLength() != 3)
+                    throw Error(context + ".rotationTurns", "expected three turns");
+                turns = rawTurns.EnumerateArray().Select(turn =>
+                {
+                    var pair = KinematicTree.Fields(turn, context + ".rotationTurns", "axis", "field");
+                    if (pair["axis"].ValueKind != JsonValueKind.Number || !pair["axis"].TryGetInt32(out int axis) ||
+                        pair["field"].ValueKind != JsonValueKind.Number || !pair["field"].TryGetInt32(out int field))
+                        throw Error(context + ".rotationTurns", "expected integer axis and field");
+                    return new RobotTcpTools.RotationTurn(axis, field);
+                }).ToArray();
+            }
             var job = new RobotTcpWorker.Job(template,
                 Vector("position"), Vector("rotation"),
                 fields["toolLength"].ValueKind == JsonValueKind.Undefined ? null : Number(fields["toolLength"], "toolLength"),
                 fields["toolOrientation"].ValueKind == JsonValueKind.Undefined ? null :
                     KinematicTree.ReadText(fields["toolOrientation"], context + ".toolOrientation"),
-                MeasuredFrame: panelMapping ? null : fields["measuredFrame"]);
+                MeasuredFrame: panelMapping ? null : fields["measuredFrame"],
+                AcceptProfileMapping: accepts.ValueKind == JsonValueKind.True, RotationTurns: turns);
             var frame = RobotTcpWorker.ResolvePose(profile, job).Frame;
             SetFrame(node, frame);
 

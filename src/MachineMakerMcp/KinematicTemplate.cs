@@ -32,7 +32,9 @@ public static partial class OsdTools
         {
             nodeId = n.Id, n.Drive!.Source, n.Drive.OutputAddress,
             mode = reports.ContainsKey(n.Id) ? (n.Kind == "rotary" ? "rotaryApproximation" : "harmonicApproximation") :
-                n.Drive.OutputAddress == null ? "rotaryChain" : "externalCoordinates",
+                n.Drive.OutputAddress != null ? "externalCoordinates" :
+                KinematicDriveExport.TryNativeAffine(n, tree.Nodes.First(a => a.Id == n.Drive.RootId), out double scale)
+                    ? scale == 0 ? "fixed" : "nativeAffine" : "rotaryChain",
             approximation = reports.TryGetValue(n.Id, out var report) ? n.Kind == "rotary" ? (object)new
             {
                 requestedToleranceDeg = n.Drive.XmlTolerance, maximumErrorDeg = report.MaximumError,
@@ -76,7 +78,17 @@ public static partial class OsdTools
             fields["images"] = JsonSerializer.SerializeToElement(new { });
             fields["hulls"] = default;
         }
-        var template = KinematicTree.Fields(fields["template"], "template", "path", "standard", "sha256", "expand", "baseSha256");
+        var template = KinematicTree.Fields(fields["template"], "template", "path", "standard", "sha256", "expand", "baseSha256", "declarations");
+        if (template["declarations"].ValueKind != JsonValueKind.Undefined)
+        {
+            if (template.Any(field => field.Key != "declarations" && field.Value.ValueKind != JsonValueKind.Undefined))
+                throw new McpException("KINEMATIC_TEMPLATE_DECLARATIONS: declarations is an independent template source");
+            var document = await KinematicStandard.ExpandDeclarations(template["declarations"], token);
+            var machine = document.Root!.Element("SCType")!;
+            if (fields["properties"].ValueKind != JsonValueKind.Undefined)
+                KinematicStandardProperties.Apply(machine, fields["properties"], KinematicStandard.DeclarationProperties(machine));
+            return PrepareTemplate(document, fields, definition, id, guid, generateCh, "", editorReady, framesOnly);
+        }
         string hash = KinematicTree.ReadText(template["sha256"], "template.sha256");
         if (template["standard"].ValueKind != JsonValueKind.Undefined)
         {

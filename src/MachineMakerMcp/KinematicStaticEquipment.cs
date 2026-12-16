@@ -8,17 +8,18 @@ namespace MachineMakerMcp;
 
 public static partial class OsdTools
 {
-    [McpServerTool(Name = "generate_static_equipment", ReadOnly = true, Idempotent = true),
+    [McpServerTool(Name = "generate_static_equipment", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Добавляет съёмный стол FixedTable или неподвижный объект FixedObject к явной модели.")]
     public static string GenerateStaticEquipment(
         [Description("Исходное definition.nodes.")] JsonElement definition,
-        [Description("Профиль {id,parent,mechanism,origin?,rotation?,image?,surface?,holder?}. " +
+        [Description("Профиль {id,parent,mechanism,origin?,rotation?,image?,surface?,holder?,geometry?}. " +
             "FixedTable требует holder {id,number,channel?,origin?,rotation?}; surface — рама {origin?,rotation?}. " +
-            "FixedObject принимает локальный image {path,sha256,...}.")] JsonElement setup)
+            "FixedObject принимает локальный image {path,sha256,...}. geometry для FixedTable: {plateWidth,plateDepth,plateThickness,pedestalWidth,pedestalDepth,pedestalHeight} в мм.")] JsonElement setup,
+        CancellationToken cancellationToken = default)
     {
         var tree = KinematicTree.Parse(definition);
         var fields = KinematicTree.Fields(setup, "setup", "id", "parent", "mechanism", "origin", "rotation",
-            "image", "surface", "holder");
+            "image", "surface", "holder", "geometry");
         string Read(string key) => KinematicTree.ReadText(fields[key], "setup." + key);
         string id = Read("id"), parent = Read("parent"), mechanism = Read("mechanism");
         if (mechanism is not ("FixedTable" or "FixedObject"))
@@ -27,11 +28,16 @@ public static partial class OsdTools
             tree.Equipment.IsInactive(parent))
             throw new McpException("STATIC_EQUIPMENT: parent must be an active base, axis or fixed node");
 
+        bool generateGeometry = fields["geometry"].ValueKind != JsonValueKind.Undefined;
+        if (generateGeometry && (mechanism != "FixedTable" || fields["image"].ValueKind != JsonValueKind.Undefined))
+            throw new McpException("STATIC_EQUIPMENT: geometry requires FixedTable and a generated body image");
+
         var output = JsonNode.Parse(definition.GetRawText())!.AsObject();
         var nodes = output["nodes"]!.AsArray();
         string mount = id + "Mount";
         Add(mount, "fixed", parent, fields, "origin", "rotation");
-        Add(id, "fixed", mount, fields, "image");
+        var body = Add(id, "fixed", mount, fields, "image");
+        JsonObject? surfaceNode = null;
 
         string? fixture = null;
         if (mechanism == "FixedTable")
@@ -39,7 +45,7 @@ public static partial class OsdTools
             fixture = id + "Surface";
             var surface = fields["surface"].ValueKind == JsonValueKind.Undefined
                 ? JsonSerializer.SerializeToElement(new { }) : fields["surface"];
-            Add(fixture, "fixed", id, KinematicTree.Fields(surface, "setup.surface", "origin", "rotation"),
+            surfaceNode = Add(fixture, "fixed", id, KinematicTree.Fields(surface, "setup.surface", "origin", "rotation"),
                 "origin", "rotation");
             var holder = KinematicTree.Fields(fields["holder"], "setup.holder", "id", "number", "channel", "origin", "rotation");
             Add(KinematicTree.ReadText(holder["id"], "setup.holder.id"), "workpiece", fixture, holder,
@@ -60,18 +66,36 @@ public static partial class OsdTools
         var parsed = KinematicTree.Parse(result);
         var connectors = KinematicCell.GeneratorInlet(parsed, parent, mount, mechanism == "FixedTable" ? "table" : "generic").ToList();
         if (fixture != null) connectors.Add(new { id = "Fixture", node = fixture, kind = "fixture", role = "out" });
-        return JsonSerializer.Serialize(new
+        StepImageDirectory? images = null;
+        try
         {
-            definition = result, cellConnectors = connectors, recipe = new { definition, setup }
-        }, JsonSerializerOptions.Web);
+            if (generateGeometry)
+            {
+                var geometry = KinematicFixedTableGeometry.Read(fields["geometry"]);
+                images = StepImageDirectory.Create(facets: true);
+                geometry.Write(images, body, surfaceNode!, cancellationToken);
+                result = JsonSerializer.SerializeToElement(output);
+                KinematicTree.Parse(result);
+            }
+            return JsonSerializer.Serialize(new
+            {
+                definition = result, cellConnectors = connectors, recipe = new { definition, setup }
+            }, JsonSerializerOptions.Web);
+        }
+        catch
+        {
+            images?.Cleanup();
+            throw;
+        }
 
-        void Add(string nodeId, string kind, string owner, Dictionary<string, JsonElement> source, params string[] keys)
+        JsonObject Add(string nodeId, string kind, string owner, Dictionary<string, JsonElement> source, params string[] keys)
         {
             var node = new JsonObject { ["id"] = nodeId, ["parent"] = owner, ["kind"] = kind };
             foreach (string key in keys)
                 if (source[key].ValueKind != JsonValueKind.Undefined)
                     node[key] = JsonNode.Parse(source[key].GetRawText());
             nodes.Add(node);
+            return node;
         }
     }
 }
