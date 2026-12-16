@@ -31,7 +31,7 @@ internal static class MillingImage
     }
 
     internal const int MaxImages = 64;
-    internal const long MaxTotalBytes = 128L * 1024 * 1024;
+    internal const long MaxTotalBytes = 4L * MillingInventory.ImageLimit;
 
     internal static byte[] WithPlacement(byte[] source, double[] matrix)
     {
