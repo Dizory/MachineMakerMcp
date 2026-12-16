@@ -27,7 +27,7 @@ public static partial class OsdTools
         [Description("Локальный путь к cell.xml или cell.mm.json внутри сохранённой папки.")] string path,
         [Description("SHA-256 выбранного файла из save_kinematic_cell.")] string sourceSha256,
         [Description(KinematicCell.ReconnectionContract)] JsonElement? reconnect = null,
-        [Description("Массив {selector:'namespace:локальный_ID',activeNode:'локальный_ID_ветви_или_пустого_варианта'}.")]
+        [Description("Массив {selector:'namespace:локальный_ID',activeNode:'локальный_ID_ветви_или_пустого_варианта'} или {port:'namespace:выход',activeModule:'модуль' либо null}.")]
         JsonElement? equipmentSelections = null,
         [Description("Заменить весь список межмодульных связей после чтения. " + KinematicCell.LinkContract)]
         JsonElement? rebindLinks = null,

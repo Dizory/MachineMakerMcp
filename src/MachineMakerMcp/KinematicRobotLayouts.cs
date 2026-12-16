@@ -82,6 +82,26 @@ internal static partial class KinematicStandard
          value.Contains('[') && !System.Text.RegularExpressions.Regex.IsMatch(value, @"(?<!\])/|/(?!\[L\]|(?:sin|tan)\(\[MachineDimensions\.)")) &&
         !FileLiteral.IsMatch(value) && SafeStockValue(key, value.Replace('/', '*'));
 
+    internal static bool IsWorkpieceRobot(string id) =>
+        IsRobotLayout(id) && id.Contains("RobotTemplateWH", StringComparison.Ordinal);
+
+    private static object StandaloneRobotProfiles()
+    {
+        var native = RobotTcpWorker.ProfileIds.ToHashSet(StringComparer.Ordinal);
+        return native.Concat(Robots.Keys).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(id =>
+        {
+            bool workpiece = IsWorkpieceRobot(id);
+            bool panel = native.Contains(id) && !workpiece;
+            return new
+            {
+                id, tool = "generate_robot_layout", selection = "robotProfile", measuredGeometryRequired = true,
+                mode = workpiece ? "workpieceOnFlange" : panel ? "nativeTcp" : "measuredTcp",
+                requiredSetup = workpiece ? new[] { "joints", "flange", "workpieceOnFlange.measuredFrame", "fixedTool.measuredFrame" } :
+                    panel ? new[] { "joints", "flange" } : new[] { "joints", "flange", "nativeTcp.measuredFrame" }
+            };
+        }).ToArray();
+    }
+
     internal static bool IsRobotLayout(string id) => Robots.ContainsKey(id);
     internal static bool CanResolve(string id) => Resources.ContainsKey(id) || IsRobotLayout(id);
 

@@ -47,8 +47,26 @@ internal static partial class KinematicStandard
     internal static object List() => new
     {
         schema = "mm.standard-templates/1",
-        templates = Resources.Keys.Select(id => new { id, selection = "template.standard", canExpand = true }).ToArray(),
-        robotLayouts = Robots.Keys.Select(id => new { id, selection = "template.standard", inspectBeforeExpansion = true }).ToArray(),
+        templates = Resources.Keys.Select(id => new
+        {
+            id, selection = "template.standard", canExpand = true, requiresInstalledDeclarations = true
+        }).ToArray(),
+        robotLayouts = Robots.Keys.Select(id => new
+        {
+            id, selection = "template.standard", inspectBeforeExpansion = true, requiresInstalledDeclarations = true
+        }).ToArray(),
+        standaloneRoutes = new
+        {
+            milling = new { tool = "generate_milling_geometry", layoutIds = MillingLayouts },
+            wireEdm = new { tool = "generate_wire_edm_geometry", axes = new[] { "X", "Y", "U", "V" } },
+            turning = new { tool = "generate_lathe_layout", layoutIds = KinematicLatheLayouts.BuiltinIds },
+            swiss = new
+            {
+                tool = "inspect_standard_template", ids = KinematicBuiltin.SwissLayouts.Select(layout => "Swiss/" + layout),
+                result = "definition", runtimeBaseType = "SwissLathe2ChannelTemplate"
+            }
+        },
+        standaloneRobotProfiles = StandaloneRobotProfiles(),
         swissLayouts = KinematicBuiltin.SwissLayouts,
         builtin = KinematicBuiltin.Catalog(),
         millingLayouts = MillingLayouts.Select(id => new
@@ -290,7 +308,9 @@ public static partial class OsdTools
 {
     [McpServerTool(Name = "inspect_standard_template", ReadOnly = true, Idempotent = true),
      Description("Получить список штатных шаблонов и встроенных компоновок. По ID из builtin возвращает автономное definition. " +
-        "Каталоги templates, millingLayouts, robotLayouts, swissLayouts. Для токарных компоновок вызовите generate_lathe_layout. Для базового класса по умолчанию возвращает properties с допустимыми значениями. При expand=true возвращает явное дерево и поля для edits.value. " +
+        "standaloneRoutes показывает автономные генераторы для фрезерных, токарных, Swiss и проволочно-эрозионных станков. " +
+        "standaloneRobotProfiles перечисляет профили для generate_robot_layout. Штатные классы из templates и robotLayouts читают внешние декларации. " +
+        "Для базового класса по умолчанию возвращает properties с допустимыми значениями. При expand=true возвращает явное дерево и поля для edits.value. " +
         "Для create_kinematic_draft передайте встроенное definition или template из ответа и images (можно {}).")]
     public static string InspectStandardTemplate(
         [Description("Идентификатор из списка шаблонов.")] string? id = null,

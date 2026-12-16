@@ -8,7 +8,8 @@ internal static partial class KinematicCell
     internal const string ModuleContract =
         "Массив {namespace,definition,addresses,parent?,mount?,origin?,rotation?,connectors?,connection?}. " +
         "addresses отображает каждый адрес модуля в адрес ячейки. parent — ID узла ячейки, mount — локальный ID, по умолчанию Base. " +
-        "connectors:[{id,node,kind:head|gripper|positioner|rail|fixture|generic,role:in|out}]. " +
+        "connectors:[{id,node,kind,role:in|out,interfaceId?,activeModule?}]. kind: head, gripper, positioner, rail, fixture, generic, chuck, turret, spindle, adapter, robot, table, conveyor, toolBlock или собственный ID. " +
+        "У портов должны совпадать kind и interfaceId. Поле activeModule на выходе включает сменную оснастку: имя модуля или null (пусто). " +
         "Вместо parent и mount можно задать connection:{host:'namespace:connector',mount:'локальный вход'}. " +
         "origin в мм, rotation XYZ в градусах.";
 
@@ -24,7 +25,11 @@ internal static partial class KinematicCell
         "connection:null возвращает монтаж к parent и mount (по умолчанию Base). " +
         "Указанные origin в мм и rotation XYZ в градусах заменяют смещения, null сбрасывает.";
 
-    private sealed record Connector(string Key, string Node, string CellNode, string Kind, string Role);
+    private sealed record Connector(string Key, string Node, string CellNode, string Kind, string Role,
+        string? InterfaceId, bool Exchange, string? Active)
+    {
+        internal string Socket => Key.Replace(':', '_') + "_Socket";
+    }
     internal sealed record Connection(string Host, string Mount);
     private sealed record Module(string Namespace, KinematicTree Tree, string Parent, string Mount,
         Dictionary<string, JsonElement> Fields, Dictionary<string, JsonElement> Parts,
@@ -62,23 +67,28 @@ internal static partial class KinematicCell
             var parts = KinematicTree.Fields(definition, prefix + ".definition", "name", "group", "nodes",
                 "machineDimensions", "equipment", "collisionPairs", "submachines", "latheConnectors");
             var tree = KinematicTree.ForPreview(definition);
-            if (tree.Group != group) throw Error(prefix + ": group must match " + group);
+            if (tree.Group != group && fields["connection"].ValueKind == JsonValueKind.Undefined)
+                throw Error(prefix + ": a different group requires an explicit connector");
 
             var byId = tree.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
             var ports = new Dictionary<string, Connector>(StringComparer.Ordinal);
             var portIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var port in Entries(fields["connectors"], prefix + ".connectors", 128))
             {
-                var f = KinematicTree.Fields(port, prefix + ".connector", "id", "node", "kind", "role");
+                var f = KinematicTree.Fields(port, prefix + ".connector", "id", "node", "kind", "role", "interfaceId", "activeModule");
                 string Read(string key) => KinematicTree.ReadText(f[key], prefix + ".connector." + key);
                 string id = Read("id"), node = Read("node"), kind = Read("kind"), role = Read("role");
                 KinematicTree.CheckId(id, prefix + ".connector.id");
+                KinematicTree.CheckId(kind, prefix + ".connector.kind");
+                bool exchange = f["activeModule"].ValueKind != JsonValueKind.Undefined;
+                string? active = exchange && f["activeModule"].ValueKind != JsonValueKind.Null ? Read("activeModule") : null;
+                string? mating = f["interfaceId"].ValueKind != JsonValueKind.Undefined ? Read("interfaceId") : null;
                 if (!portIds.Add(id) || !byId.TryGetValue(node, out var owner) || owner.Kind is "tool" or "workpiece" ||
-                    kind is not ("head" or "gripper" or "positioner" or "rail" or "fixture" or "generic") || role is not ("in" or "out"))
+                    role is not ("in" or "out") || exchange && role != "out")
                     throw Error(prefix + ": invalid or duplicate connector " + id);
                 if (role == "in" && (tree.Equipment.IsInactive(node) || !IsFixedMount(node, byId)))
                     throw Error(prefix + ": input connector " + id + " requires an active fixed chain with numeric offsets");
-                ports.Add(id, new(prefix + ":" + id, node, prefix + "_" + node, kind, role));
+                ports.Add(id, new(prefix + ":" + id, node, prefix + "_" + node, kind, role, mating, exchange, active));
             }
 
             Connection? connection = null;
@@ -106,10 +116,15 @@ internal static partial class KinematicCell
             if (module.Connection is not { } link) continue;
             if (!connectors.TryGetValue(link.Host, out var host) || host.Role != "out" ||
                 host.Kind != module.Connectors[link.Mount].Kind ||
+                host.InterfaceId != module.Connectors[link.Mount].InterfaceId ||
                 link.Host.StartsWith(module.Namespace + ":", StringComparison.Ordinal))
-                throw Error(module.Namespace + ": connection requires an output connector of the same kind in another module");
-            if (!occupied.Add(link.Host)) throw Error("output connector already occupied: " + link.Host);
+                throw Error(module.Namespace + ": connection requires an output connector of the same kind and interface in another module");
+            if (!occupied.Add(link.Host) && !host.Exchange) throw Error("output connector already occupied: " + link.Host);
         }
+        foreach (var host in connectors.Values.Where(c => c.Exchange))
+            if (!occupied.Contains(host.Key) || host.Active != null &&
+                !modules.Any(m => m.Namespace == host.Active && m.Connection?.Host == host.Key))
+                throw Error("exchange requires connected branches and a valid activeModule or null: " + host.Key);
         return connectors;
     }
 
@@ -129,7 +144,8 @@ internal static partial class KinematicCell
         }
     }
 
-    private static void ApplyLinks(JsonElement? links, Module[] modules, JsonArray nodes, JsonArray submachines)
+    private static void ApplyLinks(JsonElement? links, Module[] modules, JsonArray nodes, JsonArray submachines,
+        Func<string, Dictionary<string, string>> membership, Dictionary<string, string> activeBranches)
     {
         var entries = Entries(links ?? default, "links", 512);
         if (entries.Length == 0) return;
@@ -150,6 +166,7 @@ internal static partial class KinematicCell
                     string coordinate = KinematicTree.ReadText(fields["coordinate"], "toolFeed.coordinate");
                     if (coordinate is not ("X" or "Y" or "Z") || tool.Namespace == axis.Namespace)
                         throw Error("toolFeed requires coordinate X, Y or Z and an axis in another module");
+                    CheckAvailability(tool.Id, [axis.Id]);
                     string property = coordinate.ToLowerInvariant() + "Axis";
                     if (!byId[tool.Id].TryAdd(property, axis.Id))
                         throw Error(tool.Id + "." + property + " already has a feed axis");
@@ -161,6 +178,7 @@ internal static partial class KinematicCell
                     var spindle = Resolve(fields["axis"], "workpieceSpindle.axis", "rotary");
                     if (holder.Namespace == spindle.Namespace || spindle.Node.Drive != null)
                         throw Error("workpieceSpindle requires an independent rotary axis in another module");
+                    CheckAvailability(holder.Id, [spindle.Id]);
                     if (!byId[holder.Id].TryAdd("spindleAxis", spindle.Id))
                         throw Error(holder.Id + ".spindleAxis already has a spindle");
                     byId[holder.Id]["externalSpindle"] = true;
@@ -179,9 +197,15 @@ internal static partial class KinematicCell
                         throw Error("setup must connect tool and workpiece in different modules");
                     setup["toolNode"] = cutter.Id;
                     setup["workpieceNode"] = workpiece.Id;
+                    var endpoints = new List<string> { workpiece.Id };
                     foreach (string key in new[] { "xAxis", "yAxis", "zAxis", "uAxis", "r1Axis", "r2Axis", "toolAxis", "originG54BaseNode" })
                         if (data.TryGetProperty(key, out var reference))
-                            setup[key] = Resolve(reference, "setup." + key).Id;
+                        {
+                            string id = Resolve(reference, "setup." + key).Id;
+                            setup[key] = id;
+                            endpoints.Add(id);
+                        }
+                    CheckAvailability(cutter.Id, endpoints);
                     submachines.Add(setup);
                     break;
                 default:
@@ -189,6 +213,24 @@ internal static partial class KinematicCell
             }
 
             bool Has(params string[] keys) => keys.Any(key => fields[key].ValueKind != JsonValueKind.Undefined);
+        }
+
+        void CheckAvailability(string owner, IReadOnlyList<string> targets)
+        {
+            if (activeBranches.Count == 0) return;
+            var required = membership(owner);
+            bool ownerActive = required.All(pair => activeBranches[pair.Key] == pair.Value);
+            foreach (string target in targets)
+            {
+                foreach (var (selector, branch) in membership(target))
+                {
+                    if (required.TryGetValue(selector, out string? other) && other != branch)
+                        throw Error(owner + " and " + target + ": link uses mutually exclusive equipment branches");
+                    if (ownerActive && activeBranches[selector] != branch)
+                        throw Error(owner + " depends on inactive equipment node " + target);
+                    required.TryAdd(selector, branch);
+                }
+            }
         }
 
         (string Key, string Namespace, KinematicNode Node, string Id) Resolve(JsonElement value, string path, string? kind = null)

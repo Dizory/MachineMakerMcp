@@ -351,6 +351,37 @@ public sealed class StepFacetTests : IDisposable
     }
 
     [Fact]
+    public async Task ConvertsFacetedFaceWithInnerBound()
+    {
+        var source = Source.Replace("(#120),#130", "(#125,#120),#130").Replace(TriangleLoop, """
+            #94=CARTESIAN_POINT('',(2.,3.,3.));
+            #95=CARTESIAN_POINT('',(1.2,2.2,3.));
+            #96=CARTESIAN_POINT('',(1.8,2.2,3.));
+            #97=CARTESIAN_POINT('',(1.8,2.8,3.));
+            #98=CARTESIAN_POINT('',(1.2,2.8,3.));
+            #125=FACE_BOUND('',#145,.T.);
+            #140=POLY_LOOP('',(#90,#92,#94,#91));
+            #145=POLY_LOOP('',(#95,#96,#97,#98));
+            """);
+        var (path, digest) = await WriteSource(source);
+        using var inspection = JsonDocument.Parse(await StepTools.InspectStepSource(path));
+        Assert.Equal("convert_step_to_osd", inspection.RootElement.GetProperty("osdConversionTool").GetString());
+        Assert.Equal(digest, inspection.RootElement.GetProperty("sourceSha256").GetString());
+        var geometry = StepPart21.ReadFacets(Encoding.UTF8.GetBytes(source), default, polygons: true);
+        var triangles = geometry.Parts[0].Triangles.Where(t => t.FaceId == 110).ToArray();
+        Assert.Equal(8, triangles.Length);
+        Assert.Equal(0.64, triangles.Sum(t =>
+        {
+            var a = t.Points[0]; var b = t.Points[1]; var c = t.Points[2];
+            return Math.Abs((b[0]-a[0])*(c[1]-a[1]) - (c[0]-a[0])*(b[1]-a[1])) / 2;
+        }), 8);
+        foreach (var (a,b) in new[] { (95,96), (96,97), (97,98), (98,95) })
+            Assert.Single(triangles, t => t.PointIds.Contains(a) && t.PointIds.Contains(b));
+        var crossing = source.Replace("(1.8,2.8,3.)", "(2.1,2.8,3.)");
+        Assert.Throws<McpException>(() => StepPart21.ReadFacets(Encoding.UTF8.GetBytes(crossing), default, polygons: true));
+    }
+
+    [Fact]
     public async Task ImportsScopedStepColorAndKeepsTransparencyAndMaterialInManifest()
     {
         if (!OperatingSystem.IsWindows() || !StepStandalone.BrepAvailable) return;

@@ -9,15 +9,15 @@ namespace MachineMakerMcp;
 public static partial class OsdTools
 {
     [McpServerTool(Name = "compile_multi_input_linkage", ReadOnly = true, Idempotent = true),
-     Description("Заменить пассивные оси замкнутого механизма совместными приводами от 2–4 независимых адресов. " +
+     Description("Заменить пассивные оси замкнутого механизма совместными приводами от двух или более независимых адресов. " +
         "Все ведущие оси сохраняют собственный ход. Проверка дискретная, включая промежуточные позы. " +
         "В create_kinematic_draft передавайте только definition при sampled_within_tolerances.")]
     public static string CompileMultiInputLinkage(
         [Description("Явное дерево. Начальная ветвь определяется позой home.")] JsonElement definition,
         [Description(ClosureContract)] KinematicClosure[] closures,
-        [Description("Адреса 2–4 непрерывных ведущих осей с конечным ходом.")] string[] masterAxes,
+        [Description("Адреса как минимум двух непрерывных ведущих осей с конечным ходом.")] string[] masterAxes,
         [Description("Адреса непрерывных пассивных осей, заменяемых приводами.")] string[] axes,
-        [Description("4–16 интервалов на вход. До 4096 узлов сетки.")] int intervals = 6,
+        [Description("4–16 интервалов на вход. При большой размерности используется разреженная выборка.")] int intervals = 6,
         double positionToleranceMm = 0.1, double angleToleranceDeg = 0.1,
         double xmlLinearToleranceMm = 0.01, double xmlRotaryToleranceDeg = 0.01,
         double maxRotaryStepDeg = 45, CancellationToken cancellationToken = default) =>
@@ -31,11 +31,11 @@ internal static class MultiInputLinkage
         int intervals, double mm, double degrees, double xmlMm, double xmlDegrees, double maxStep, CancellationToken token)
     {
         KinematicSolveBake.Validate(2, 1, mm, degrees, xmlMm, xmlDegrees, maxStep);
-        if (addresses is not { Length: >= 2 and <= 4 } || axes is not { Length: >= 1 and <= 32 } ||
+        if (addresses is not { Length: >= 2 } || axes is not { Length: >= 1 and <= 32 } ||
             addresses.Concat(axes).Any(string.IsNullOrWhiteSpace) ||
             addresses.Concat(axes).Distinct(StringComparer.OrdinalIgnoreCase).Count() != addresses.Length + axes.Length ||
-            intervals is < 4 or > 16 || Math.Pow(intervals + 1, addresses.Length) > 4096)
-            throw Error("INPUT", "Use distinct addresses, 2–4 masters, 1–32 passive axes and up to 4096 grid points.");
+            intervals is < 4 or > 16)
+            throw Error("INPUT", "Use distinct addresses, at least 2 masters, 1–32 passive axes and 4–16 intervals.");
         var tree = KinematicTree.Parse(definition);
         var byId = tree.Nodes.ToDictionary(n => n.Id);
         var byAddress = tree.Nodes.Where(n => n.Address != null && !tree.Equipment.IsInactive(n.Id))
@@ -71,43 +71,121 @@ internal static class MultiInputLinkage
         if (!participants.SetEquals(roots.Concat(followers).Select(n => n.Id)))
             throw Error("INPUTS", "Specify exactly the independent joints affecting closure: " + string.Join(", ", participants));
 
-        // Walk from home to a neighbouring grid point and continue from solved neighbours.
         int dim = roots.Length;
-        var stride = new int[dim];
-        int size = 1;
-        var center = new int[dim];
-        int first = 0;
-        for (int j = 0; j < dim; j++)
-        {
-            var root = roots[j];
-            center[j] = (int)Math.Round(intervals * (root.Home - root.Min) / (root.Max - root.Min));
-            stride[j] = size;
-            first += center[j] * size;
-            size *= intervals + 1;
-        }
-        int Coordinate(int row, int j) => row / stride[j] % (intervals + 1);
+        bool fullGrid = dim <= 4 && Math.Pow(intervals + 1, dim) <= 4096;
         double Command(int j, double index) => double.Lerp(roots[j].Min, roots[j].Max, index / intervals);
-        var training = new Sample[size];
-        var pending = new Queue<int>();
-        training[first] = Solve(center.Select((v, j) => Command(j, v)).ToArray(), home);
-        pending.Enqueue(first);
-        while (pending.TryDequeue(out int row))
+        var probes = new List<(double[] Input, Sample Prior)>();
+        var training = fullGrid ? TrainGrid() : TrainSparse();
+
+        Sample[] TrainGrid()
         {
+            // Walk from home to a neighbouring grid point and continue from solved neighbours.
+            var stride = new int[dim];
+            int size = 1;
+            var center = new int[dim];
+            int first = 0;
             for (int j = 0; j < dim; j++)
+            {
+                var root = roots[j];
+                center[j] = (int)Math.Round(intervals * (root.Home - root.Min) / (root.Max - root.Min));
+                stride[j] = size;
+                first += center[j] * size;
+                size *= intervals + 1;
+            }
+            int Coordinate(int row, int j) => row / stride[j] % (intervals + 1);
+            var grid = new Sample[size];
+            var pending = new Queue<int>();
+            grid[first] = Solve(center.Select((v, j) => Command(j, v)).ToArray(), home);
+            pending.Enqueue(first);
+            while (pending.TryDequeue(out int row))
+            {
+                for (int j = 0; j < dim; j++)
+                    foreach (int sign in new[] { -1, 1 })
+                    {
+                        int coordinate = Coordinate(row, j) + sign;
+                        if (coordinate < 0 || coordinate > intervals) continue;
+                        int adjacent = row + sign * stride[j];
+                        if (grid[adjacent] == null)
+                        {
+                            var command = (double[])grid[row].Input.Clone();
+                            command[j] = Command(j, coordinate);
+                            grid[adjacent] = Solve(command, grid[row]);
+                            pending.Enqueue(adjacent);
+                        }
+                        else CheckStep(grid[row], grid[adjacent]);
+                    }
+            }
+            for (int row = 0; row < size; row++)
+            {
+                var mid = (double[])grid[row].Input.Clone();
+                bool moved = false;
+                for (int j = 0; j < dim; j++)
+                {
+                    int k = Coordinate(row, j);
+                    if (k == intervals) continue;
+                    mid[j] = Command(j, k + 0.5);
+                    moved = true;
+                }
+                if (moved) probes.Add((mid, grid[row]));
+            }
+            return grid;
+        }
+
+        Sample[] TrainSparse()
+        {
+            var samples = new List<Sample>();
+            for (int j = 0; j < dim; j++)
+            {
+                double position = intervals * ((home.Input[j] - roots[j].Min) / (roots[j].Max - roots[j].Min));
                 foreach (int sign in new[] { -1, 1 })
                 {
-                    int coordinate = Coordinate(row, j) + sign;
-                    if (coordinate < 0 || coordinate > intervals) continue;
-                    int adjacent = row + sign * stride[j];
-                    if (training[adjacent] == null)
+                    var prior = home;
+                    int index = sign < 0 ? (int)Math.Ceiling(position) - 1 : (int)Math.Floor(position) + 1;
+                    for (; index >= 0 && index <= intervals; index += sign)
                     {
-                        var command = (double[])training[row].Input.Clone();
-                        command[j] = Command(j, coordinate);
-                        training[adjacent] = Solve(command, training[row]);
-                        pending.Enqueue(adjacent);
+                        var command = (double[])home.Input.Clone();
+                        command[j] = Command(j, index);
+                        var midpoint = (double[])home.Input.Clone();
+                        midpoint[j] = double.Lerp(prior.Input[j], command[j], 0.5);
+                        probes.Add((midpoint, prior));
+                        prior = Solve(command, prior);
+                        samples.Add(prior);
                     }
-                    else CheckStep(training[row], training[adjacent]);
                 }
+            }
+
+            foreach (var command in MixedCommands(dim * 4, seed: 78247))
+                samples.Add(ContinueFromHome(command));
+            return samples.ToArray();
+        }
+
+        IEnumerable<double[]> MixedCommands(int count, int seed)
+        {
+            var random = new Random(seed);
+            for (int row = 0; row < count; row++)
+            {
+                var command = new double[dim];
+                for (int j = 0; j < dim; j++)
+                {
+                    double fraction = random.NextDouble();
+                    if (row % 4 == 0 || row % 4 == 1 && j == row / 4 % dim)
+                        fraction = fraction < 0.5 ? 0 : 1;
+                    command[j] = double.Lerp(roots[j].Min, roots[j].Max, fraction);
+                }
+                yield return command;
+            }
+        }
+
+        Sample ContinueFromHome(double[] input)
+        {
+            var prior = home;
+            for (int step = 1; step <= intervals; step++)
+            {
+                double fraction = (double)step / intervals;
+                var command = input.Select((value, j) => double.Lerp(home.Input[j], value, fraction)).ToArray();
+                prior = Solve(command, prior);
+            }
+            return prior;
         }
         var design = Solve(roots.Select(r => r.Design).ToArray(), home, false);
         var output = JsonNode.Parse(definition.GetRawText())!.AsObject();
@@ -146,26 +224,16 @@ internal static class MultiInputLinkage
         foreach (var sample in training) Verify(sample);
         Verify(home);
         Verify(design);
-        // Off-grid validation is separate from the fit, including mixed inputs and the faces of the domain.
-        for (int row = 0; row < size; row++)
-        {
-            var mid = (double[])training[row].Input.Clone();
-            bool moved = false;
-            for (int j = 0; j < dim; j++)
-            {
-                int k = Coordinate(row, j);
-                if (k == intervals) continue;
-                mid[j] = Command(j, k + 0.5);
-                moved = true;
-            }
-            if (moved) Verify(Solve(mid, training[row]));
-        }
+        foreach (var probe in probes) Verify(Solve(probe.Input, probe.Prior));
+        if (!fullGrid)
+            foreach (var input in MixedCommands(dim * 8, seed: 52183))
+                Verify(ContinueFromHome(input));
         bool ok = worst <= 1 && !rangeExceeded;
         return JsonSerializer.Serialize(new
         {
             schema = "mm.multi-input-linkage/1", status = ok ? "sampled_within_tolerances" : "closure_error",
             masterAxes = roots.Select(n => n.Address), passiveAxes = axes, terms, sampledOnly = true,
-            trainingSamples = size, verificationSamples = checkedCount, worstInput, rangeExceeded,
+            sampling = fullGrid ? "grid" : "sparse", trainingSamples = training.Length, verificationSamples = checkedCount, worstInput, rangeExceeded,
             maximumPositionErrorMm = maxMm, maximumAngleErrorDeg = maxDeg,
             maximumLocalShiftErrorMm = maxShift, maximumLocalRotationErrorDeg = maxTurn,
             definition = ok ? result : (JsonElement?)null
@@ -258,6 +326,8 @@ internal static class MultiInputLinkage
         int count = samples.Length;
         var residual = samples.Select(p => p.Output[output] - baseline).ToArray();
         var chosen = new List<Term>();
+        var basis = new List<double[]>();
+        int maxTerms = Math.Max(32, roots.Length + 16);
         var triangular = new List<double[]>();
         var projected = new List<double>();
         var pool = new List<(Term Term, double[] Column, double[] Weights)>();
@@ -270,7 +340,7 @@ internal static class MultiInputLinkage
         void Add(Term term)
         {
             var column = samples.Select(s => term.Eval(roots, s.Input)).ToArray();
-            if (column.All(double.IsFinite)) pool.Add((term, column, new double[32]));
+            if (column.All(double.IsFinite)) pool.Add((term, column, new double[maxTerms]));
         }
         for (int j = 0; j < roots.Length; j++)
         {
@@ -278,23 +348,69 @@ internal static class MultiInputLinkage
             rate[j] = 1 / (roots[j].Max - roots[j].Min);
             Add(new(rate, "linear"));
         }
-        int linear = pool.Count;
-        for (int code = 1; code < (int)Math.Pow(3, roots.Length); code++)
+        IEnumerable<double[]> FrequencyDirections()
         {
-            int k = code;
-            double[] sign = roots.Select(_ => { int digit = k % 3; k /= 3; return digit == 2 ? -1d : digit; }).ToArray();
-            if (sign.First(d => d != 0) < 0) continue;
-            foreach (double sweep in new[] { 24d, 60d, 120d, 180d })
+            int dimensions = roots.Length;
+            if (dimensions <= 4)
             {
-                double[] rates = sign.Select((s, j) => (double)(float)(s * sweep / (roots[j].Max - roots[j].Min))).ToArray();
-                Add(new(rates, "sin"));
-                Add(new(rates, "cos"));
+                for (int code = 1; code < (int)Math.Pow(3, dimensions); code++)
+                {
+                    int k = code;
+                    var sign = new double[dimensions];
+                    for (int j = 0; j < dimensions; j++, k /= 3)
+                        sign[j] = k % 3 == 2 ? -1 : k % 3;
+                    if (sign.First(d => d != 0) > 0) yield return sign;
+                }
+                yield break;
+            }
+
+            for (int j = 0; j < dimensions; j++)
+            {
+                var single = new double[dimensions];
+                single[j] = 1;
+                yield return single;
+                for (int k = j + 1; k < Math.Min(dimensions, j + 16); k++)
+                {
+                    var same = (double[])single.Clone();
+                    var opposite = (double[])single.Clone();
+                    same[k] = 1;
+                    opposite[k] = -1;
+                    yield return same;
+                    yield return opposite;
+                }
+            }
+            yield return Enumerable.Repeat(1d, dimensions).ToArray();
+            yield return Enumerable.Range(0, dimensions).Select(j => j % 2 == 0 ? 1d : -1d).ToArray();
+        }
+
+        void AddHarmonics()
+        {
+            foreach (var sign in FrequencyDirections())
+            {
+                token.ThrowIfCancellationRequested();
+                foreach (double sweep in new[] { 24d, 60d, 120d, 180d })
+                {
+                    double[] rates = sign.Select((s, j) => (double)(float)(s * sweep / (roots[j].Max - roots[j].Min))).ToArray();
+                    Add(new(rates, "sin"));
+                    Add(new(rates, "cos"));
+                }
             }
         }
 
-        for (int step = 0; step < 32 && pool.Count > 0; step++)
+        for (int step = 0; step < maxTerms; step++)
         {
             token.ThrowIfCancellationRequested();
+            if (step == roots.Length)
+            {
+                AddHarmonics();
+                for (int i = 0; i < basis.Count; i++)
+                foreach (var (_, column, weights) in pool)
+                {
+                    double weight = Dot(basis[i], column);
+                    weights[i] = weight;
+                    for (int j = 0; j < count; j++) column[j] -= weight * basis[i][j];
+                }
+            }
             double best = -1;
             int pick = -1;
             for (int i = 0; i < pool.Count; i++)
@@ -304,7 +420,7 @@ internal static class MultiInputLinkage
                 if (length <= 1e-8 * Math.Sqrt(count)) continue;
                 double score = Math.Abs(Dot(residual, column)) / length;
                 if (score > best) { best = score; pick = i; }
-                if (step < linear) break;
+                if (pool[i].Term.Kind == "linear") break;
             }
             if (pick < 0) break;
             var (term, q, coefficients) = pool[pick];
@@ -312,6 +428,7 @@ internal static class MultiInputLinkage
             double norm = Math.Sqrt(Dot(q, q));
             for (int i = 0; i < count; i++) q[i] /= norm;
             coefficients[step] = norm;
+            basis.Add(q);
             triangular.Add(coefficients);
             chosen.Add(term);
             double amount = Dot(q, residual);

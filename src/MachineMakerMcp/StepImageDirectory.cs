@@ -26,11 +26,14 @@ internal sealed class StepImageDirectory
         return new(path, Identify(handle, folder: true));
     }
 
-    internal StepImageDirectory CreateImagesFolder()
+    internal StepImageDirectory CreateImagesFolder() => CreateChild("Images");
+
+    internal StepImageDirectory CreateChild(string name)
     {
+        if (name is not ("Images" or "B" or "B1" or "B2")) throw new InvalidDataException();
         using var parent = Open(Path, folder: true);
         if (Identify(parent, folder: true) != directory) throw new InvalidDataException();
-        string path = System.IO.Path.Combine(Path, "Images");
+        string path = System.IO.Path.Combine(Path, name);
         var folder = new DirectoryInfo(path);
         if (folder.Exists) throw new InvalidDataException();
         folder.Create();

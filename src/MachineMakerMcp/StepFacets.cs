@@ -3,7 +3,7 @@ using ModelContextProtocol;
 
 namespace MachineMakerMcp;
 
-// Triangle and convex quadrilateral subset. This resolves the referenced loops, without trying
+// Resolve the referenced planar loops without trying
 // to tessellate curved surfaces or infer a closed body from a shell name.
 internal sealed class StepFacets(bool polygons = false)
 {
@@ -16,15 +16,15 @@ internal sealed class StepFacets(bool polygons = false)
     private readonly Dictionary<int, int> solids = [];
     private readonly Dictionary<int, int[]> shells = [];
     private readonly Dictionary<int, Surface> faces = [];
-    private readonly Dictionary<int, int> bounds = [];
+    private readonly Dictionary<int, Boundary> bounds = [];
     private readonly Dictionary<int, int[]> loops = [];
     private readonly Dictionary<int, int> planes = [];
     private int count;
 
     internal void Solid(int id, int shell) => Add(solids, id, shell);
     internal void Shell(int id, int[] ids) => Add(shells, id, ids);
-    internal void Face(int id, int bound, int plane) => Add(faces, id, new Surface(bound, plane));
-    internal void Bound(int id, int loop) => Add(bounds, id, loop);
+    internal void Face(int id, int[] boundIds, int plane) => Add(faces, id, new Surface(boundIds, plane));
+    internal void Bound(int id, int loop, bool outer) => Add(bounds, id, new Boundary(loop, outer));
     internal void Plane(int id, int axis) => Add(planes, id, axis);
 
     internal void Loop(int id, int[] points)
@@ -88,21 +88,28 @@ internal sealed class StepFacets(bool polygons = false)
             {
                 token.ThrowIfCancellationRequested();
                 var face = Link(faces, faceId);
-                int loop = Link(bounds, face.Bound);
-                if (!used.Add(faceId) || !used.Add(face.Bound) || !used.Add(loop))
-                    throw new McpException("STEP_FACET_LINK");
-                int[] pointIds = Link(loops, loop);
+                if (!used.Add(faceId)) throw new McpException("STEP_FACET_LINK");
+                var rings = new List<int[]>();
+                foreach (int boundId in face.Bounds)
+                {
+                    var bound = Link(bounds, boundId);
+                    if (!used.Add(boundId) || !used.Add(bound.Loop))
+                        throw new McpException("STEP_FACET_LINK");
+                    int[] idsInLoop = Link(loops, bound.Loop);
+                    if (reversed.Contains(boundId)) idsInLoop = idsInLoop.Reverse().ToArray();
+                    if (bound.Outer) rings.Insert(0, idsInLoop);
+                    else rings.Add(idsInLoop);
+                }
+                if (face.Bounds.Count(id => Link(bounds, id).Outer) != 1)
+                    throw new McpException("STEP_FACET_FORMAT");
+                int[] pointIds = rings.SelectMany(ring => ring).ToArray();
                 var points = Array.ConvertAll(pointIds, p => model.FacetVector(p, true));
                 var plane = model.FacetPlane(Link(planes, face.Plane));
                 var normal = reversed.Contains(faceId) ? plane.Z.Select(v => -v).ToArray() : plane.Z;
-                if (reversed.Contains(face.Bound))
-                {
-                    pointIds = pointIds.Reverse().ToArray();
-                    Array.Reverse(points);
-                }
                 if (polygons && pointIds.Length >= 4)
                 {
-                    foreach (var (a,b,c) in StepPolygon.Split(points, normal, token))
+                    foreach (var (a,b,c) in StepPolygon.Split(points, normal,
+                        rings.Select(ring => ring.Length).ToArray(), token))
                     {
                         var vertices = StepTriangle.Transform([points[a],points[b],points[c]], plane.Origin,
                             normal, plane.X, resolved.SourceToMm, placement.Matrix);
@@ -155,17 +162,24 @@ internal sealed class StepFacets(bool polygons = false)
         foreach (int faceId in faceIds)
         {
             token.ThrowIfCancellationRequested();
-            if (faces.TryGetValue(faceId, out var face) && bounds.TryGetValue(face.Bound, out int loop) &&
-                loops.TryGetValue(loop, out var pointIds) && pointIds.Length >= 4)
+            if (!faces.TryGetValue(faceId, out var face)) continue;
+            int points = 0;
+            foreach (int id in face.Bounds)
             {
-                if ((triangleCount += pointIds.Length - 3) > remaining) throw new McpException("STEP_FACET_LIMIT");
+                if (!bounds.TryGetValue(id, out var bound) || !loops.TryGetValue(bound.Loop, out var pointIds))
+                    throw new McpException("STEP_FACET_LINK");
+                points += pointIds.Length;
+                if (points > 256) throw new McpException("STEP_FACET_LIMIT");
             }
+            // N boundary vertices and H holes produce N + 2H - 2 triangles.
+            triangleCount += points + 2 * (face.Bounds.Length - 1) - 3;
+            if (triangleCount > remaining) throw new McpException("STEP_FACET_LIMIT");
         }
-
         return triangleCount;
     }
 
-    private readonly record struct Surface(int Bound, int Plane);
+    private readonly record struct Surface(int[] Bounds, int Plane);
+    private readonly record struct Boundary(int Loop, bool Outer);
     internal sealed record Triangle(int FaceId, int[] PointIds, double[][] Points);
     internal sealed record Part(int[] Path, int DefinitionId, int SolidId, Triangle[] Triangles);
 }

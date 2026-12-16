@@ -81,7 +81,12 @@ public static partial class OsdTools
         [Description("Лимит вершин CH при generateCh=true. 1 — 128, 2 — 256.")] int chPreset = 1,
         [Description("Записать версию формата 19.0.0.5 и контрольную сумму SchemeContentHash, перечитать XML, OSD и CH, сверить ссылки и хеши в MCP. Не запускает редактор и не присваивает подпись производителя.")] bool editorReady = false,
         [Description("Максимум выпуклых оболочек CH на модель при generateCh=true. От 1 до 64. Для пазов и отверстий попробуйте 8 или 16.")] int chMaxHulls = 1,
-        CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
+        CancellationToken cancellationToken = default) => Run(cancellationToken, () =>
+            WriteKinematicDraft(definition, generateCh, createArchive, chPreset, editorReady, chMaxHulls, cancellationToken));
+
+    private static async Task<object> WriteKinematicDraft(JsonElement definition, bool generateCh, bool createArchive,
+        int chPreset, bool editorReady, int chMaxHulls, CancellationToken cancellationToken,
+        StepImageDirectory? destination = null, List<StepImageDirectory>? created = null)
     {
         if (chPreset is not (1 or 2) || chMaxHulls is < 1 or > 64 || !generateCh && (chPreset != 1 || chMaxHulls != 1))
             throw new McpException("KINEMATIC_CH_PRESET");
@@ -92,7 +97,7 @@ public static partial class OsdTools
             throw new McpException("KINEMATIC_EDITOR_X1_REQUIRED: images.AxisX1 requires an OSD. For an empty axis use allowEmptyAxis=true.");
         var doc = plan.Doc;
         var collisionPairs = KinematicCollisions.Inspect(doc);
-        var folder = StepImageDirectory.CreateKinematicDraft();
+        var folder = destination ?? StepImageDirectory.CreateKinematicDraft();
         StepImageDirectory? images = null;
         try
         {
@@ -105,7 +110,11 @@ public static partial class OsdTools
             foreach (var (nodeId, image) in plan.Bindings)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                images ??= folder.CreateImagesFolder();
+                if (images == null)
+                {
+                    images = folder.CreateImagesFolder();
+                    created?.Add(images);
+                }
                 var bytes = await Snapshot(image.Path, image.Sha256, cancellationToken);
                 if (bytes.Length < 105) throw new McpException($"OSD_INVALID: {nodeId}");
                 bool empty = MachineTools.IsMetadataOnly(bytes, new OsdLines(), cancellationToken);
@@ -184,5 +193,5 @@ public static partial class OsdTools
             folder.Cleanup();
             throw;
         }
-    });
+    }
 }

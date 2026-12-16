@@ -26,22 +26,29 @@ public static partial class OsdTools
             "для системы узла используйте local. У оси эта система имеет начало в point и ориентацию базы в позе design. " +
             "drive:{source,ratio,offset?} задаёт зависимость оси от ID другой оси для режима Internal. " +
             "assembly:{parallelJoints23?,connectedJoints34?,connectedJoints46?,connectedJoints56?}. " +
+            "jointCouplings:{j23?,j34?,j46?,j56?} заменяет стандартные поправки по флагам для команд панели. " +
+            "nativeTcp:{position,rotation,toolLength,toolOrientation?,acceptProfileMapping?} или {measuredFrame} задаёт TCP для robotProfile. " +
+            "Для фирменных WH заполните workpieceOnFlange и fixedTool, оба с measuredFrame. " +
+            "Рама заготовки задана во фланце, рама неподвижного инструмента в мировой системе. " +
+            "Для неоднозначного профиля передайте измеренную матрицу либо явно примите отображение полей панели. " +
             "Для согласованных внешних осей в режиме Internal добавьте rail:{point,direction,min,max,...} " +
             "и/или positioner:{axes:[{point,direction,kind?,min,max,...}],workpiece:{point,rotation?,number?,channel?}}. " +
             "Оси рельса и позиционера задаются в мировой системе; при наличии рельса base.origin и base.referencePoints заданы в его системе.")]
         JsonElement setup,
         [Description("Режим координат предпросмотра. Internal (по умолчанию) задаёт внутренние координаты. " +
             "Robot6Axes и FanucCobot6 требуют ровно 6 вращательных осей. Palletizing требует, чтобы первые 3 оси были вращательными. " +
-            "Для команд панели укажите явные positions. Модель преобразует координаты, но не выбирает шаблон робота.")]
-        string model = "Internal") =>
-        JsonSerializer.Serialize(KinematicRobotLayout.Generate(name, setup, model), JsonSerializerOptions.Web);
+            "Для команд панели укажите явные positions. model задаёт преобразование координат суставов.")]
+        string model = "Internal",
+        [Description("Точный ID встроенного фирменного профиля TCP. Геометрия и пределы задаются в setup.")]
+        string? robotProfile = null) =>
+        JsonSerializer.Serialize(KinematicRobotLayout.Generate(name, setup, model, robotProfile), JsonSerializerOptions.Web);
 }
 
-internal static class KinematicRobotLayout
+internal static partial class KinematicRobotLayout
 {
-    internal static object Generate(string name, JsonElement setup, string model)
+    internal static object Generate(string name, JsonElement setup, string model, string? robotProfile = null)
     {
-        var fields = KinematicTree.Fields(setup, "setup", "base", "joints", "flange", "tcp", "assembly", "rail", "positioner");
+        var fields = KinematicTree.Fields(setup, "setup", "base", "joints", "flange", "tcp", "assembly", "rail", "positioner", "nativeTcp", "jointCouplings", "workpieceOnFlange", "fixedTool");
         var inputJoints = fields["joints"];
         // The root, mounting frame, flange and TCP share the tree's depth budget.
         if (inputJoints.ValueKind != JsonValueKind.Array || inputJoints.GetArrayLength() is < 1 or > 125)
@@ -88,21 +95,40 @@ internal static class KinematicRobotLayout
         Copy(flangeNode, flange, "point");
         nodes.Add(flangeNode);
 
-        var tcpNode = Node("TCP", "tool", "Flange");
-        tcpNode["number"] = 1;
-        if (fields["tcp"].ValueKind != JsonValueKind.Undefined)
-            Copy(tcpNode, KinematicTree.Fields(fields["tcp"], "setup.tcp", "origin", "rotation", "number", "channel", "applications"));
-        nodes.Add(tcpNode);
+        bool workpieceRobot = robotProfile != null && KinematicStandard.IsWorkpieceRobot(robotProfile);
+        string toolId = workpieceRobot ? "FixedTool" : "TCP";
+        string? workpieceId = workpieceRobot ? "FlangeWorkpiece" : hasPositioner ? "Workpiece" : null;
+        Dictionary<string, object?> toolNode;
+        if (workpieceRobot)
+        {
+            if (hasPositioner || fields["tcp"].ValueKind != JsonValueKind.Undefined ||
+                fields["nativeTcp"].ValueKind != JsonValueKind.Undefined)
+                throw Error("setup", "WH uses workpieceOnFlange and fixedTool in place of tcp, nativeTcp and positioner");
+            nodes.Add(MeasuredHolder(fields["workpieceOnFlange"], workpieceId!, "workpiece", "Flange", "setup.workpieceOnFlange"));
+            toolNode = MeasuredHolder(fields["fixedTool"], toolId, "tool", "Base", "setup.fixedTool");
+        }
+        else
+        {
+            if (fields["workpieceOnFlange"].ValueKind != JsonValueKind.Undefined ||
+                fields["fixedTool"].ValueKind != JsonValueKind.Undefined)
+                throw Error("setup", "workpieceOnFlange and fixedTool require a WH robotProfile");
+            toolNode = Node(toolId, "tool", "Flange");
+            toolNode["number"] = 1;
+            if (fields["tcp"].ValueKind != JsonValueKind.Undefined)
+                Copy(toolNode, KinematicTree.Fields(fields["tcp"], "setup.tcp", "origin", "rotation", "number", "channel", "applications"));
+            ApplyRobotProfile(toolNode, robotProfile, fields["nativeTcp"]);
+        }
+        nodes.Add(toolNode);
         if (hasPositioner)
             AddPositioner(nodes, fields["positioner"], hasRail);
 
         var definition = new Dictionary<string, object?> { ["name"] = name, ["group"] = "Robot", ["nodes"] = nodes };
         if (fields["assembly"].ValueKind != JsonValueKind.Undefined) definition["assembly"] = fields["assembly"];
-        if (hasPositioner)
+        if (workpieceId != null)
             definition["submachines"] = new[]
             {
-                new { id = "CoordinatedRobot", toolNode = "TCP", workpieceNode = "Workpiece",
-                    channel = tcpNode.GetValueOrDefault("channel", 1) }
+                new { id = "CoordinatedRobot", toolNode = toolId, workpieceNode = workpieceId,
+                    channel = toolNode.GetValueOrDefault("channel", 1) }
             };
         var draftDefinition = JsonSerializer.SerializeToElement(definition);
         var tree = KinematicTree.ForPreview(draftDefinition);
@@ -110,18 +136,20 @@ internal static class KinematicRobotLayout
         var robotAxes = axes.Where(axis => axis.Id.StartsWith("Joint", StringComparison.Ordinal)).ToArray();
         if (model != "Internal" && axes.Any(axis => axis.Drive != null))
             throw Error("model", "explicit drives require Internal coordinates");
-        var robotInput = PreviewInput(model, robotAxes);
+        var robotInput = PreviewInput(model, robotAxes, fields["jointCouplings"]);
         return new
         {
             schema = "mm.robot-layout/1",
+            robotProfile,
             baseNode = "RobotBase",
             joints = robotAxes.Select(axis => new { axis.Id, axis.Address }),
             flangeNode = "Flange",
-            tcpNode = "TCP",
+            tcpNode = workpieceRobot ? null : toolId,
+            fixedToolNode = workpieceRobot ? toolId : null,
             draftArguments = new { definition = draftDefinition },
             robotInput,
             railNode = hasRail ? "Rail" : null,
-            workpieceNode = hasPositioner ? "Workpiece" : null,
+            workpieceNode = workpieceId,
             externalAxes = axes.Except(robotAxes).Select(axis => new { axis.Id, axis.Address }),
             coordinatedAxes = axes.Where(CanSolve).Select(axis => axis.Address!).ToArray()
         };
@@ -173,9 +201,14 @@ internal static class KinematicRobotLayout
         nodes.Add(workpiece);
     }
 
-    private static object PreviewInput(string model, KinematicNode[] axes)
+    private static object PreviewInput(string model, KinematicNode[] axes, JsonElement couplings)
     {
-        if (model == "Internal") return new { model };
+        if (model == "Internal")
+        {
+            if (couplings.ValueKind != JsonValueKind.Undefined)
+                throw Error("setup.jointCouplings", "panel coordinates are required");
+            return new { model };
+        }
         int rotaryCount = model switch
         {
             "Robot6Axes" or "FanucCobot6" when axes.Length == 6 => 6,
@@ -185,7 +218,10 @@ internal static class KinematicRobotLayout
         };
         if (axes.Length < rotaryCount || axes.Take(rotaryCount).Any(axis => axis.Kind != "rotary"))
             throw Error("model", $"{model} requires its first {rotaryCount} joints to be rotary");
-        return new { model, addresses = axes.Take(rotaryCount).Select(axis => axis.Address).ToArray() };
+        var addresses = axes.Take(rotaryCount).Select(axis => axis.Address).ToArray();
+        if (couplings.ValueKind == JsonValueKind.Undefined) return new { model, addresses };
+        OsdTools.ReadRobotCouplings(couplings, rotaryCount);
+        return new { model, addresses, couplings };
     }
 
     private static Dictionary<string, object?> Node(string id, string kind, string parent) =>

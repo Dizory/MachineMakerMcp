@@ -8,7 +8,23 @@ public static partial class OsdTools
     private const string RobotInputContract =
         "Для команд панели робота укажите {model:Robot6Axes|FanucCobot6|Palletizing,addresses?:[A1,A2,...]} с адресами в порядке суставов. " +
         "Для внутренних координат XML используйте {model:Internal}. Принимает углы в градусах. " +
-        "Сочленения задаются через assembly. В преобразовании команд MM19 флаг connectedJoints34 не меняет углы.";
+        "Сочленения задаются через assembly или явные couplings:{j23?,j34?,j46?,j56?}, которые заменяют поправки assembly. " +
+        "В преобразовании команд MM19 флаг connectedJoints34 не меняет углы.";
+
+    internal static (double J23, double J34, double J46, double J56) ReadRobotCouplings(JsonElement input, int count)
+    {
+        var fields = KinematicTree.Fields(input, "robotInput.couplings", "j23", "j34", "j46", "j56");
+        double Read(string key)
+        {
+            var value = fields[key];
+            if (value.ValueKind == JsonValueKind.Undefined) return 0;
+            if (key != "j23" && count < 6)
+                throw PreviewError("only j23 is supported for Palletizing");
+            return value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double coefficient) &&
+                float.IsFinite((float)coefficient) ? coefficient : throw PreviewError("invalid coefficient " + key);
+        }
+        return (Read("j23"), Read("j34"), Read("j46"), Read("j56"));
+    }
 
     private static bool IsInternalInput(JsonElement input) =>
         input.ValueKind == JsonValueKind.Object && input.EnumerateObject().Count() == 1 &&
@@ -55,10 +71,12 @@ public static partial class OsdTools
         private object ConvertRobotInput(JsonElement input, Dictionary<string,double> commands, Dictionary<string,bool> flags, bool path)
         {
             if (!isRobot) throw PreviewError("robotInput requires group Robot");
-            var fields = KinematicTree.Fields(input, "robotInput", "model", "addresses");
+            var fields = KinematicTree.Fields(input, "robotInput", "model", "addresses", "couplings");
             var model = KinematicTree.ReadText(fields["model"], "robotInput.model");
             var list = fields["addresses"];
-            if (model == "Internal" && list.ValueKind == JsonValueKind.Undefined)
+            var explicitCouplings = fields["couplings"];
+            if (model == "Internal" && list.ValueKind == JsonValueKind.Undefined &&
+                explicitCouplings.ValueKind == JsonValueKind.Undefined)
                 return new { model, scope = "xmlCoordinates", conversionApplied = false, settings = flags };
             int count = model switch
             {
@@ -97,8 +115,10 @@ public static partial class OsdTools
 
             // MechanismAxesValuesConverter converts panel angles to internal coordinates.
             // Signed Scale in the XML encodes both inversion and the positive gear ratio.
-            double j23 = 0, j46 = 0, j56 = 0;
-            if (model == "Palletizing" || flags.GetValueOrDefault("parallelJoints23"))
+            double j23 = 0, j34 = 0, j46 = 0, j56 = 0;
+            if (explicitCouplings.ValueKind != JsonValueKind.Undefined)
+                (j23, j34, j46, j56) = ReadRobotCouplings(explicitCouplings, count);
+            else if (model == "Palletizing" || flags.GetValueOrDefault("parallelJoints23"))
             {
                 j23 = Math.Sign(joints[2].Scale);
                 if (model == "FanucCobot6")
@@ -116,7 +136,7 @@ public static partial class OsdTools
                     }
                 }
             }
-            if (count == 6)
+            if (count == 6 && explicitCouplings.ValueKind == JsonValueKind.Undefined)
             {
                 if (flags.GetValueOrDefault("connectedJoints46")) j46 = Math.Sign(joints[5].Scale);
                 if (flags.GetValueOrDefault("connectedJoints56")) j56 = Math.Sign(joints[5].Scale);
@@ -127,6 +147,7 @@ public static partial class OsdTools
                 if (ratio != 0) commands[names[to]] += panel[names[from]] * ratio;
             }
             Apply(1, 2, j23);
+            Apply(2, 3, j34);
             Apply(3, 5, j46);
             Apply(4, 5, j56);
             for (int i = 0; i < count; i++)
@@ -139,8 +160,9 @@ public static partial class OsdTools
             {
                 model, scope = "machineMakerPanelToInternal", conversionApplied = true, addresses = names,
                 panelPositions = path ? null : panel,
-                coefficients = new { j23, j46, j56 }, settings = flags,
-                metadataOnly = flags.Where(e => e.Value && (e.Key == "connectedJoints34" || count == 3))
+                coefficients = new { j23, j34, j46, j56 }, settings = flags,
+                metadataOnly = flags.Where(e => e.Value && (explicitCouplings.ValueKind != JsonValueKind.Undefined ||
+                    e.Key == "connectedJoints34" || count == 3))
                     .Select(e => e.Key).ToArray()
             };
         }

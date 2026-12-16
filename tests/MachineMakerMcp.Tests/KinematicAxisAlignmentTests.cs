@@ -65,4 +65,66 @@ public sealed class KinematicAxisAlignmentTests
             }
         }
     }
+
+    [Fact]
+    public async Task PreservesNativeConnectorAndChannelFrameWhenRotaryAxisMovesAndTilts()
+    {
+        var definition = JsonSerializer.Deserialize<JsonElement>("""
+        {"name":"Lathe","group":"MillTurn","nodes":[
+            {"id":"Base","kind":"base"},
+            {"id":"Mount","parent":"Base","kind":"fixed","origin":[10,20,30],"rotation":[0,0,90]},
+            {"id":"Pivot","parent":"Mount","kind":"rotary","address":"B","direction":[0,0,1],"min":-90,"max":90,"home":20},
+            {"id":"Cutter","parent":"Mount","kind":"tool","number":1},
+            {"id":"Stock","parent":"Pivot","kind":"workpiece","number":1}
+        ],"latheConnectors":[
+            {"id":"MainPort","owner":"Schema/Mount/Pivot","kind":"mainChuck","origin":[2,6,9],
+             "rotation":[23,12,71],"fixedLocation":true,"calibrated":true},
+            {"id":"SparePort","owner":"Pivot","kind":"turret"}
+        ],"submachines":[
+            {"id":"Main","channel":0,"toolNode":"Cutter","workpieceNode":"Stock","originG54BaseNode":"Pivot",
+             "originG54":[2,7,-4]}
+        ]}
+        """);
+        var oldTree = KinematicTree.ForPreview(definition, out var oldXml);
+        var response = JsonSerializer.Deserialize<JsonElement>(await OsdTools.AlignKinematicAxis(
+            definition, "Pivot", [10, 25, 30], [10, 30, 30]));
+        var aligned = response.GetProperty("draftArguments").GetProperty("definition");
+        var newTree = KinematicTree.ForPreview(aligned, out var newXml);
+        string frameId = response.GetProperty("originG54Frame").GetString()!;
+        Assert.Equal(frameId, aligned.GetProperty("submachines")[0].GetProperty("originG54BaseNode").GetString());
+        Assert.Equal("[2,7,-4]", aligned.GetProperty("submachines")[0].GetProperty("originG54").GetRawText());
+
+        var oldWorld = Design(oldTree);
+        var newWorld = Design(newTree);
+        AssertFrame(oldWorld["Pivot"], newWorld[frameId]);
+
+        var oldPorts = KinematicLatheConnectors.Describe(oldXml.Root!.Element("SCType")!);
+        var newPorts = KinematicLatheConnectors.Describe(newXml.Root!.Element("SCType")!);
+        var oldAxis = oldTree.Nodes.Single(n => n.Id == "Pivot");
+        var newAxis = newTree.Nodes.Single(n => n.Id == "Pivot");
+        foreach (var oldPort in oldPorts)
+        {
+            var newPort = newPorts.Single(p => p.Id == oldPort.Id);
+            Assert.Equal(oldPort.Owner, newPort.Owner);
+            Assert.Equal(oldPort.FixedLocation, newPort.FixedLocation);
+            Assert.Equal(oldPort.Calibrated, newPort.Calibrated);
+            AssertFrame(PortWorld(oldWorld["Pivot"], oldAxis, oldPort), PortWorld(newWorld["Pivot"], newAxis, newPort));
+        }
+
+        static Dictionary<string, double[]> Design(KinematicTree tree)
+        {
+            var commands = tree.Nodes.Where(n => n.Address != null).ToDictionary(n => n.Address!, n => n.Design);
+            return KinematicPoses.Solve(tree, JsonSerializer.SerializeToElement(commands))
+                .ToDictionary(p => p.Node.Id, p => p.World);
+        }
+
+        static double[] PortWorld(double[] axisWorld, KinematicNode axis, KinematicLatheConnectors.Descriptor port) =>
+            KinematicPoses.Multiply(KinematicPoses.Multiply(axisWorld, KinematicXml.Basis(axis)),
+                KinematicPoses.JointMatrix(axis with { Kind = "fixed", Origin = port.Origin!, Rotation = port.Rotation! }, 0, false));
+
+        static void AssertFrame(double[] expected, double[] actual)
+        {
+            for (int i = 0; i < 16; i++) Assert.Equal(expected[i], actual[i], 8);
+        }
+    }
 }

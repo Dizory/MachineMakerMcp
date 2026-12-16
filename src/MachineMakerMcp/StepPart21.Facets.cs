@@ -22,17 +22,17 @@ internal static partial class StepPart21
             {
                 if (!FacetLabel() || !ReferenceList(out var bounds) || !Take(',') ||
                     !Reference(out int plane) || !Take(',')) return false;
-                if (bounds.Length != 1) throw new McpException("STEP_FACET_FORMAT");
+                if (bounds.Length == 0 || !target.Polygons && bounds.Length != 1) throw new McpException("STEP_FACET_FORMAT");
                 ReadSense(target, id);
                 if (!Take(')')) return false;
-                target.Face(id, bounds[0], plane);
+                target.Face(id, bounds, plane);
             }
-            else if (type.SequenceEqual("FACE_OUTER_BOUND"u8))
+            else if (type.SequenceEqual("FACE_OUTER_BOUND"u8) || target.Polygons && type.SequenceEqual("FACE_BOUND"u8))
             {
                 if (!FacetLabel() || !Reference(out int loop) || !Take(',')) return false;
                 ReadSense(target, id);
                 if (!Take(')')) return false;
-                target.Bound(id, loop);
+                target.Bound(id, loop, type.SequenceEqual("FACE_OUTER_BOUND"u8));
             }
             else if (type.SequenceEqual("POLY_LOOP"u8))
             {

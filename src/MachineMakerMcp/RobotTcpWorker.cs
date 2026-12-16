@@ -64,9 +64,33 @@ internal static partial class RobotTcpWorker
             }, JsonSerializerOptions.Web);
         }
 
-        var profile = Profiles.FirstOrDefault(item => item.Template == job.Template);
-        if (profile?.Rules is not { } rules) throw new InvalidDataException(ProfileError);
+        var profile = Profile(job.Template);
+        var rules = profile.Rules!;
+        var pose = ResolvePose(profile, job);
+        string orientation = job.ToolOrientation ?? "Default";
+
+        return JsonSerializer.Serialize(new
+        {
+            schema = Schema, editorVersion = (string?)null, profileBaseline = ProfileBaseline, standalone = true,
+            profile.Template, profile.Brand, profile.RotationFields, profile.RotationUnits, profile.MappingStatus, orderSource = rules.OrderSource,
+            positionUnits = "mm", toolOrientation = job.MeasuredFrame.HasValue ? null : orientation, toolLength = job.ToolLength,
+            tcpInToolOwner = pose.Frame, tcpVisualWithOwnerAtConnector = pose.Visual,
+            frameEdit = KinematicTcp.FrameEdit(job.NodeId, pose.Frame)
+        }, JsonSerializerOptions.Web);
+    }
+
+    internal static IEnumerable<string> ProfileIds => Profiles.Where(p => p.Rules != null).Select(p => p.Template);
+
+    internal static NativeProfile? FindProfile(string template) =>
+        Profiles.FirstOrDefault(p => p.Template == template && p.Rules != null);
+
+    internal static NativeProfile Profile(string template) =>
+        FindProfile(template) ?? throw new InvalidDataException(ProfileError);
+
+    internal static (double[] Frame, double[] Visual) ResolvePose(NativeProfile profile, Job job)
+    {
         Validate(job, profile.RotationUnits);
+        var rules = profile.Rules!;
         string orientation = job.ToolOrientation ?? "Default";
         var pose = job.MeasuredFrame is { } measured
             ? KinematicTcp.ComposeMeasuredNative(rules, measured)
@@ -75,13 +99,6 @@ internal static partial class RobotTcpWorker
             !AssemblyTools.IsRigid(pose.Frame) || !AssemblyTools.IsRigid(pose.Visual))
             throw new InvalidDataException(OutputError);
 
-        return JsonSerializer.Serialize(new
-        {
-            schema = Schema, editorVersion = (string?)null, profileBaseline = ProfileBaseline, standalone = true,
-            profile.Template, profile.Brand, profile.RotationFields, profile.RotationUnits, profile.MappingStatus, orderSource = profile.Rules?.OrderSource,
-            positionUnits = "mm", toolOrientation = job.MeasuredFrame.HasValue ? null : orientation, toolLength = job.ToolLength,
-            tcpInToolOwner = pose.Frame, tcpVisualWithOwnerAtConnector = pose.Visual,
-            frameEdit = KinematicTcp.FrameEdit(job.NodeId, pose.Frame)
-        }, JsonSerializerOptions.Web);
+        return pose;
     }
 }

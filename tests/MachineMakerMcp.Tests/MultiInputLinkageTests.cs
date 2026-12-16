@@ -49,4 +49,34 @@ public sealed class MultiInputLinkageTests
         Assert.Contains("INPUT", Assert.Throws<McpException>(() => OsdTools.CompileMultiInputLinkage(
             definition, goals, ["X","x"], ["V","A"])).Message);
     }
+
+    [Fact]
+    public void CompilesSixIndependentInputsWithSparseVerification()
+    {
+        const int dimension = 6;
+        var addresses = Enumerable.Range(1, dimension).Select(i => "X" + i).ToArray();
+        var nodes = new List<object> { new { id = "Base", kind = "base" } };
+        string parent = "Base";
+        for (int i = 0; i < dimension; i++)
+        {
+            string id = "Slide" + i;
+            nodes.Add(new { id, parent, kind = "linear", direction = new[] { 1, 0, 0 },
+                address = addresses[i], min = -1, max = 1, scale = i % 2 == 0 ? 1 : -1 });
+            parent = id;
+        }
+        nodes.Add(new { id = "Follower", parent = "Base", kind = "linear", direction = new[] { 1, 0, 0 },
+            address = "U", min = -25, max = 25 });
+        var definition = JsonSerializer.SerializeToElement(new { name = "Six drives", nodes });
+        KinematicClosure[] goals = [new("Follower", parent, [0, 0, 0])];
+        var response = JsonSerializer.Deserialize<JsonElement>(OsdTools.CompileMultiInputLinkage(
+            definition, goals, addresses, ["U"]));
+        Assert.True(response.GetProperty("status").GetString() == "sampled_within_tolerances", response.ToString());
+        Assert.Equal("sparse", response.GetProperty("sampling").GetString());
+        Assert.InRange(response.GetProperty("trainingSamples").GetInt32(), 1, 150);
+        var compiled = KinematicTree.Parse(response.GetProperty("definition"));
+        var commands = JsonSerializer.SerializeToElement(new { X1 = 0.1, X2 = -0.11, X3 = 0.12, X4 = 0.3, X5 = -0.21, X6 = 0.2 });
+        var poses = KinematicPoses.Solve(compiled, commands).ToDictionary(p => p.Node.Id);
+        Assert.InRange(KinematicSolve.Measure(poses, goals[0]).PositionErrorMm!.Value, 0, 0.01);
+        Assert.Equal(addresses, compiled.Nodes.Where(n => n.Address != null).Select(n => n.Address));
+    }
 }
