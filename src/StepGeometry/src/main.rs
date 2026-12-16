@@ -43,7 +43,44 @@ fn run() -> Fallible<()> {
     let text = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
     let exchange =
         p21::parse(text.trim_start_matches('\u{feff}')).map_err(|error| error.to_string())?;
-    let parts = assembly::read(&exchange)?;
+    let mut parts = assembly::read(&exchange)?;
+    if std::env::args().nth(1).as_deref() == Some("--split-bodies") {
+        let mut output_parts = Vec::new();
+        for part in parts {
+            if output_parts.len() + part.bodies.len() > MAX_PARTS {
+                return Err("too many separate bodies".into());
+            }
+            if part.bodies.len() == 1 {
+                output_parts.push(part);
+                continue;
+            }
+            let mut labels: Vec<String> =
+                serde_json::from_slice(&part.path).map_err(|e| e.to_string())?;
+            if labels.len() >= 32 {
+                return Err("body path too deep".into());
+            }
+            for body in part.bodies {
+                let name = exchange
+                    .get(body.entity)
+                    .and_then(|entity| entity.params().first())
+                    .and_then(solidcore_step::p21::Param::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("Unnamed body");
+                // Keep duplicate names ambiguous on purpose. Rebinding will request an explicit ID.
+                labels.push(name.to_owned());
+                let path = serde_json::to_vec(&labels).map_err(|e| e.to_string())?;
+                labels.pop();
+                if path.len() > MAX_PATH {
+                    return Err("body path too long".into());
+                }
+                output_parts.push(assembly::Part {
+                    path,
+                    bodies: vec![body],
+                });
+            }
+        }
+        parts = output_parts;
+    }
     let stdout = io::stdout();
     let mut output = BufWriter::with_capacity(64 * 1024, stdout.lock());
     output

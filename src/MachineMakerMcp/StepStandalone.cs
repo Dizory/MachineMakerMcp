@@ -15,13 +15,13 @@ internal static class StepStandalone
         public List<Entry> Items { get; } = [];
     }
 
-    internal static void Export(byte[] input, string output)
+    internal static void Export(byte[] input, string output, bool splitBodies = false)
     {
         StepFacets.Result geometry;
         try { geometry = StepPart21.ReadFacets(input, default); }
         catch (McpException) when (BrepAvailable)
         {
-            ExportBrep(output);
+            ExportBrep(output, splitBodies);
             return;
         }
         if (geometry.Parts.Count is < 1 or > 256) throw new McpException("STEP_FACET_LIMIT");
@@ -56,7 +56,7 @@ internal static class StepStandalone
     internal static bool BrepAvailable => File.Exists(Module);
     private static string Module => Path.Combine(AppContext.BaseDirectory, "mm-step-geometry.exe");
 
-    private static void ExportBrep(string output)
+    private static void ExportBrep(string output, bool splitBodies)
     {
         var info = new ProcessStartInfo(Module)
         {
@@ -64,6 +64,7 @@ internal static class StepStandalone
             RedirectStandardOutput = true, RedirectStandardError = true,
             WorkingDirectory = Environment.CurrentDirectory
         };
+        if (splitBodies) info.ArgumentList.Add("--split-bodies");
         using var module = Process.Start(info) ?? throw new McpException("STEP_GEOMETRY_START");
         var errors = module.StandardError.BaseStream.CopyToAsync(Stream.Null);
         try

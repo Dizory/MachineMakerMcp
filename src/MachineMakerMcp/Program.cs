@@ -3,9 +3,9 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using MachineMakerMcp;
 
-if (args is ["--step-worker" or "--step-osd-worker", var version, var digest])
+if (args is ["--step-worker" or "--step-osd-worker" or "--step-bodies-worker", var version, var digest])
 {
-    Environment.ExitCode = StepWorker.Run(version, digest, args[0] == "--step-osd-worker");
+    Environment.ExitCode = StepWorker.Run(version, digest, args[0] != "--step-worker", args[0] == "--step-bodies-worker");
     return;
 }
 
@@ -91,7 +91,11 @@ builder.Services.AddMcpServer(options =>
         "Маршрут конвейера читайте через inspect_sectional_conveyor, новый комплект создавайте через create_sectional_conveyor. " +
         "Для расчёта положения TCP по замерам используйте calibrate_robot_tcp. Каталог встроенных профилей TCP доступен через calculate_native_robot_tcp без аргументов. " +
         "Для штатной двухканальной схемы задайте definition.swiss вместо nodes. Для револьвера задайте stations, " +
-        "для съёмного узла equipment, для ведомой оси drive. При editorReady=true MCP повторно читает XML и проверяет его структуру без запуска редактора. " +
+        "для съёмного узла equipment, для ведомой оси drive. При editorReady=true MCP повторно читает XML и проверяет его структуру и SchemeContentHash без запуска редактора. " +
+        "Для составной CH задайте generateCh=true и chMaxHulls от 1 до 64. Для составной головки вызовите generate_multi_head. " +
+        "Для сборки ячейки используйте assemble_kinematic_cell, для проволочного станка generate_wire_edm_geometry. " +
+        "Для подбора осей используйте solve_kinematic_pose или solve_kinematic_path, для Delta вызовите solve_delta_kinematics. " +
+        "Движение грузов считает preview_conveyor_motion. Отчёт с проекциями создаёт create_kinematic_report. " +
         "Для копии существующей схемы используйте inspect_kinematic_template. Для штатной компоновки используйте inspect_standard_template. " +
         "Проверьте позу явного XML после правок в preview_kinematic_template. Для смены активной оснастки задайте equipmentSelections. " +
         "Передайте полученный template и привязки images в create_kinematic_draft. Явное дерево меняйте через definition.edits, каналы через submachines. " +
@@ -102,7 +106,7 @@ builder.Services.AddMcpServer(options =>
         "Смотрите coverageComplete и separationProven. Для одной пары используйте check_kinematic_path. " +
         "Чтобы проверить участки между позами при линейном изменении координат осей, передайте continuous=true. " +
         "Проверяйте sweep.separationProven и статусы участков. unresolved не исключает контакт. " +
-        "Для своего доверенного STEP используйте inspect_step_source и convert_step_to_osd. " +
+        "Для своего доверенного STEP используйте inspect_step_source и convert_step_to_osd. Для разделения тел BREP задайте splitBodies=true. " +
         "Проверьте единицы и положение деталей до назначения image узлам дерева. Для геометрии в общей " +
         "системе станка задайте image.frame по позе сборки. Для переноса комплекта включите createArchive. " +
         "Для контрольного Swiss Type A с ручной B вызовите prepare_swiss_control_example " +

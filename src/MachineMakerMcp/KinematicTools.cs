@@ -15,7 +15,7 @@ public static partial class OsdTools
         "Для ведомой оси вместо address задайте drive:{source:'ID узла',ratio:-2,offset:10}. Координата равна ratio * координата источника + offset. " +
         "При постоянном коэффициенте тип осей одинаковый. min и max покрывают весь ход, home и design вычисляются. Командуйте только ведущей осью. " +
         "Нелинейный привод drive:{source:'AxisC',law:{type:'sine',amplitude:10,frequency:1,phaseDeg:0,offset:0}}. " +
-        "Допустимы law:{type:'table',points:[[0,0],[1,2],[2,1]]}, law:{type:'polynomial',coefficients:[0,1,2]} и law:{type:'expression',expression:'2*sin(pi*x/180)'}. В формуле x — координата источника, sin/cos в радианах, доступны sqrt, pi, e, + - * / ^. " +
+        "Допустимы law:{type:'table',points:[[0,0],[1,2],[2,1]]}, law:{type:'polynomial',coefficients:[0,1,2]} и law:{type:'expression',expression:'2*sin(pi*x/180)'}. В формуле x — координата источника, sin/cos/tan и asin/acos/atan в радианах, доступны sqrt, pi, e, + - * / ^. " +
         "В XML синус от прямого или линейно связанного входа на ползун передаётся тремя поворотами. Для нелинейного поворота, таблицы или каскада " +
         "задайте положительный drive.xmlTolerance в мм для ползуна или в градусах (меньше 180) для поворота. MCP подберёт звенья на всём конечном ходе независимой оси или откажет. " +
         "Предпросмотр показывает заданный закон, проверка CH учитывает приближение. Альтернатива drive.outputAddress создаёт " +
@@ -75,10 +75,11 @@ public static partial class OsdTools
         [Description("Создать CH для поверхностей встроенным генератором MCP. По умолчанию выключено.")] bool generateCh = false,
         [Description("Создать переносимый ZIP с XML и всеми его OSD и CH. По умолчанию выключено.")] bool createArchive = false,
         [Description("Лимит вершин CH при generateCh=true. 1 — 128, 2 — 256.")] int chPreset = 1,
-        [Description("Дополнительная автономная проверка структуры и повторное чтение XML в MCP. Не запускает редактор и не присваивает подпись производителя.")] bool editorReady = false,
+        [Description("Записать контрольную сумму SchemeContentHash и проверить её и структуру XML в MCP. Не запускает редактор и не присваивает подпись производителя.")] bool editorReady = false,
+        [Description("Максимум выпуклых оболочек CH на модель при generateCh=true. От 1 до 64. Для пазов и отверстий попробуйте 8 или 16.")] int chMaxHulls = 1,
         CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
     {
-        if (chPreset is not (1 or 2) || !generateCh && chPreset != 1)
+        if (chPreset is not (1 or 2) || chMaxHulls is < 1 or > 64 || !generateCh && (chPreset != 1 || chMaxHulls != 1))
             throw new McpException("KINEMATIC_CH_PRESET");
         var guid = Guid.NewGuid();
         string id = "MM_" + guid.ToString("N");
@@ -127,13 +128,13 @@ public static partial class OsdTools
                 else if (generateCh && !empty && OsdExchange.Read(bytes, cancellationToken, out _).surfaceVertices >= 3)
                 {
                     var placed = new Dictionary<string, byte[]> { [nodeId] = bytes };
-                    hulls.AddRange(await SwissHulls.Generate(images, [nodeId], placed, cancellationToken, chPreset));
+                    hulls.AddRange(await SwissHulls.Generate(images, [nodeId], placed, cancellationToken, chPreset, chMaxHulls));
                     links[@"Images\" + name].SetAttributeValue("CHFileName", $@"Images\{nodeId}.ch");
                 }
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            var xml = KinematicEditor.Bytes(doc);
+            var xml = editorReady ? SchemeDigest.SerializeNew(doc) : KinematicEditor.Bytes(doc);
             int? restoredNodes = editorReady ? KinematicEditor.Check(definition, guid, doc, xml) : null;
             string filename = id + ".xml", sha256 = Hash(xml);
             folder.Write(filename, xml, sha256);
@@ -157,7 +158,7 @@ public static partial class OsdTools
                         Path.Combine(folder.Path, h.Model), h.Sha256, h.SourceOsdSha256)).ToArray(),
                 images = files, hulls, archive, machineCoreVerified = false, editorVerified = false,
                 editorRoundTrip = editorReady ? new { restoredNodes, scope = "standaloneXml",
-                    contentHashVerified = false, visualFilesLoaded = false } : null,
+                    contentHashVerified = true, visualFilesLoaded = false } : null,
                 camVerified = false, motionChecked = false
             };
         }

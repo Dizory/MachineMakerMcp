@@ -20,7 +20,7 @@ public sealed class KinematicEditorTests
         var result = await call("create_kinematic_draft", request);
         Assert.False(result["machineCoreVerified"]!.GetValue<bool>());
         Assert.False(result["editorVerified"]!.GetValue<bool>());
-        Assert.False(result["editorRoundTrip"]!["contentHashVerified"]!.GetValue<bool>());
+        Assert.True(result["editorRoundTrip"]!["contentHashVerified"]!.GetValue<bool>());
         Assert.Equal("standaloneXml", (string?)result["editorRoundTrip"]!["scope"]);
         Assert.Equal(5, (int)result["editorRoundTrip"]!["restoredNodes"]!);
         var xml = XDocument.Load(result["path"]!.GetValue<string>());
@@ -33,7 +33,11 @@ public sealed class KinematicEditorTests
         Assert.Equal("Table", (string?)wrapper.Element("SCType")!.Attribute("ID"));
         Assert.Equal("-50", (string?)Assert.Single(xml.Descendants("Min")).Attribute("DefaultValue"));
         Assert.Equal("100", (string?)Assert.Single(xml.Descendants("Max")).Attribute("DefaultValue"));
-        Assert.DoesNotContain(xml.Descendants("SCType"), x => (string?)x.Attribute("ID") == "SchemeContentHash");
+        var check = SchemeDigest.Inspect(File.ReadAllBytes((string)result["path"]!));
+        Assert.Equal("match", check.Status);
+        Assert.Equal(check.Calculated, check.Stored);
+        xml.Descendants("Max").Single().SetAttributeValue("DefaultValue", "101");
+        Assert.Equal("mismatch", SchemeDigest.Inspect(KinematicEditor.Bytes(xml)).Status);
     });
 
     [Fact]
@@ -76,7 +80,8 @@ public sealed class KinematicEditorTests
         Assert.Equal("Restored template", (string?)savedMachine.Attribute("Caption"));
         Assert.Equal("-25", (string?)Assert.Single(savedMachine.Descendants("Min")).Attribute("DefaultValue"));
         Assert.DoesNotContain(savedMachine.Descendants("SCType"), e => (string?)e.Attribute("ID") == "MachineMakerVersion");
-        Assert.DoesNotContain(saved.Root.Elements("SCType"), e => (string?)e.Attribute("ID") == "SchemeContentHash");
+        Assert.Equal("match", SchemeDigest.Inspect(File.ReadAllBytes((string)result["path"]!)).Status);
+        Assert.Single(saved.Root.Elements("SCType"), e => (string?)e.Attribute("ID") == "SchemeContentHash");
         Assert.Equal("X", (string?)Assert.Single(savedMachine.Descendants("Address")).Attribute("DefaultValue"));
         Assert.Equal("100", (string?)Assert.Single(savedMachine.Descendants("Max")).Attribute("DefaultValue"));
     });

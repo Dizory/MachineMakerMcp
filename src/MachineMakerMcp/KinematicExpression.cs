@@ -86,7 +86,31 @@ internal sealed class KinematicExpression
 
     private McpException Error(string message) => new($"KINEMATIC_DRIVE: {_path}: {message}");
 
-    private enum Op { Constant, Input, Negate, Add, Subtract, Multiply, Divide, Power, Sin, Cos, Sqrt }
+    private enum Op { Constant, Input, Negate, Add, Subtract, Multiply, Divide, Power, Sin, Cos, Sqrt, Tan, Asin, Acos, Atan }
+
+    // Half-angle reduction keeps |t| below 0.2. The alternating expansion
+    // through t^25 has a remainder bounded by 0.2^27 / 27 < 6e-21.
+    private static Interval InverseAt(Op operation, double x)
+    {
+        if (!double.IsFinite(x) || Math.Abs(x) > (operation == Op.Atan ? 1e12 : 1))
+            throw new ArithmeticException("inverse angle argument outside supported domain");
+        var t = Interval.Point(x);
+        bool arc = operation != Op.Atan;
+        if (arc) t /= One + (One - t.Square()).Sqrt();
+        for (int i = 0; i < 3; i++) t /= One + (One + t.Square()).Sqrt();
+        if (t.Magnitude > 0.2) throw new ArithmeticException("angle reduction failed");
+        var square = t.Square();
+        var sum = Zero;
+        for (int k = 25; k > 0; k -= 2) sum = One / Interval.Point(k) - square * sum;
+        var angle = (t * sum + new Interval(-6e-21, 6e-21)) * Interval.Point(arc ? 16 : 8);
+        return operation == Op.Acos ? new Interval(Math.PI/2, Math.BitIncrement(Math.PI/2)) - angle : angle;
+    }
+
+    private static double Inverse(Op operation, double x)
+    {
+        var bound = InverseAt(operation, x);
+        return bound.Min/2 + bound.Max/2;
+    }
 
     private sealed record Node(Op Operation, double Number = 0, Node? Left = null, Node? Right = null)
     {
@@ -105,6 +129,8 @@ internal sealed class KinematicExpression
                 Op.Power => Power(a, (int)Number),
                 Op.Sin => KinematicTrigonometry.Evaluate(a, sine: true),
                 Op.Cos => KinematicTrigonometry.Evaluate(a, sine: false),
+                Op.Tan => KinematicTrigonometry.Evaluate(a, true) / KinematicTrigonometry.Evaluate(a, false),
+                Op.Atan or Op.Asin or Op.Acos => Inverse(Operation, a),
                 Op.Sqrt => Math.Sqrt(a),
                 _ => throw new InvalidOperationException()
             };
@@ -126,6 +152,8 @@ internal sealed class KinematicExpression
                 Op.Power => Power(a, (int)Number),
                 Op.Sin => a.Trig(sine: true),
                 Op.Cos => a.Trig(sine: false),
+                Op.Tan => Jet.Quotient(a.Trig(true), a.Trig(false)),
+                Op.Atan or Op.Asin or Op.Acos => a.Arc(Operation),
                 Op.Sqrt => a.Sqrt(),
                 _ => throw new InvalidOperationException()
             };
@@ -190,6 +218,28 @@ internal sealed class KinematicExpression
             var factor = sine ? cos : -sin;
             return new(value, factor * First, factor * Second - value * First.Square(),
                 Rounding + Interval.Point(KinematicTrigonometry.Rounding(Value.Magnitude)));
+        }
+
+        internal Jet Arc(Op operation)
+        {
+            var lo = InverseAt(operation, Value.Min);
+            var hi = InverseAt(operation, Value.Max);
+            var value = operation == Op.Acos ? new Interval(hi.Min, lo.Max) : new Interval(lo.Min, hi.Max);
+            Interval slope, curvature;
+            if (operation == Op.Atan)
+            {
+                slope = One / (One + Value.Square());
+                curvature = -Two * Value * slope.Square();
+            }
+            else
+            {
+                var radial = One - Value.Square();
+                if (radial.Min <= 0) throw new ArithmeticException("inverse angle derivative may be singular");
+                slope = (operation == Op.Acos ? -One : One) / radial.Sqrt();
+                curvature = Value * slope / radial;
+            }
+            return new(value, slope * First, curvature * First.Square() + slope * Second,
+                Magnitude(slope) * Rounding + Interval.Point(Math.ScaleB(1, -40)));
         }
 
         internal Jet Sqrt()
@@ -280,6 +330,10 @@ internal sealed class KinematicExpression
                 {
                     "sin" => Op.Sin,
                     "cos" => Op.Cos,
+                    "tan" => Op.Tan,
+                    "asin" => Op.Asin,
+                    "acos" => Op.Acos,
+                    "atan" => Op.Atan,
                     "sqrt" => Op.Sqrt,
                     _ => throw Error("unknown formula name")
                 };

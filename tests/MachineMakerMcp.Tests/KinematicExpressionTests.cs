@@ -6,6 +6,18 @@ namespace MachineMakerMcp.Tests;
 public sealed class KinematicExpressionTests
 {
     [Fact]
+    public void LinkAngleUsesRadiansAndRejectsTravelThroughSingularities()
+    {
+        var law = new KinematicExpression("180/pi * (asin(x/100) + atan(tan(x/200)) - acos(x/100))", "arm");
+        Assert.Equal(-30 + 45 / Math.PI, law.Evaluate(50), 9);
+        Assert.Equal((2 / Math.Sqrt(7500) + 1d / 200) * 180 / Math.PI, law.Derivative(50), 9);
+        var range = law.Bounds(-50, 50);
+        Assert.InRange(law.Evaluate(50), range.Min, range.Max);
+        Assert.Throws<McpException>(() => law.Bounds(0, 100));
+        Assert.Throws<McpException>(() => new KinematicExpression("tan(x)", "arm").Bounds(1, 2));
+    }
+
+    [Fact]
     public void RationalDriveCertifiesExportAndFindsContactBetweenCommands()
     {
         const string formula = "1.5 - x^2 / (1 + x^2)";

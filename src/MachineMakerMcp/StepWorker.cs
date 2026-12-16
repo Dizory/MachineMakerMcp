@@ -70,7 +70,7 @@ internal static class StepWorker
         };
     }
 
-    internal static int Run(string version, string sourceSha256, bool general = false)
+    internal static int Run(string version, string sourceSha256, bool general = false, bool splitBodies = false)
     {
         if (version != "builtin") return 2;
 
@@ -82,7 +82,7 @@ internal static class StepWorker
                 return 1;
 
             string output = Path.Combine(job, "export");
-            StepStandalone.Export(Read(input, GeneralSourceLimit), output);
+            StepStandalone.Export(Read(input, GeneralSourceLimit), output, splitBodies);
 
             VerifySource(job, sourceSha256, general);
             byte[] manifest = BuildManifest(job, version, sourceSha256, general);

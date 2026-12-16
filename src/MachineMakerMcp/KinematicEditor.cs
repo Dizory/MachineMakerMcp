@@ -4,7 +4,7 @@ using ModelContextProtocol;
 
 namespace MachineMakerMcp;
 
-// Structural round-trip of our own XML. No editor stamp or vendor content hash.
+// Check the XML structure and checksum without claiming editor provenance.
 internal static class KinematicEditor
 {
     internal static byte[] Bytes(XDocument doc)
@@ -29,7 +29,9 @@ internal static class KinematicEditor
             }
             return copy;
         }
+        if (SchemeDigest.Inspect(bytes).Status != "match") throw new McpException("KINEMATIC_CONTENT_HASH");
         var restored = OsdTools.LoadDraftXml(bytes);
+        restored.Root!.Elements("SCType").Single(e => (string?)e.Attribute("ID") == SchemeDigest.Id).Remove();
         var machine = restored.Root?.Elements("SCType").SingleOrDefault(e => e.Element("Schema") != null);
         if (machine == null || !Guid.TryParse((string?)machine.Element("GUID")?.Attribute("DefaultValue"), out var value) ||
             value != guid || !XNode.DeepEquals(Content(doc.Root), Content(restored.Root)))
