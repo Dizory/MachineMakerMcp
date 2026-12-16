@@ -36,6 +36,18 @@ public static partial class OsdTools
             comment.Remove();
         }
 
+        internal void VerifyEditorBindings(TemplateChanges edited)
+        {
+            foreach (var (path, binding) in valueBindings)
+            {
+                var source = FormulaField(path);
+                var target = edited.FormulaField(path);
+                if (Value(source) != binding.Expected || !SameLinkedEditorElement(source, target))
+                    throw LinkedEditorError("BOUND_VALUE_CONFLICT", path);
+                SetTemplateLiteral(target, binding.Expected);
+            }
+        }
+
         private void BindValue(string path, JsonElement formula)
         {
             var field = FormulaField(path);

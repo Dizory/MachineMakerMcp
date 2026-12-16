@@ -74,6 +74,12 @@ internal static partial class KinematicTemplateEditor
                     n is XText t && (e.HasElements ? !string.IsNullOrWhiteSpace(t.Value) : !Literal().IsMatch(t.Value))))
                 throw new McpException(Error);
             string key = Id(e);
+            if (e.Parent == machine && e.Name.LocalName is ("SNCIFile" or "SPPFile") &&
+                e.Name.LocalName == key && !e.HasElements && string.IsNullOrWhiteSpace(e.Value) &&
+                e.Attributes().All(a => a.Name == "DefaultValue") &&
+                (string?)e.Attribute("DefaultValue") is { } reference &&
+                KinematicMachineSettings.ValidReference(key == "SPPFile" ? "postprocessor" : "interpreter", reference))
+                continue;
             if (key.Equals("ImageFile", StringComparison.OrdinalIgnoreCase) && e.Name != "ImageFile" ||
                 key.Contains("Path", StringComparison.OrdinalIgnoreCase) && key != "SupportShortestPathRotation" ||
                 key != "ImageFile" && (key.Contains("File", StringComparison.OrdinalIgnoreCase) ||
@@ -144,14 +150,20 @@ internal static partial class KinematicTemplateEditor
             }
             string? nativeFamily = key is "MechanismType" or "MechanismFamily" && e.Parent != null
                 ? KinematicEquipment.NativeFamily(Metadata(e.Parent, "MechanismType")) : null;
-            bool nativeMount = nativeFamily != null && KinematicChuckSettings.IsEquipmentMount(e.Parent!) &&
+            bool nativeMount = nativeFamily != null && (nativeFamily == "StaticObject"
+                ? Type(e.Parent!) == "TMachineNode" && e.Parent!.Ancestors().Contains(machine.Element("Schema")!)
+                : KinematicChuckSettings.IsEquipmentMount(e.Parent!)) &&
                 nativeFamily == Metadata(e.Parent!, "MechanismFamily") && Guid.TryParseExact(Metadata(e.Parent!, "MechanismGuid"), "D", out _) &&
                 e.Parent!.Parent is { } selector && Type(selector) == "TCaseNode" &&
                 ((string?)selector.Attribute("SelectorMehansismBaseIDs"))?.Split(',').Contains(Id(e.Parent)) == true;
+            bool effectorMount = (key is "MechanismType" or "MechanismFamily") && e.Parent is { } effector &&
+                KinematicRobotEffector.InRobotSelector(effector) && Metadata(effector, "MechanismFamily") == "EndEffector" &&
+                Guid.TryParseExact(Metadata(effector, "MechanismGuid"), "D", out _) &&
+                Metadata(effector, "MechanismType") == (KinematicRobotEffector.HasAxes(effector) ? "CompositeEndEffector" : "EndEffector");
             if (key == "MechanismType" && (string?)e.Attribute("DefaultValue") is not
                 ("MillingMachine" or "LatheMillingMachine" or "SwissType2FBMachine") &&
-                !((string?)e.Attribute("DefaultValue") == "MachineEquipment" && KinematicChuckSettings.IsEquipmentMount(e.Parent!)) && !nativeMount ||
-                key == "MechanismFamily" && (string?)e.Attribute("DefaultValue") != "CNCMachine" && !nativeMount)
+                !((string?)e.Attribute("DefaultValue") == "MachineEquipment" && KinematicChuckSettings.IsEquipmentMount(e.Parent!)) && !nativeMount && !effectorMount ||
+                key == "MechanismFamily" && (string?)e.Attribute("DefaultValue") != "CNCMachine" && !nativeMount && !effectorMount)
                 throw new McpException(Error);
         }
         if (doc.DescendantNodes().OfType<XProcessingInstruction>().Any() || doc.DocumentType != null)

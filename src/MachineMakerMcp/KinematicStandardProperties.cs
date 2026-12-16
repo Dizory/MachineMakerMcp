@@ -28,6 +28,7 @@ internal static class KinematicStandardProperties
         public string? DeclaredDefault { get; init; }
         public string? InchDeclaredDefault { get; init; }
         public string[]? DeclaredValues { get; init; }
+        public string? EditTool { get; init; }
     }
 
     // These branches have their own editors or carry machine identity, dimensions, and control logic.
@@ -126,6 +127,7 @@ internal static class KinematicStandardProperties
                 TypeChain = member.Types,
                 ReadOnlyReasons = reasons,
                 Editor = editors.Count == 0 ? null : editors,
+                EditTool = OsdTools.HasPropertyEditorRoute(path, editors) ? "apply_machine_property_editors" : null,
                 DeclaredDefault = Attribute(member, "DefaultValueExpression") ?? Attribute(member, "DefaultValue"),
                 InchDeclaredDefault = Attribute(member, "InchDefaultValue"),
                 DeclaredValues = member.Kind == "ENUMERATED"
@@ -189,7 +191,7 @@ internal static class KinematicStandardProperties
                 if (chain.Count >= MaxDepth || !types.Add(type)) return null;
                 chain.Add(type);
                 string kind = type.ToUpperInvariant();
-                if (kind is "COMPLEXTYPE" or "BOOLEAN" or "INTEGER" or "DOUBLE" or "ENUMERATED" or "NONE")
+                if (kind is "COMPLEXTYPE" or "BOOLEAN" or "INTEGER" or "DOUBLE" or "ENUMERATED" or "NONE" or "FILENAME" or "STRING")
                     return declarations.Contains(type) ? null : new Member(layers.ToArray(), chain.ToArray(), kind);
                 if (declarations[type].ToArray() is not [var declaration]) return null;
                 layers.Add(declaration);

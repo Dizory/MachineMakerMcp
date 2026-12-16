@@ -253,13 +253,28 @@ public static partial class OsdTools
         var reusedImages = changes.ReusedImages;
         if (reusedImages.Count > 0)
         {
-            var targets = schema.Descendants("ImageFile").Select(e => KinematicCollisions.Id(e.Parent!))
-                .ToHashSet(StringComparer.Ordinal);
+            var targets = schema.Descendants("ImageFile").Where(e => reusedImages.ContainsKey(KinematicCollisions.Id(e.Parent!)))
+                .ToDictionary(e => KinematicCollisions.Id(e.Parent!), StringComparer.Ordinal);
             foreach (var (target, donor) in reusedImages)
             {
-                if (!targets.Contains(target)) continue;
-                if (!bindings.TryGetValue(donor, out var image) || !bindings.TryAdd(target, image) || !available.Add(target))
+                if (!targets.TryGetValue(target, out var link)) continue;
+                if (!bindings.TryGetValue(donor, out var image))
                     throw new McpException("KINEMATIC_TEMPLATE_CLONE: reuseImages requires only the original binding for " + donor);
+                if (bindings.TryGetValue(target, out var previous))
+                {
+                    if (!changes.RestoredBranchImages.TryGetValue(target, out string? ch))
+                        throw new McpException("KINEMATIC_TEMPLATE_CLONE: unexpected clone image binding for " + target);
+                    if (previous.Sha256 == image.Sha256)
+                    {
+                        if (!generateCh && fields["hulls"].ValueKind == JsonValueKind.Object &&
+                            fields["hulls"].TryGetProperty(target, out _))
+                            link.SetAttributeValue("CHFileName", ch);
+                        continue;
+                    }
+                    bindings[target] = image;
+                }
+                else if (!bindings.TryAdd(target, image) || !available.Add(target))
+                    throw new McpException("KINEMATIC_TEMPLATE_CLONE: duplicate clone image binding for " + target);
             }
         }
         KinematicClones.BindLinked(schema, bindings, available);

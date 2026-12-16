@@ -1,0 +1,132 @@
+using System.Runtime.Serialization;
+using System.Text.Json;
+using System.Xml.Linq;
+using ModelContextProtocol;
+
+namespace MachineMakerMcp;
+
+internal static partial class ArchiveGraph
+{
+    internal sealed record Built(XElement Root, Dictionary<string, byte[]> Assets, string[] SchemeOnly);
+
+    internal static async Task<Built> Build(JsonElement definition, bool generateCh, CancellationToken token)
+    {
+        var tree = KinematicTree.ForPreview(definition, out var xml);
+        if (tree.Nodes.Length == 0 || tree.Nodes.Length > 512) throw new McpException("MMM_NODE_COUNT");
+        if (tree.Nodes.Any(n => n.Drive != null))
+            throw new McpException("MMM_DRIVE_REQUIRES_SCHEME: preserve the drive in create_kinematic_draft");
+        var parts = tree.Nodes.Where(n => n.Kind is not ("tool" or "workpiece")).ToArray();
+        Unit owner = (tree.NativeSwiss ? "Swiss" : tree.Group) switch
+        {
+            "Swiss" => NewSwiss(tree),
+            "Robot" => NewRobot(tree, parts),
+            "Turning" or "MillTurn" => new Lathe(),
+            "Milling" or "WireEDM" => new Mill(),
+            _ => throw new McpException("MMM_GROUP")
+        };
+        owner.Caption = tree.Name;
+        var nodes = new Dictionary<string, Part>(StringComparer.OrdinalIgnoreCase);
+        var assets = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        var transforms = KinematicPoses.ImageTransforms(tree);
+        int axis = 0;
+        long remaining = 480L * 1024 * 1024;
+        foreach (var n in tree.Nodes)
+        {
+            token.ThrowIfCancellationRequested();
+            var parent = n.Parent is null ? null : nodes.GetValueOrDefault(n.Parent);
+            if (n.Parent != null && parent == null) throw new McpException("MMM_PARENT: " + n.Id);
+            var parentBasis = !tree.NativeSwiss && n.Parent is { } parentId
+                ? KinematicXml.InverseBasis(tree.Nodes.First(p => p.Id == parentId)) : Identity();
+            if (n.Kind is "tool" or "workpiece")
+            {
+                string id = n.Kind == "workpiece" ? "TWorkpieceHolderNode" :
+                    n.HolderClass == "TToolHolderNode" ? n.ToolType switch
+                    {
+                        "LatheCutter" => "TLatheCutterHolder",
+                        "Both" => "TCustomHolderNode",
+                        _ => n.Applications == null ? "TMillToolHolder" : "TCustomHolderNode"
+                    } : n.HolderClass;
+                Use[] uses = id switch
+                {
+                    "TWorkpieceHolderNode" => [],
+                    "TLatheCutterHolder" => [Use.LatheCutter],
+                    "TWireHolder" => [Use.Wire],
+                    "TGripper" => [Use.Gripper],
+                    "TJetCutterHolder" => [Use.JetCutter],
+                    "TCutter6DToolHolder" => [Use.Cutter6D],
+                    "TWeldingToolHolder" => [Use.Welder],
+                    "TAdditiveToolHolder" => [Use.AdditiveTool],
+                    _ => [Use.MillTool]
+                };
+                if (n.Applications != null) uses = n.Applications.Select(Enum.Parse<Use>).ToArray();
+                if (n.ToolType == "Both") uses = [Use.MillTool, Use.LatheCutter];
+                var seat = new Socket(parent!, n.Id)
+                {
+                    Location = new(KinematicPoses.Multiply(parentBasis, KinematicPoses.JointMatrix(n, 0, false))),
+                    ConnectorApplication = new(id, uses)
+                };
+                seat.Parameters[SocketKey.ConnectorSCTypeId] = new(n.Id);
+                if (n.Kind == "tool") seat.Parameters[SocketKey.ExternalToolNumber] = new(n.Number.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                parent!.ConnectionPlaces.Add(seat);
+                if (owner is Machine machine) machine.Connectors.Add(seat);
+                continue;
+            }
+            Part part = owner is Swiss ? NewSwissPart(owner, n) : new Part(owner, n);
+            // The archive animates rotary joints about local Z. Keep the tool/child
+            // frame in author coordinates by undoing this basis at outgoing sockets.
+            if (n.Kind == "rotary") part.Location = new(KinematicPoses.Multiply(part.Location.Values, KinematicXml.Basis(n)));
+            owner.Nodes.Add(part);
+            nodes.Add(n.Id, part);
+            var incoming = new Socket(part, n.Parent == null ? "Base" : n.Id + " In");
+            part.ConnectionPlaces.Add(incoming);
+            if (parent == null) owner.IncomingBaseConnectionPlace = incoming;
+            else
+            {
+                var parentPlace = new Socket(parent, n.Id + " Out") { Location = new(parentBasis) };
+                parent.ConnectionPlaces.Add(parentPlace);
+                incoming.Connection = parentPlace.Connection = n.Kind switch
+                {
+                    "linear" => new Slide(parentPlace, incoming, n),
+                    "rotary" => new Turn(parentPlace, incoming, n),
+                    _ => new Rigid(parentPlace, incoming)
+                };
+            }
+            if (n.IsMotion)
+            {
+                if ((n.Channel < 1 && owner is not Swiss) || new[] { n.Min, n.Max, n.Design, n.Home }.Any(x => !float.IsFinite((float)x)))
+                    throw new McpException("MMM_AXIS_RANGE: " + n.Id);
+                part.AxisParameters = new(n, ++axis);
+                owner.JointsDirections.Add(part, new(n.Direction));
+            }
+            if (n.Image is not { } image) continue;
+            if (remaining <= 0) throw new McpException("MMM_SIZE");
+            var bytes = await OsdTools.Snapshot(image.Path, image.Sha256, token, limit: (int)Math.Min(remaining, 128 * 1024 * 1024));
+            if (!tree.NativeSwiss && transforms.TryGetValue(n.Id, out var transform))
+                bytes = OsdRigid.Apply(bytes, transform, token);
+            var summary = OsdExchange.Read(bytes, token, out _);
+            if (!AssemblyTools.IsRigid(summary.matrixRowMajor)) throw new McpException("MMM_IMAGE_MATRIX: " + n.Id);
+            if (summary.metadataOnly && !image.AllowEmptyAxis) throw new McpException("MMM_EMPTY_OSD: " + n.Id);
+            string key = $"Images\\part-{nodes.Count:D4}";
+            assets.Add(part.VisualModel.FileName = key + ".osd", bytes);
+            remaining -= bytes.Length;
+            part.VisualModel.Location = new(summary.matrixRowMajor);
+            if (generateCh && !summary.metadataOnly)
+            {
+                var hull = ChWorker.Generate(bytes, 2, token).Data;
+                if ((remaining -= hull.Length) < 0) throw new McpException("MMM_SIZE");
+                assets.Add(part.VisualModel.CHFileName = key + ".ch", hull);
+            }
+        }
+        if (owner is Swiss) CompleteSwiss(owner, tree, nodes, xml);
+        if (tree.Group == "Robot") CompleteRobot(owner, tree, nodes);
+        using var buffer = new MemoryStream();
+        new DataContractSerializer(typeof(Unit), AdditionalRobotTypes()).WriteObject(buffer, owner);
+        buffer.Position = 0;
+        var graph = XElement.Load(buffer);
+        if (graph.Descendants().Any(n => n.Ancestors().Take(62).Count() >= 62))
+            throw new McpException("MMM_READER_DEPTH: the editor permits a graph depth of 64");
+        string[] schemeOnly = definition.EnumerateObject().Select(p => p.Name)
+            .Where(s => s is not ("name" or "group" or "nodes" or "swiss" or "images")).ToArray();
+        return new(graph, assets, schemeOnly);
+    }
+}
