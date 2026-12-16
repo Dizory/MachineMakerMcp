@@ -139,11 +139,10 @@ internal static partial class KinematicRobotLayout
         if (archiveClass != null && (archiveClass != "Cobot6Axes" || hasRail || hasPositioner ||
             robotAxes.Length != 6 || robotAxes.Any(axis => axis.Kind != "rotary" || axis.Drive != null)))
             throw Error("archiveClass", "Cobot6Axes requires six independent revolute joints and no external axes");
-        if (archiveClass != null) definition["robotClass"] = archiveClass;
         if (model != "Internal" && axes.Any(axis => axis.Drive != null))
             throw Error("model", "explicit drives require Internal coordinates");
         var robotInput = PreviewInput(model, robotAxes, fields["jointCouplings"]);
-        return new
+        var layout = new
         {
             schema = "mm.robot-layout/1",
             robotProfile,
@@ -153,13 +152,19 @@ internal static partial class KinematicRobotLayout
             tcpNode = workpieceRobot ? null : toolId,
             fixedToolNode = workpieceRobot ? toolId : null,
             draftArguments = new { definition = draftDefinition },
-            archiveArguments = archiveClass == null ? null : new { definition },
             robotInput,
             railNode = hasRail ? "Rail" : null,
             workpieceNode = workpieceId,
             externalAxes = axes.Except(robotAxes).Select(axis => new { axis.Id, axis.Address }),
             coordinatedAxes = axes.Where(CanSolve).Select(axis => axis.Address!).ToArray()
         };
+        // Clients use the presence of archiveArguments to offer a native
+        // archive. Keep the explicit tree contract unchanged for other robots.
+        if (archiveClass == null) return layout;
+        var result = JsonSerializer.SerializeToNode(layout, JsonSerializerOptions.Web)!.AsObject();
+        definition["robotClass"] = archiveClass;
+        result["archiveArguments"] = JsonSerializer.SerializeToNode(new { definition }, JsonSerializerOptions.Web);
+        return result;
     }
 
     internal static bool CanSolve(KinematicNode axis) => axis.Address != null && axis.Stations == null &&
