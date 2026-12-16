@@ -44,6 +44,71 @@ public sealed class KinematicRobotBaseAndSpecTests
         }
     }
 
+    [Theory]
+    [InlineData("Robot4Axes", 4)]
+    [InlineData("Robot5Axes", 5)]
+    [InlineData("Robot6AxesHeavyDuty", 6)]
+    public void ExplicitExchangeRebuildsTheLayoutAndControllerMapping(string robotClass, int count)
+    {
+        var specification = new System.Text.Json.Nodes.JsonObject
+        {
+            ["name"] = "Exchange fixture",
+            ["class"] = robotClass,
+            ["controllerProfile"] = System.Text.Json.Nodes.JsonNode.Parse("""
+                {"controller":"Measured panel","mapping":[{"address":"A1","command":"J1","scale":-1}]}
+                """)
+        };
+        var flange = JsonSerializer.SerializeToNode(new { point = new[] { 70, 0, 0 } });
+        if (count == 6)
+        {
+            specification["setup"] = JsonSerializer.SerializeToNode(new
+            {
+                joints = Enumerable.Range(0, count).Select(i => new
+                {
+                    point = new[] { i * 10, 0, 0 }, direction = new[] { 0, 0, 1 }, min = -90, max = 90
+                }),
+                flange,
+                links = new { joint21 = new { point = new[] { 15, 5, 0 } }, joint22 = new { point = new[] { 20, 5, 0 } } }
+            });
+        }
+        else
+        {
+            specification["joints"] = JsonSerializer.SerializeToNode(Enumerable.Range(0, count).Select(i => new
+            {
+                axis = new { point = new[] { i * 10, 0, 0 }, direction = new[] { 0, 0, 1 } },
+                kind = i == count - 1 ? "linear" : "rotary", min = -90, max = 90
+            }));
+            specification["flange"] = flange;
+        }
+
+        using var created = JsonDocument.Parse(OsdTools.CreateRobotSpec(JsonSerializer.SerializeToElement(specification),
+            outputFormat: "explicitTree", writeExchangeFile: true));
+        string path = created.RootElement.GetProperty("path").GetString()!;
+        try
+        {
+            using var file = JsonDocument.Parse(File.ReadAllBytes(path));
+            using var replayed = JsonDocument.Parse(OsdTools.CreateRobotSpec(file.RootElement, outputFormat: "explicitTree"));
+            var output = replayed.RootElement;
+            Assert.True(JsonElement.DeepEquals(created.RootElement.GetProperty("draftArguments"), output.GetProperty("draftArguments")));
+            Assert.False(output.GetProperty("nativeGenericRobotSpec").GetBoolean());
+            Assert.Equal(count == 6, output.TryGetProperty("archiveArguments", out _));
+            if (count != 6)
+                Assert.Contains(output.GetProperty("draftArguments").GetProperty("definition").GetProperty("nodes").EnumerateArray(),
+                    node => node.GetProperty("kind").GetString() == "linear");
+            var controller = output.GetProperty("controllerArguments");
+            using var converted = JsonDocument.Parse(RobotControllerTools.MapRobotControllerCoordinates(
+                output.GetProperty("draftArguments").GetProperty("definition"), controller.GetProperty("controller").GetString()!,
+                controller.GetProperty("mapping").Deserialize<RobotControllerTools.AxisMapping[]>(JsonSerializerOptions.Web)!,
+                JsonSerializer.SerializeToElement(new { J1 = 15 })));
+            Assert.Equal(-15d, converted.RootElement.GetProperty("positions").GetProperty("A1").GetDouble());
+        }
+        finally
+        {
+            File.Delete(path);
+            Directory.Delete(Path.GetDirectoryName(path)!);
+        }
+    }
+
     [Fact]
     public void AppliesAThreePointRightHandedBaseEvenAtEulerGimbalLock()
     {

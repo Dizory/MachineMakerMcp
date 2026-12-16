@@ -9,7 +9,7 @@ internal static partial class KinematicReport
     private sealed record Dimension(string View, string Orientation, double Offset, double[] First, double[] Second,
         string? LineColor, string? TextColor, double? LineWidth, double? TextSize);
 
-    private static List<Dimension> ReadDimensions(JsonElement definition, KinematicPoses.Pose[] poses)
+    private static List<Dimension> ReadDimensions(JsonElement definition, KinematicPoses.Pose[] poses, DimensionStyle? defaults)
     {
         if (!definition.TryGetProperty("drawingDimensions", out var rows)) return [];
         var byId = poses.ToDictionary(pose => pose.Node.Id, StringComparer.Ordinal);
@@ -22,7 +22,8 @@ internal static partial class KinematicReport
             result.Add(new(row.GetProperty("view").GetString()!,
                 row.TryGetProperty("orientation", out var orientation) ? orientation.GetString()! : "Auto",
                 row.TryGetProperty("offset", out var offset) ? offset.GetDouble() : 0, a, b,
-                Text("lineColor"), Text("textColor"), Number("lineWidth"), Number("textSize")));
+                Text("lineColor") ?? defaults?.LineColor, Text("textColor") ?? defaults?.TextColor,
+                Number("lineWidth") ?? defaults?.LineWidth, Number("textSize") ?? defaults?.TextSize));
 
             string? Text(string key) => row.TryGetProperty(key, out var value) ? value.GetString() : null;
             double? Number(string key) => row.TryGetProperty(key, out var value) ? value.GetDouble() : null;

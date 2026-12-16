@@ -1,6 +1,8 @@
 using System.ComponentModel;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml.Linq;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
@@ -92,14 +94,20 @@ internal static class KinematicSolveBake
         new(path, KinematicPoses.Solve(tree, JsonSerializer.SerializeToElement(positions))
             .Where(p => p.Displacement.HasValue).ToDictionary(p => p.Node.Id, p => p.Displacement!.Value));
 
-    internal static string Run(JsonElement original, KinematicTree tree, KinematicClosure[] closures,
-        List<Sample> samples, double positionTolerance, double angleTolerance, double xmlLinearTolerance,
-        double xmlRotaryTolerance, double maxRotaryStep, CancellationToken cancellationToken)
+    internal static void ValidateTree(JsonElement original, KinematicTree tree)
     {
         if (tree.Nodes.Any(n => n.Kind is "tool" or "workpiece" || n.Image is { Frame: not "local" }) ||
             new[] { "equipment", "toolChange", "assembly", "submachines", "leads", "latheConnectors" }
                 .Any(key => original.TryGetProperty(key, out _)))
             throw new McpException("Closed path export requires an explicit tree of fixed frames and motion axes with local images and no machine operation settings.");
+    }
+
+    internal static string Run(JsonElement original, KinematicTree tree, KinematicClosure[] closures,
+        List<Sample> samples, double positionTolerance, double angleTolerance, double xmlLinearTolerance,
+        double xmlRotaryTolerance, double maxRotaryStep, CancellationToken cancellationToken,
+        IReadOnlyList<Sample>? referenceSamples = null, double? startTime = null, double? endTime = null)
+    {
+        ValidateTree(original, tree);
 
         var definition = JsonNode.Parse(original.GetRawText())!.AsObject();
         var sourceNodes = definition["nodes"]!.AsArray();
@@ -155,6 +163,7 @@ internal static class KinematicSolveBake
             target["min"] = min;
             target["max"] = max;
             double xmlTolerance = node.Kind == "rotary" ? xmlRotaryTolerance : xmlLinearTolerance;
+            if (referenceSamples != null) xmlTolerance /= 2;
             target["drive"] = JsonSerializer.SerializeToNode(new { source = RootId, xmlTolerance,
                 law = new { type = "table", points } });
             nodes.Add(target);
@@ -170,22 +179,59 @@ internal static class KinematicSolveBake
         var expanded = KinematicDriveExport.Expand(authored, approximations);
         if (!expanded.Nodes.Any(node => node.Drive != null))
             throw new McpException("The selected XML tolerances produce no moving mechanism links.");
-        _ = KinematicXml.Build(expanded, output, "ClosedPathPreview", Guid.Empty, previewOnly: true);
+        Guid guid = referenceSamples == null ? Guid.Empty :
+            new Guid(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(output)).AsSpan(0, 16));
+        string machineId = referenceSamples == null ? "ClosedPathPreview" : "MM_" + guid.ToString("N");
+        var xml = KinematicXml.Build(expanded, output, machineId, guid, previewOnly: true);
 
         // Check each knot and three interior points per interval, against the moving XML representation.
         var checks = closures.Select(goal => new ClosureCheck(goal)).ToArray();
-        int count = 4 * (samples.Count - 1) + 1;
+        int count = referenceSamples?.Count ?? 4 * (samples.Count - 1) + 1;
+        double maxShift = 0, maxTurn = 0;
+        string? failedAxis = null;
+        double? failedPath = null;
         for (int i = 0; i < count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             int segment = Math.Min(i / 4, samples.Count - 2);
-            double path = double.Lerp(samples[segment].Path, samples[segment + 1].Path, (i - 4 * segment) / 4d);
+            double path = referenceSamples?[i].Path ??
+                double.Lerp(samples[segment].Path, samples[segment + 1].Path, (i - 4 * segment) / 4d);
             var commands = JsonSerializer.SerializeToElement(new Dictionary<string, double> { [Address] = path });
             var poses = KinematicPoses.Solve(expanded, commands).ToDictionary(p => p.Node.Id);
             foreach (var check in checks) check.Add(path, KinematicSolve.Measure(poses, check.Goal));
+            if (referenceSamples == null) continue;
+            foreach (var node in moving)
+            {
+                var local = KinematicPoses.JointMatrix(node, referenceSamples[i].Displacements[node.Id], false);
+                var error = KinematicSolve.Measure(poses, new(node.Id, node.Parent, [local[3], local[7], local[11]],
+                    Euler(local)));
+                double shift = error.PositionErrorMm!.Value, turn = error.AngleErrorDeg!.Value;
+                maxShift = Math.Max(maxShift, shift);
+                maxTurn = Math.Max(maxTurn, turn);
+                if (failedAxis == null && (shift > xmlLinearTolerance || turn > xmlRotaryTolerance))
+                {
+                    failedAxis = node.Id;
+                    failedPath = path;
+                }
+            }
         }
         bool verified = checks.All(check => (check.MaxPositionErrorMm ?? 0) <= positionTolerance &&
             (check.MaxAngleErrorDeg ?? 0) <= angleTolerance);
+        if (referenceSamples != null)
+            return JsonSerializer.Serialize(new
+            {
+                schema = "mm.kinematic-motion-xml/1",
+                status = !verified ? "closure_error" : failedAxis != null ? "trajectory_error" : "sampled_within_tolerances",
+                definition = verified && failedAxis == null ? output : (JsonElement?)null,
+                xml = verified && failedAxis == null ? xml.ToString(SaveOptions.DisableFormatting) : null,
+                pathAddress = Address, pathMin = 0, pathMax = samples[^1].Path, startTime, endTime,
+                movingAxes = active, knots = samples.Count, sampledOnly = true, verificationSamples = count,
+                positionToleranceMm = positionTolerance, angleToleranceDeg = angleTolerance, closures = checks,
+                xmlLinearToleranceMm = xmlLinearTolerance, xmlRotaryToleranceDeg = xmlRotaryTolerance,
+                maxLocalShiftErrorMm = maxShift, maxLocalRotationErrorDeg = maxTurn, failedAxis, failedPath,
+                xmlAxisErrorBounds = approximations.ToDictionary(a => a.Key, a => a.Value.MaximumError),
+                requiresExternalCoordination = false
+            }, JsonSerializerOptions.Web);
         return JsonSerializer.Serialize(new
         {
             schema = "mm.closed-kinematic-path/1", status = verified ? "sampled_within_tolerances" : "closure_error",

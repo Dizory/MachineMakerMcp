@@ -10,6 +10,8 @@ internal static class KinematicDrawing
 {
     private static readonly string[] Views = ["", "Front", "Side", "Top"];
     private static readonly string[] Orientations = ["Auto", "Horizontal", "Vertical"];
+    internal static bool ValidColor(string color) => Regex.IsMatch(color, @"\A#[0-9a-fA-F]{6}\z");
+
     private static McpException Invalid(string key) => new("KINEMATIC_DRAWING: " + key);
     private static XElement Item(string id, object? value = null, string? caption = null) =>
         new("SCType", new XAttribute("ID", id), new XAttribute("Caption", caption ?? id),
@@ -40,7 +42,7 @@ internal static class KinematicDrawing
             {
                 if (fields[key].ValueKind == JsonValueKind.Undefined) continue;
                 string color = KinematicTree.ReadText(fields[key], key);
-                if (!Regex.IsMatch(color, @"\A#[0-9a-fA-F]{6}\z")) throw Invalid(key);
+                if (!ValidColor(color)) throw Invalid(key);
                 dimension.Add(Item(name, color));
             }
             foreach (var (key, name) in new[] { ("lineWidth", "LineWidth"), ("textSize", "TextSize") })

@@ -9,12 +9,14 @@ internal static partial class KinematicReport
 {
     private sealed record SheetView(View View, bool ReverseHorizontal, LineView Lines);
     private sealed record DrawingOptions(string Paper, int Width, int Height, int PaperScale, int ModelScale,
-        SheetView[] Views, string? Number, string? Revision, string? Author);
+        SheetView[] Views, string? Number, string? Revision, string? Author, DimensionStyle? DimensionDefaults);
+
+    private sealed record DimensionStyle(string? LineColor, string? TextColor, double? LineWidth, double? TextSize);
     private sealed record DrawingSheet(string View, bool ReverseHorizontal, string Path, string Sha256, bool HiddenLines, double? SectionMm, bool Cutaway);
 
-    private static DrawingOptions ReadDrawing(JsonElement drawing, bool hiddenLines)
+    private static async Task<DrawingOptions> ReadDrawing(JsonElement drawing, bool hiddenLines, CancellationToken token)
     {
-        var fields = KinematicTree.Fields(drawing, "drawing", "paper", "scale", "views", "documentNumber", "revision", "author");
+        var fields = KinematicTree.Fields(drawing, "drawing", "paper", "scale", "views", "documentNumber", "revision", "author", "dimensionStyle", "dimensionStyleFromXml");
         string paper = KinematicTree.ReadText(fields["paper"], "drawing.paper", "A4");
         var (width, height) = paper switch
         {
@@ -35,8 +37,35 @@ internal static partial class KinematicReport
         if (views.Select(item => item.View.Name).Distinct(StringComparer.Ordinal).Count() != views.Length)
             throw DrawingError("view names must be distinct");
 
+        DimensionStyle? dimensionStyle = null;
+        if (fields["dimensionStyle"].ValueKind != JsonValueKind.Undefined)
+        {
+            var style = KinematicTree.Fields(fields["dimensionStyle"], "drawing.dimensionStyle",
+                "lineColor", "textColor", "lineWidth", "textSize");
+            dimensionStyle = new(Color("lineColor"), Color("textColor"), Size("lineWidth"), Size("textSize"));
+
+            string? Color(string key) => style[key].ValueKind switch
+            {
+                JsonValueKind.Undefined => null,
+                JsonValueKind.String when style[key].GetString() is { } color && KinematicDrawing.ValidColor(color) => color,
+                _ => throw DrawingError("dimensionStyle." + key + " requires #RRGGBB")
+            };
+
+            double? Size(string key) => style[key].ValueKind switch
+            {
+                JsonValueKind.Undefined => null,
+                JsonValueKind.Number when style[key].TryGetSingle(out float size) && float.IsFinite(size) && size > 0 => size,
+                _ => throw DrawingError("dimensionStyle." + key + " requires a finite positive size")
+            };
+        }
+        if (fields["dimensionStyleFromXml"].ValueKind != JsonValueKind.Undefined)
+        {
+            if (dimensionStyle != null)
+                throw DrawingError("dimensionStyle and dimensionStyleFromXml are mutually exclusive");
+            dimensionStyle = await ReadEditorDimensionStyle(fields["dimensionStyleFromXml"], token);
+        }
         return new(paper, width, height, paperScale, modelScale, views,
-            OptionalText("documentNumber"), OptionalText("revision"), OptionalText("author"));
+            OptionalText("documentNumber"), OptionalText("revision"), OptionalText("author"), dimensionStyle);
 
         string? OptionalText(string key)
         {
@@ -47,6 +76,42 @@ internal static partial class KinematicReport
                 label.Any(c => c is '\uFFFE' or '\uFFFF'))
                 throw DrawingError(key + " requires up to 40 printable characters");
             return label;
+        }
+    }
+
+    private static async Task<DimensionStyle> ReadEditorDimensionStyle(JsonElement source, CancellationToken token)
+    {
+        const string context = "drawing.dimensionStyleFromXml";
+        var fields = KinematicTree.Fields(source, context, "path", "sha256", "dimensionIndex");
+        string path = KinematicTree.ReadText(fields["path"], context + ".path");
+        string sha256 = KinematicTree.ReadText(fields["sha256"], context + ".sha256");
+        var index = fields["dimensionIndex"];
+        if (index.ValueKind != JsonValueKind.Number || !index.TryGetInt32(out int position) || position < 0)
+            throw DrawingError("dimensionStyleFromXml.dimensionIndex requires a zero-based index");
+        var schema = await OsdTools.ReadDrawingStyleSchema(path, sha256, token);
+        var dimension = schema.Elements().Where(e => KinematicCollisions.Id(e) == "DrawingDimensions").ToArray();
+        if (dimension is not [var rows] || rows.Elements().Skip(position).FirstOrDefault() is not { } row)
+            throw DrawingError("dimensionStyleFromXml.dimensionIndex does not identify a stored dimension");
+        return new(Color("LineColor"), Color("TextColor"), Size("LineWidth"), Size("TextSize"));
+
+        string? Value(string id) =>
+            (string?)row.Elements().SingleOrDefault(e => KinematicCollisions.Id(e) == id)?.Attribute("DefaultValue");
+
+        string? Color(string id) => Value(id) switch
+        {
+            null or "" => null,
+            var color when KinematicDrawing.ValidColor(color) => color,
+            _ => throw DrawingError("invalid " + id + " in editor dimension")
+        };
+
+        double? Size(string id)
+        {
+            string? text = Value(id);
+            if (string.IsNullOrEmpty(text)) return null;
+            if (!float.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture,
+                out float value) || !float.IsFinite(value) || value < 0)
+                throw DrawingError("invalid " + id + " in editor dimension");
+            return value == 0 ? null : value;
         }
     }
 

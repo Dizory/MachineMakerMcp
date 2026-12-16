@@ -115,7 +115,23 @@ internal static partial class KinematicDriveExport
             else if (node.Kind == "linear" && drive.XmlTolerance is { } tolerance)
             {
                 int capacity = Math.Max(0, (128 - depth) / 3);
-                var approximation = KinematicHarmonics.Fit(node, root, tolerance, capacity);
+                // Removing a native linear component before fitting leaves fewer
+                // harmonics for mildly curved sampled trajectories.
+                double baseline = drive.Law is { IsTable: true } && root.Max > root.Min
+                    ? (float)((drive.Position(root.Max) - drive.Position(root.Min)) / (root.Max - root.Min))
+                    : 0;
+                KinematicHarmonicApproximation approximation;
+                try
+                {
+                    approximation = KinematicHarmonics.Fit(node, root, tolerance, capacity);
+                }
+                catch (McpException ex) when (double.IsFinite(baseline) && baseline != 0 &&
+                    double.IsFinite(baseline * root.Min) && double.IsFinite(baseline * root.Max) &&
+                    ex.Message.StartsWith("KINEMATIC_DRIVE_XML_APPROXIMATION:", StringComparison.Ordinal))
+                {
+                    approximation = KinematicHarmonics.Fit(node, root, tolerance, capacity, baseline);
+                    linearScale = baseline;
+                }
                 harmonics = approximation.Harmonics;
                 approximations?.Add(node.Id, approximation);
             }

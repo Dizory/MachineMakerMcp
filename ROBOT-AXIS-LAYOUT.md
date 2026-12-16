@@ -144,7 +144,25 @@
 
 Для исходных осей ведомых звеньев укажите конечные пределы. Совместимость с редактором MachineMaker и CAM требует проверки в установленном приложении.
 
-Для обмена между вызовами сохраните объект `specification` из результата `create_robot_spec` и передайте его снова с `outputFormat: "explicitTree"`. Формат `explicit-robot-axis-spec` версии 1 передаёт авторскую геометрию, адреса и зависимости `drive` между узлами. Для загрузки в черновик используйте возвращённые `draftArguments`. Штатный Generic Robot JSON загружается в конкретные классы, тогда как `Robot4Axes` и `Robot5Axes` в MM19 абстрактны.
+Для обмена между вызовами сохраните объект `specification` из результата `create_robot_spec` и передайте его снова с `outputFormat: "explicitTree"`. Формат `explicit-robot-axis-spec` версии 1 передаёт авторскую геометрию, адреса и зависимости `drive` между узлами. Поле `kind: "linear"` задаёт поступательный сустав, а его пределы, исходное положение и положение `designTime` задаются в миллиметрах. Для загрузки в черновик используйте возвращённые `draftArguments`. Штатный Generic Robot JSON загружается в конкретные классы, тогда как `Robot4Axes` и `Robot5Axes` в MM19 абстрактны.
+
+Параметр `writeExchangeFile: true` сохраняет тот же объект в
+`robot.mcp.json` и возвращает `path` и SHA-256. Содержимое файла передайте
+как `specification` в `create_robot_spec` с `outputFormat: "explicitTree"`.
+Файл предназначен для обмена через MCP. Геометрия OSD передаётся отдельно.
+
+Для `Robot6AxesHeavyDuty`, `Robot6AxesFlexibleHeavyDuty` и `Palletizing`
+передайте в том же режиме `{name,class,setup,robotProfile?}`. В `setup`
+используются поля `generate_specialized_robot_layout`, включая
+вспомогательные звенья и дополнительные оси. Результат содержит черновик
+и `archiveArguments` для существующего маршрута MMM/MMA.
+
+В явном описании можно сохранить `controllerProfile: {controller,mapping}`
+для `map_robot_controller_coordinates`. MCP проверяет адреса и параметры
+карты по сформированному дереву. Передайте `controllerArguments` вместе
+с `draftArguments.definition` и координатами в инструмент преобразования.
+`robotInput` передаётся по правилам предпросмотра, включая его ограничения
+для связанных осей.
 
 ### Сохраняемый порядок углов TCP
 

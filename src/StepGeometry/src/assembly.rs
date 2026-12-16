@@ -160,7 +160,7 @@ impl<'a> Walk<'a> {
             self.representations(&group, IDENTITY, &[name(&rep.name, "Unnamed part")], &[], 0)?;
         }
         // The product reader seeds its traversal with solid items. A loose
-        // representation listing an OPEN_SHELL directly is not such a seed.
+        // representation listing a shell directly is not such a seed.
         // Only look at representation items, never the shells inside a BREP.
         let visited: HashSet<_> = self.structure.representations.iter().map(|r| r.entity).collect();
         let mut loose = HashMap::new();
@@ -174,7 +174,7 @@ impl<'a> Walk<'a> {
             let context = p.get(2).and_then(Param::as_ref_id);
             let mut bodies = Vec::new();
             for item in items.iter().filter_map(Param::as_ref_id) {
-                if !exchange.get(item).is_some_and(|s| matches!(s.name(), "OPEN_SHELL" | "ORIENTED_OPEN_SHELL")) {
+                if !exchange.get(item).is_some_and(|s| shell_name(s.name())) {
                     continue;
                 }
                 self.validate_units(context)?;
@@ -232,7 +232,7 @@ impl<'a> Walk<'a> {
                 .items
                 .iter()
                 .any(|item| matches!(item.kind, ItemKind::Body(_) | ItemKind::Mapped { .. })
-                    || open_shell(&rep.kind, &item.kind))
+                    || shell_item(&rep.kind, &item.kind))
             {
                 self.validate_units(rep.context)?;
             }
@@ -259,7 +259,7 @@ impl<'a> Walk<'a> {
                             ));
                         }
                     }
-                    kind if matches!(kind, ItemKind::Body(_)) || open_shell(&rep.kind, kind) => {
+                    kind if matches!(kind, ItemKind::Body(_)) || shell_item(&rep.kind, kind) => {
                         if let Some(previous) = contexts.insert(item.entity, rep.context) {
                             if previous != rep.context {
                                 return Err(format!(
@@ -393,9 +393,16 @@ impl<'a> Walk<'a> {
     }
 }
 
-fn open_shell(representation: &str, item: &ItemKind) -> bool {
+fn shell_item(representation: &str, item: &ItemKind) -> bool {
     representation.ends_with("SHAPE_REPRESENTATION")
-        && matches!(item, ItemKind::Other(name) if matches!(name.as_str(), "OPEN_SHELL" | "ORIENTED_OPEN_SHELL"))
+        && matches!(item, ItemKind::Other(name) if shell_name(name))
+}
+
+fn shell_name(name: &str) -> bool {
+    matches!(
+        name,
+        "OPEN_SHELL" | "ORIENTED_OPEN_SHELL" | "CLOSED_SHELL" | "ORIENTED_CLOSED_SHELL"
+    )
 }
 
 fn name<'a>(preferred: &'a str, fallback: &'a str) -> &'a str {

@@ -15,9 +15,9 @@ internal static class OsdSurfaceColors
     private static readonly Uv[] Target = [new(0, 0), new(1, 0), new(0, 1)];
 
     internal static (OsdMesh Mesh, double[][] Colors) Transfer(byte[] source, int start, OsdMesh target,
-        double tolerance, CancellationToken token, IReadOnlyDictionary<int, double[]>? overrides = null)
+        double tolerance, CancellationToken token, IReadOnlyDictionary<int, double[]>? overrides = null, OsdMesh? original = null)
     {
-        var original = OsdMesh.Decode(source, placed: false, token);
+        original ??= OsdMesh.Decode(source, placed: false, token);
         var styles = ReadColors(source, start, original.Triangles.Length, token);
         var facets = new Facet[original.Triangles.Length];
         for (int i = 0; i < facets.Length; i++)

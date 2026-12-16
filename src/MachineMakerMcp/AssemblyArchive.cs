@@ -267,7 +267,7 @@ internal sealed partial class AssemblyArchive
 
     internal async Task<string> SaveCopy(string sourceSha256, JsonElement? edits, JsonElement? replacements,
         CancellationToken token, bool regeneratePreview = false, byte[]? original = null,
-        Dictionary<XElement, string>? native = null, int graphEdits = 0)
+        Dictionary<XElement, string>? native = null, int graphEdits = 0, GraphSync? sync = null)
     {
         if (!digest.Equals(sourceSha256, StringComparison.OrdinalIgnoreCase)) throw Error("DIGEST_MISMATCH");
         var changes = new Dictionary<string, string>();
@@ -314,6 +314,7 @@ internal sealed partial class AssemblyArchive
                 OmitXmlDeclaration = xml.Declaration == null, NewLineHandling = NewLineHandling.Entitize }))
                 xml.WriteTo(writer);
             files[description] = stream.ToArray();
+            if (sync != null) SaveGraphSources(sync);
         }
         var replaced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (replacements is { } items)
@@ -346,7 +347,7 @@ internal sealed partial class AssemblyArchive
         if (regeneratePreview) files[PreviewEntry] = ArchivePreview.Render(xml.Root!, files, token,out previewBoundsOnly);
         byte[] outputBytes;
         if (original != null)
-            outputBytes = UpdateNativeZip(original, xmlChanged, replaced, regeneratePreview, token, graphEdits > 0);
+            outputBytes = UpdateNativeZip(original, xmlChanged, replaced, regeneratePreview, token, graphEdits > 0, sync?.Omitted);
         else
         {
             using var result = new MemoryStream();
@@ -363,6 +364,8 @@ internal sealed partial class AssemblyArchive
             outputBytes = result.ToArray();
         }
         var check = new AssemblyArchive(outputBytes, token, mechanism);
+        if (sync != null)
+            foreach (var ordinal in sync.Sources.Keys) _ = check.ReadSource(ordinal) ?? throw Error("GRAPH_SYNC_READBACK");
         if (files.Count != check.files.Count || files.Any(p => !check.files[p.Key].AsSpan().SequenceEqual(p.Value)) ||
             native is { Count: > 0 } && !XNode.DeepEquals(xml.Root, check.xml.Root) ||
             check.fields.Count(f => changes.TryGetValue(f.Id, out var v) && v == f.Element.Value) != changes.Count)
@@ -375,8 +378,8 @@ internal sealed partial class AssemblyArchive
             return JsonSerializer.Serialize(new { path = Path.Combine(folder.Path, name), sha256 = check.digest,
                 sourceSha256 = digest, project = original == null ? Info() : NativeInfo(), edited = changes.Keys,
                 changedNativeFields = native?.Count ?? 0, graphEdits, byteIdentical = digest == check.digest,
-                snapshotMayBeStale = (xmlChanged || replaced.Count > 0) && files.Keys.Any(k =>
-                    Key(k).StartsWith("MCP/definition-", StringComparison.OrdinalIgnoreCase)),
+                synchronization = sync?.Report, snapshotMayBeStale = sync?.HasStaleSource ?? ((xmlChanged || replaced.Count > 0) && files.Keys.Any(k =>
+                    Key(k).StartsWith("MCP/definition-", StringComparison.OrdinalIgnoreCase))),
                 replaced, archiveVerified = true,
                 editorVerified = false, previewRegenerated = regeneratePreview, previewBoundsOnly }, Json);
         }

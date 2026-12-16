@@ -38,6 +38,8 @@ internal sealed class ArchiveSource
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
     private static McpException Error(string code = "INVALID") => new("MMA_SOURCE_" + code);
     private readonly JsonObject definition;
+    internal JsonElement? AuthoredMachineSettings => definition["machineSettings"] is { } settings
+        ? JsonSerializer.SerializeToElement(settings) : null;
     private readonly Dictionary<string, JsonObject> images = new(StringComparer.Ordinal);
     private readonly JsonObject bindings = [];
     internal string[] SchemeOnly { get; set; } = [];

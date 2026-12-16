@@ -15,7 +15,7 @@ internal static partial class KinematicStandard
     private const int DeclarationMembers = 20_000;
     private sealed record DeclarationOrigin(string Type);
 
-    internal static async Task<XDocument> ExpandDeclarations(JsonElement input, CancellationToken token)
+    internal static async Task<XDocument> ExpandDeclarations(JsonElement input, CancellationToken token, List<string>? inlineSources = null)
     {
         var manifest = KinematicTree.Fields(input, "template.declarations", "schema", "root", "entry", "sources");
         if (KinematicTree.ReadText(manifest["schema"], "template.declarations.schema") != DeclarationSchema ||
@@ -71,6 +71,7 @@ internal static partial class KinematicStandard
             if (doc.Root is not { } collection || collection.Name != "SCCollection" ||
                 doc.DescendantNodes().OfType<XProcessingInstruction>().Any())
                 throw DeclarationError("expected an SCCollection document");
+            inlineSources?.Add(doc.ToString(SaveOptions.DisableFormatting));
             foreach (var node in collection.Descendants())
             {
                 if (--members < 0 || node.Ancestors().Take(129).Count() > 128 ||
@@ -145,6 +146,7 @@ internal static partial class KinematicStandard
         void Merge(XElement result, XElement layer, int depth)
         {
             if (depth > 128) throw DeclarationError("expansion depth limit");
+            if (layer.Name == "SCArray") result.RemoveNodes();
             var elements = layer.Elements().ToArray();
             if (elements.Length == 0)
             {
@@ -160,7 +162,6 @@ internal static partial class KinematicStandard
             if (layer.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value)) ||
                 result.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value)))
                 throw DeclarationError("mixed content: " + layer.Name);
-            if (layer.Name == "SCArray") result.RemoveNodes();
             var existing = result.Elements().ToDictionary(KinematicCollisions.Id, StringComparer.OrdinalIgnoreCase);
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var field in elements)
@@ -231,13 +232,16 @@ public static partial class OsdTools
         [Description("Объект mm.template-declarations/1 с entry, sources и необязательным локальным root. Источник задаётся как {xml} или {path,sha256}.")] JsonElement declarations,
         CancellationToken cancellationToken = default) => Run(cancellationToken, async () =>
     {
-        var doc = await KinematicStandard.ExpandDeclarations(declarations, cancellationToken);
+        var sources = new List<string>();
+        var doc = await KinematicStandard.ExpandDeclarations(declarations, cancellationToken, sources);
+        var portable = KinematicStandard.InlineDeclarationManifest(declarations, sources);
         var machine = doc.Root!.Element("SCType")!;
         var xml = doc.ToString(SaveOptions.DisableFormatting);
         return new
         {
             schema = "mm.template-declarations-result/1",
             template = new { declarations },
+            sourceTemplate = new { declarations = portable },
             xml,
             sha256 = Hash(Encoding.UTF8.GetBytes(xml)),
             properties = KinematicStandard.DeclarationProperties(machine),

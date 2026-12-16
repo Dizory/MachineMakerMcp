@@ -47,7 +47,7 @@ public static partial class OsdTools
         JsonElement? archivePose = null,
         [Description("При includeScheme дать линейной оси с поворотными ведомыми звеньями служебный поворотный привод. В редакторе 1° соответствует 1 мм команды. XML остаётся линейным.")] bool rotaryDriver = false,
         [Description("Сохранить законы без аппроксимации и дополнительных адресов для sample_archive_motion. Граф MM19 при этом фиксирован в archivePose или home. Для движения только в MCP оставьте includeScheme=false.")] bool exactMotion = false,
-        [Description("Экспериментальный граф SwissType2FBMachine для independent из generate_split_swiss_layout. В поле B хранится B1, у B2 отдельный узел. Совместимость с редактором не подтверждена.")] bool splitSwissGraph = false,
+        [Description("Граф SwissType2FBMachine для independent из generate_split_swiss_layout. В поле B хранится B1, у B2 отдельный узел. Для сборки с одним механизмом swissLimits.path содержит отдельную форму правки пределов в MM19. Рабочую схему создаёт includeScheme.")] bool splitSwissGraph = false,
         [Description("Сохранить уравнения замыкания и пассивные оси {closures,axes,initialPositions?}. Расчёт в MCP без аппроксимации приводов, граф редактора фиксирован. Используйте includeScheme=false.")] ArchiveClosureSetup? closedMotion = null) =>
         AssemblyArchive.Assemble(definition, mechanisms, name, generateCh, cancellationToken, includeScheme, archivePose, rotaryDriver, exactMotion, splitSwissGraph, closedMotion);
 
@@ -146,9 +146,12 @@ internal sealed partial class AssemblyArchive
         {
             string name = mechanism ? "mechanism.mmm" : "assembly.mma";
             folder.Write(name, bytes, check.digest);
+            var swissLimits = !mechanism && parts.Length == 1 && built.Sources.GetValueOrDefault(0)?.SplitSwissGraph == true
+                ? check.WriteSwissLimitsPage(built.Sources[0], token) : null;
             return JsonSerializer.Serialize(new
             {
                 path = Path.Combine(folder.Path, name),
+                swissLimits,
                 sha256 = check.digest,
                 project = check.Info(),
                 axes,

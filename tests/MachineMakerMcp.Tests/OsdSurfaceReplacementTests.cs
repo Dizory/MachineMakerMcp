@@ -6,6 +6,39 @@ namespace MachineMakerMcp.Tests;
 public class OsdSurfaceReplacementTests
 {
     [Fact]
+    public async Task RigidReplacementPreservesVertexGradientWhenLocalFacetsMatch()
+    {
+        double[] identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        double[] delta = [0, -1, 0, 10, 1, 0, 0, 20, 0, 0, 1, 30, 0, 0, 0, 1];
+        var mesh = new OsdMesh([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]]);
+        byte[] source = OsdMeshWriter.Encode(mesh, identity, "The CAM", [1, 0, 0], default, writeWire: false);
+        OsdExchange.Read(source, default, out int matrix);
+        int secondVertex = MachineTools.NextRecord(source, matrix) + 5 + 13 + 13 + 13;
+        byte[] blue = new byte[13];
+        blue[0] = 4;
+        BinaryPrimitives.WriteSingleLittleEndian(blue.AsSpan(9), 1);
+        source = [..source[..secondVertex], ..blue, ..source[secondVertex..]];
+
+        var directory = Directory.CreateTempSubdirectory("osd-rigid-gradient-");
+        string target = Path.Combine(directory.FullName, "source.osd");
+        string? published = null;
+        try
+        {
+            await File.WriteAllBytesAsync(target, source);
+            string hash = OsdTools.Hash(source);
+            using var response = JsonDocument.Parse(await OsdTools.ReplaceSurface(target, hash,
+                target, hash, "osd-local", deltaRowMajor: delta));
+            published = response.RootElement.GetProperty("path").GetString()!;
+            Assert.Equal(OsdRigid.Apply(source, delta, default), await File.ReadAllBytesAsync(published));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+            if (published != null) Directory.Delete(Path.GetDirectoryName(published)!, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task ReplacesOppositeDiagonalAtRigidPoseAndCarriesWireAndSnap()
     {
         double[] pose = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
