@@ -5,17 +5,17 @@ using ModelContextProtocol;
 
 namespace MachineMakerMcp;
 
-internal static class KinematicClones
+internal static partial class KinematicClones
 {
     private const string CenterWrapper = "CloneDuplicationCenterWrapper";
     private static readonly string[] HolderReferenceFields = ["ToolAxisID", "XAxisID", "YAxisID", "ZAxisID"];
 
     internal static void Apply(XElement schema, XElement source, IReadOnlyDictionary<string, JsonElement> fields,
-        IReadOnlySet<string> retired)
+        IReadOnlySet<string> retired, XElement? state = null, IReadOnlySet<string>? retiredAddresses = null)
     {
         if (source == schema || source.Parent == null || !source.Ancestors().Contains(schema) ||
             source.AncestorsAndSelf().Any(node => Id(node) == CenterWrapper))
-            throw Error("clone requires a static branch or holder");
+            throw Error("clone requires a branch or holder");
 
         var (center, direction) = ReadCenter(source, fields["center"]);
         var sourceFrame = ReadFrame(source);
@@ -23,12 +23,14 @@ internal static class KinematicClones
         prototype.Descendants().Where(node => Id(node) == CenterWrapper).Remove();
         var prototypeNodes = BranchNodes(prototype);
         if (prototypeNodes.Length == 0 || prototypeNodes[0] != prototype || prototypeNodes.Any(node => !Supported(node)))
-            throw Error("only ordinary static frames and holders can be cloned");
+            throw Error("only ordinary frames, independent axes and holders can be cloned");
         var count = fields["count"];
         if (count.ValueKind != JsonValueKind.Number || !count.TryGetInt32(out int copies) ||
             copies < 1 || copies > 512 / prototypeNodes.Length)
             throw Error("expected 1 to 512 copied branch nodes per edit");
 
+        var axisCopies = ReadAxisCopies(schema, prototypeNodes, copies, fields.GetValueOrDefault("axes"),
+            state, retired, retiredAddresses);
         var usedIds = schema.DescendantsAndSelf().Where(node => node == schema || OsdTools.IsBranchElement(node))
             .Select(Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         usedIds.UnionWith(retired);
@@ -69,6 +71,11 @@ internal static class KinematicClones
                     foreach (var number in numbers) number.SetAttributeValue("DefaultValue", nextNumber);
                 }
             }
+            var parameters = axisCopies[copy - 1];
+            foreach (var field in clone.Descendants().Where(node => Id(node) is "ParameterName" or "SpindleParamID"))
+                if (Value(field) is { } parameter && parameters.TryGetValue(parameter, out var mappedAxis))
+                    field.SetAttributeValue("DefaultValue", Id(mappedAxis));
+
             foreach (var field in clone.Descendants().Where(node => HolderReferenceFields.Contains(Id(node))))
                 if (Value(field) is { } reference && ids.TryGetValue(reference, out var mapped))
                     field.SetAttributeValue("DefaultValue", mapped);
@@ -90,6 +97,7 @@ internal static class KinematicClones
         }
 
         source.AddAfterSelf(staged);
+        state?.Add(axisCopies.SelectMany(copy => copy.Values));
     }
 
     // The generic MM19 loader recognizes linked TMachineAxis siblings by donor ID.
@@ -177,8 +185,8 @@ internal static class KinematicClones
             attribute.Name.LocalName.EndsWith("Connector", StringComparison.Ordinal) ||
             attribute.Name.LocalName.EndsWith("ConnectorNode", StringComparison.Ordinal)) &&
             !node.Elements().Any(child => Id(child) is "MechanismGuid" or "MechanismType" ||
-                Id(child) == "AxisType" && Value(child) is not (null or "" or "Fixed") ||
-                Id(child) == "ParameterName" && !string.IsNullOrEmpty(Value(child))) &&
+                Id(child) == "AxisType" && Value(child) is not (null or "" or "Fixed" or "Linear" or "Rotary") ||
+                Id(child) == "ParameterName" && !IsMoving(node) && !string.IsNullOrEmpty(Value(child))) &&
             node.Elements("ImageFile").Take(2).Count() <= 1;
     }
 
@@ -276,7 +284,8 @@ internal static class KinematicClones
         parent != null && Field(parent, key) is { } field ? Literal(field) : 0;
 
     private static double Literal(XElement field) =>
-        !field.HasElements && double.TryParse(Value(field), NumberStyles.Float, CultureInfo.InvariantCulture, out double value) &&
+        !field.HasElements && field.Attribute("DefaultValueExpression") == null && string.IsNullOrWhiteSpace(field.Value) &&
+        double.TryParse(Value(field), NumberStyles.Float, CultureInfo.InvariantCulture, out double value) &&
         float.IsFinite((float)value) ? value : throw Error("expected a finite numeric value in " + Id(field));
 
     private static XElement? Field(XElement node, string key) => node.Elements().Where(child => Id(child) == key).ToArray() switch

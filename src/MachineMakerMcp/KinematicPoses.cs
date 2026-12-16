@@ -100,7 +100,7 @@ internal static class KinematicPoses
         }
     }
 
-    private static Dictionary<string, double> ReadPositions(
+    internal static Dictionary<string, double> ReadPositions(
         JsonElement? positions, Dictionary<string, KinematicNode> axes)
     {
         var result = new Dictionary<string, double>(axes.Comparer);

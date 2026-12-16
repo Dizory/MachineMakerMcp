@@ -69,6 +69,7 @@ public static partial class OsdTools
             format = "mm.template-inspection/1", template,
             name = Value(machine, "Name"), xmlType = TemplateXmlType(machine),
             latheConnectors = KinematicLatheConnectors.Describe(machine),
+            equipmentSelections = KinematicEquipmentSelections.Describe(schema),
             drawingDimensions = KinematicDrawing.Describe(schema), visual = KinematicVisual.Describe(machine),
             leads = KinematicLeads.Describe(machine),
             floorCS = KinematicFloor.Describe(machine), assembly = KinematicAssembly.Describe(machine),

@@ -118,6 +118,7 @@ builder.Services.AddMcpServer(options =>
         "Для штатной двухканальной схемы задайте definition.swiss вместо nodes. Для револьвера задайте stations, " +
         "для съёмного узла equipment, для ведомой оси drive. При editorReady=true сохраните новую схему или копию автономного шаблона через MachineCore. " +
         "Для копии существующей схемы используйте inspect_kinematic_template. Для штатной компоновки используйте inspect_standard_template. " +
+        "Проверьте позу явного XML после правок в preview_kinematic_template. Для смены активной оснастки задайте equipmentSelections. " +
         "Передайте полученный template и привязки images в create_kinematic_draft. Явное дерево меняйте через definition.edits, каналы через submachines. " +
         "У штатного класса смотрите properties. Для изменения структуры вызовите inspect_standard_template с expand=true. " +
         "Для автономного нелинейного привода задайте drive.xmlTolerance в мм для ползуна или в градусах для поворотной оси. " +
