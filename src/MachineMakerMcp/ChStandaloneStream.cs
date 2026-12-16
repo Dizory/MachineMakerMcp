@@ -9,7 +9,7 @@ internal static class ChStandaloneStream
         Begin = 0, Matrix = 1, End = 2, Vertex = 3, Box = 4, Triangle = 5, Volume = 6, Center = 7, MeshId = 8, Preset = 9
     }
 
-    internal static byte[] Write(HullContact.Hull hull, double[] matrix, int preset, CancellationToken token)
+    internal static byte[] Write(IReadOnlyList<HullContact.Hull> hulls, double[] matrix, int preset, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var buffer = new MemoryStream();
@@ -22,6 +22,13 @@ internal static class ChStandaloneStream
         writer.Write((byte)Command.Preset);
         writer.Write(preset);
 
+        for (int i = 0; i < hulls.Count; i++)
+            WriteHull(writer, hulls[i], matrix, i, token);
+        return buffer.ToArray();
+    }
+
+    private static void WriteHull(BinaryWriter writer, HullContact.Hull hull, double[] matrix, int meshId, CancellationToken token)
+    {
         // The header preserves the OSD matrix bit for bit. Vertex records already include its placement.
         writer.Write((byte)Command.Matrix);
         for (int col = 0; col < 4; col++)
@@ -29,7 +36,7 @@ internal static class ChStandaloneStream
                 writer.Write(matrix[4 * row + col]);
         writer.Write((byte)Command.Begin);
         writer.Write((byte)Command.MeshId);
-        writer.Write(0);
+        writer.Write(meshId);
 
         foreach (var vertex in hull.Vertices)
         {
@@ -68,6 +75,5 @@ internal static class ChStandaloneStream
         writer.Write(0d);
         writer.Write(0d);
         writer.Write((byte)Command.End);
-        return buffer.ToArray();
     }
 }

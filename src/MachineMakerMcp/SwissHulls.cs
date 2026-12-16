@@ -63,7 +63,7 @@ internal static class SwissHulls
     }
 
     internal static async Task<Result[]> Generate(StepImageDirectory output, string[] stems,
-        IReadOnlyDictionary<string, byte[]> placed, CancellationToken token, int preset = 1)
+        IReadOnlyDictionary<string, byte[]> placed, CancellationToken token, int preset = 1, int maxHulls = 1)
     {
         var results = new List<Result>();
         foreach (string stem in stems)
@@ -72,7 +72,7 @@ internal static class SwissHulls
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(60));
             ChWorker.Output built;
-            try { built = await Task.Run(() => ChWorker.Generate(osd, preset, timeout.Token), timeout.Token); }
+            try { built = await Task.Run(() => ChWorker.Generate(osd, preset, timeout.Token, maxHulls), timeout.Token); }
             catch (OperationCanceledException) when (!token.IsCancellationRequested) { throw new McpException("CH_TIMEOUT"); }
             token.ThrowIfCancellationRequested();
             byte[] ch = built.Data;

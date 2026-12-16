@@ -34,14 +34,14 @@ public static partial class OsdTools
             var resolved = KinematicStandard.ExpandInherited(doc, machine, null);
             return DescribeKinematicTemplate(resolved.Doc, resolved.Doc.Root!.Elements("SCType").First(),
                 new { path, sha256 = Hash(bytes), expand = true, baseSha256 = resolved.Hash },
-                offset, limit, cancellationToken, expandedStandard: true);
+                offset, limit, cancellationToken, expandedStandard: true, sourceDigest: SchemeDigest.Inspect(bytes));
         }
         return DescribeKinematicTemplate(doc, machine, new { path, sha256 = Hash(bytes) },
-            offset, limit, cancellationToken);
+            offset, limit, cancellationToken, sourceDigest: SchemeDigest.Inspect(bytes));
     });
 
     internal static object DescribeKinematicTemplate(XDocument doc, XElement machine, object template,
-        int offset, int limit, CancellationToken cancellationToken = default, bool expandedStandard = false)
+        int offset, int limit, CancellationToken cancellationToken = default, bool expandedStandard = false, SchemeDigest.Report? sourceDigest = null)
     {
         XElement schema = TemplateChild(machine, "Schema");
         XElement state = TemplateChild(machine, "MachineStateParameters");
@@ -66,7 +66,7 @@ public static partial class OsdTools
         bool IsNode(XElement e) => e == schema || IsBranchElement(e) && !KinematicLatheConnectors.IsNativeConnector(e) || e.Element("ImageFile") != null;
         return new
         {
-            format = "mm.template-inspection/1", template,
+            format = "mm.template-inspection/1", template, schemeContentHash = sourceDigest,
             name = Value(machine, "Name"), xmlType = TemplateXmlType(machine),
             latheConnectors = KinematicLatheConnectors.Describe(machine),
             equipmentSelections = KinematicEquipmentSelections.Describe(schema),

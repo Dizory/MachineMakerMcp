@@ -49,7 +49,8 @@ internal static partial class KinematicStandard
         schema = "mm.standard-templates/1",
         templates = Resources.Keys.Select(id => new { id, selection = "template.standard", canExpand = true }).ToArray(),
         robotLayouts = Robots.Keys.Select(id => new { id, selection = "template.standard", inspectBeforeExpansion = true }).ToArray(),
-        swissLayouts = new[] { "A", "B", "C", "D", "JSL" },
+        swissLayouts = KinematicBuiltin.SwissLayouts,
+        builtin = KinematicBuiltin.Catalog(),
         millingLayouts = MillingLayouts.Select(id => new
         {
             id, canCreateDraft = true, selection = "template.standard",
@@ -62,6 +63,12 @@ internal static partial class KinematicStandard
 
     internal static object Inspect(string id, bool expand = false, int offset = 0, int limit = 100)
     {
+        if (KinematicBuiltin.IsId(id))
+        {
+            if (expand) throw new McpException("KINEMATIC_STANDARD_EXPAND: builtin layout already returns definition");
+            return KinematicBuiltin.Inspect(id);
+        }
+
         bool milling = IsMillingLayout(id);
         if (expand && milling) throw new McpException("KINEMATIC_STANDARD_EXPAND: milling layout is already explicit");
         var stock = milling ? ReadMillingLayout(id) : Read(id);
@@ -282,9 +289,9 @@ internal static partial class KinematicStandard
 public static partial class OsdTools
 {
     [McpServerTool(Name = "inspect_standard_template", ReadOnly = true, Idempotent = true),
-     Description("Получить список штатных шаблонов или метаданные одного шаблона из MM_CAM_EXE. " +
+     Description("Получить список штатных шаблонов и встроенных компоновок. По ID из builtin возвращает автономное definition. " +
         "Каталоги templates, millingLayouts, robotLayouts, swissLayouts. Для токарных компоновок вызовите generate_lathe_layout. Для базового класса по умолчанию возвращает properties с допустимыми значениями. При expand=true возвращает явное дерево и поля для edits.value. " +
-        "Для create_kinematic_draft передайте template из ответа и images (можно {}).")]
+        "Для create_kinematic_draft передайте встроенное definition или template из ответа и images (можно {}).")]
     public static string InspectStandardTemplate(
         [Description("Идентификатор из списка шаблонов.")] string? id = null,
         [Description("Развернуть штатный класс или модель робота в явное дерево AbstractMachine при canExpand=true.")] bool expand = false,

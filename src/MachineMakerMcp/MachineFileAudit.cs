@@ -224,6 +224,7 @@ public static partial class OsdTools
                     link.Ch.HullData, link.MatchesOsdSibling
                 }
             }).ToArray(),
+            schemeContentHash = SchemeDigest.Inspect(xml),
             collisionPairs = KinematicCollisions.Inspect(LoadDraftXml(xml)),
             branchActivityChecked = false, shapeMatchChecked = false, motionChecked = false, collisionsChecked = false
         };

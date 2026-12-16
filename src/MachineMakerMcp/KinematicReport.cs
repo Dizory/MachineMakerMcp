@@ -1,0 +1,123 @@
+using System.ComponentModel;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Xml.Linq;
+using ModelContextProtocol;
+using ModelContextProtocol.Server;
+
+namespace MachineMakerMcp;
+
+public static partial class OsdTools
+{
+    [McpServerTool(Name = "create_kinematic_report", ReadOnly = false, Destructive = false, Idempotent = false),
+     Description("Сохранить локальный печатный HTML-отчёт по явному definition: три проекции, размеры и ход осей.")]
+    public static Task<string> CreateKinematicReport(
+        [Description("Явное definition с nodes. Подключённые локальные OSD читаются по path и sha256.")]
+        JsonElement definition,
+        [Description("Положения по адресам осей. По умолчанию используются home.")] JsonElement? positions = null,
+        CancellationToken cancellationToken = default) =>
+        Run(cancellationToken, () => KinematicReport.Create(definition, positions, cancellationToken));
+}
+
+internal static partial class KinematicReport
+{
+    private static readonly XNamespace Html = "http://www.w3.org/1999/xhtml";
+    private static readonly XNamespace Svg = "http://www.w3.org/2000/svg";
+    private sealed record Bounds(string Node, double[] Min, double[] Max);
+    private sealed record View(string Name, int Horizontal, int Vertical);
+    private static readonly View[] Views = [new("Front", 0, 2), new("Side", 1, 2), new("Top", 0, 1)];
+    private static string F(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
+    private static string V(double value) => value.ToString("G9", CultureInfo.InvariantCulture);
+    private static XElement H(string name, params object?[] children) => new(Html + name, children);
+    private static XElement S(string name, params object?[] children) => new(Svg + name, children);
+
+    internal static async Task<object> Create(JsonElement definition, JsonElement? positions, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        _ = KinematicTree.Parse(definition);
+        var tree = KinematicTree.ForPreview(definition);
+        var poses = KinematicPoses.Solve(tree, positions).Where(pose => !tree.Equipment.IsInactive(pose.Node.Id)).ToArray();
+        var normalization = KinematicPoses.ImageTransforms(tree);
+        var bounds = new List<Bounds>();
+        var missing = new List<string>();
+        int remaining = 128 * 1024 * 1024;
+        foreach (var pose in poses)
+        {
+            token.ThrowIfCancellationRequested();
+            if (pose.Node.Image is not { } image) continue;
+            try
+            {
+                if (remaining <= 0) { missing.Add(pose.Node.Id); continue; }
+                byte[] bytes = await OsdTools.Snapshot(image.Path, image.Sha256, token, limit: Math.Min(remaining, 32 * 1024 * 1024));
+                remaining -= bytes.Length;
+                // The editor's normalization includes the XML basis conversion. Poses here are in author frames.
+                var transform = image.Frame == "local" ? pose.World : KinematicPoses.Multiply(pose.World,
+                    KinematicPoses.Multiply(KinematicXml.Basis(pose.Node), normalization[pose.Node.Id]));
+                var accumulator = new OsdExchange.SurfaceBounds(transform);
+                _ = OsdExchange.Read(bytes, token, out _, projections: [accumulator]);
+                if (accumulator.Limits is [var min, var max] &&
+                    min.Concat(max).All(value => Math.Abs(value) <= 1e100))
+                    bounds.Add(new(pose.Node.Id, min, max));
+                else
+                    missing.Add(pose.Node.Id);
+            }
+            catch (Exception ex) when (ex is McpException or IOException or UnauthorizedAccessException
+                or InvalidDataException or ArgumentOutOfRangeException or IndexOutOfRangeException or OverflowException)
+            {
+                missing.Add(pose.Node.Id);
+            }
+        }
+
+        var dimensions = ReadDimensions(definition, poses);
+        var doc = H("html", new XAttribute("lang", "ru"),
+            H("head", H("meta", new XAttribute("charset", "utf-8")),
+                H("meta", new XAttribute("http-equiv", "Content-Security-Policy"),
+                    new XAttribute("content", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")),
+                H("title", tree.Name),
+                H("style", "body{font:14px system-ui,sans-serif;color:#142231;margin:24px} h1,h2{margin-bottom:8px} " +
+                    "svg{width:100%;height:auto;border:1px solid #becbd4} figure{margin:0 0 14px;break-inside:avoid} " +
+                    "figcaption{font-weight:bold;margin:6px 0} table{width:100%;border-collapse:collapse;margin-bottom:16px} " +
+                    "th,td{text-align:left;padding:5px;border-bottom:1px solid #becbd4} tr{break-inside:avoid} " +
+                    "@media print{body{margin:0} thead{display:table-header-group}}")),
+            H("body", H("h1", tree.Name), H("p", "Группа ", tree.Group, ". Положение осей показано в таблице."),
+                H("p", "Синие прямоугольники показывают габариты вершин OSD в выбранной позе. Точки показывают начала узлов. " +
+                    "Зелёные линии показывают размеры по заданным точкам. Условная видимость по инструменту не учитывается."),
+                missing.Count == 0 ? null : H("p", "Геометрия недоступна или пуста у узлов ", string.Join(", ", missing), "."),
+                Views.Select(view => Project(view, poses, bounds, dimensions)),
+                Measures(bounds, tree, dimensions), Axes(poses)));
+        byte[] bytesOut = Encoding.UTF8.GetBytes("<!DOCTYPE html>\n" + doc.ToString(SaveOptions.DisableFormatting));
+        var directory = StepImageDirectory.Create(facets: true);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            const string filename = "kinematic-report.html";
+            string sha256 = OsdTools.Hash(bytesOut);
+            directory.Write(filename, bytesOut, sha256);
+            token.ThrowIfCancellationRequested();
+            return new { schema = "mm.kinematic-report/1", path = Path.Combine(directory.Path, filename),
+                sha256, nodeCount = poses.Length, geometryCount = bounds.Count, unavailableGeometry = missing };
+        }
+        catch
+        {
+            directory.Cleanup();
+            throw;
+        }
+    }
+
+    private static XElement Table(string title, string[] headers, IEnumerable<object?[]> rows) =>
+        H("section", H("h2", title), H("table",
+            H("thead", H("tr", headers.Select(header => H("th", new XAttribute("scope", "col"), header)))),
+            H("tbody", rows.Select(row => H("tr", row.Select(cell => H("td", cell)))))));
+
+    private static XElement Axes(KinematicPoses.Pose[] poses) =>
+        Table("Ходы и каналы из определения",
+            ["Узел", "Адрес", "Канал", "Управление", "Ед.", "Мин.", "Макс.", "Дом", "Поза"],
+            poses.Where(pose => pose.Node.IsMotion).OrderBy(pose => pose.Node.Channel).Select(pose =>
+            {
+                var node = pose.Node;
+                return new object?[] { node.Id, node.Address ?? node.Drive?.OutputAddress ?? "—", node.Channel, node.Control,
+                    node.Stations.HasValue ? "индекс" : node.Kind == "linear" ? "мм" : "°",
+                    node.Unlimited ? "—" : V(node.Min), node.Unlimited ? "—" : V(node.Max), V(node.Home), V(pose.Position!.Value) };
+            }));
+}

@@ -188,8 +188,9 @@ public static class StepTools
     public static Task<string> ConvertStepToOsd(
         [Description("Абсолютный локальный путь к доверенному .step или .stp")] string path,
         [Description("SHA-256 всех байтов STEP, 64 строчные шестнадцатеричные цифры")] string sourceSha256,
-        CancellationToken cancellationToken = default) =>
-        ImportSource(path, sourceSha256, true, cancellationToken);
+        CancellationToken cancellationToken = default,
+        [Description("Сохранить отдельные тела BREP в одном вхождении как разные OSD, не разделяя оболочки одного тела.")] bool splitBodies = false) =>
+        ImportSource(path, sourceSha256, true, cancellationToken, splitBodies);
 
     [McpServerTool(Name = "import_step_assembly", ReadOnly = false, Destructive = false, Idempotent = false),
      Description("Автономный импорт контрольных STEP, поддержанных встроенным разбором граней. " +
@@ -203,7 +204,7 @@ public static class StepTools
         ImportSource(path, sourceSha256, false, cancellationToken);
 
     private static async Task<string> ImportSource(string path, string sourceSha256, bool general,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool splitBodies = false)
     {
         ValidateDigest(sourceSha256, cancellationToken);
         await Gate.WaitAsync(cancellationToken);
@@ -217,7 +218,7 @@ public static class StepTools
                     throw new McpException("STEP_STRUCTURE_FORMAT");
             }
             else if (!StepWorker.Supports(sourceSha256, input.Length)) throw new McpException("STEP_FIXTURE_REQUIRED");
-            return await Import(input, sourceSha256, "builtin", general, cancellationToken);
+            return await Import(input, sourceSha256, "builtin", general, cancellationToken, splitBodies);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception
             or InvalidDataException or JsonException or ArgumentException)
@@ -227,7 +228,7 @@ public static class StepTools
 
 
     private static async Task ConvertInChild(string job, string scratch, string version, string digest, bool general,
-                                             CancellationToken token)
+                                             CancellationToken token, bool splitBodies)
     {
         var host = Environment.ProcessPath;
         var assembly = typeof(StepTools).Assembly.Location;
@@ -239,7 +240,8 @@ public static class StepTools
         {
             UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
             WorkingDirectory = job, RedirectStandardInput = true, RedirectStandardError = true,
-            RedirectStandardOutput = true, ArgumentList = { assembly, general ? "--step-osd-worker" : "--step-worker", version, digest }
+            RedirectStandardOutput = true, ArgumentList = { assembly,
+                splitBodies ? "--step-bodies-worker" : general ? "--step-osd-worker" : "--step-worker", version, digest }
         };
         foreach (string key in new[] { "TEMP", "TMP", "TMPDIR" }) start.Environment[key] = scratch;
         token.ThrowIfCancellationRequested();
@@ -270,7 +272,8 @@ public static class StepTools
         }
     }
 
-    private static async Task<string> Import(byte[] input, string digest, string version, bool general, CancellationToken caller)
+    private static async Task<string> Import(byte[] input, string digest, string version, bool general,
+        CancellationToken caller, bool splitBodies)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(caller);
         timeout.CancelAfter(TimeSpan.FromSeconds(general ? 180 : 60));
@@ -284,7 +287,7 @@ public static class StepTools
             string source = Path.Combine(job, "pair.step");
             string export = Path.Combine(job, "export");
             await File.WriteAllBytesAsync(source, input, token);
-            await ConvertInChild(job, scratch, version, digest, general, token);
+            await ConvertInChild(job, scratch, version, digest, general, token, splitBodies);
 
             // Never rerun the converter to validate an export. Even the Box bytes can change.
             foreach (string dir in new[] { stage.FullName, job, export })
@@ -327,7 +330,8 @@ public static class StepTools
             var summary = general ? JsonSerializer.Serialize(new
             {
                 schema = "mm.step-osd/1", sourceSha256 = digest, manifestPath = path, manifestSha256 = pin,
-                units = "mm", frame = "assembly-root", converter = "built-in", nodeCount = nodes, modelCount = images.Count, diagnosticCount = diagnostics,
+                units = "mm", frame = "assembly-root", converter = "built-in", splitBodies,
+                nodeCount = nodes, modelCount = images.Count, diagnosticCount = diagnostics,
                 complete = diagnostics == 0, models
             }) : JsonSerializer.Serialize(new
             {
