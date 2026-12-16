@@ -21,6 +21,7 @@ pub(crate) struct Body {
 
 pub(crate) struct Part {
     pub path: Vec<u8>,
+    pub scopes: Vec<u64>,
     pub bodies: Vec<Body>,
 }
 
@@ -97,6 +98,7 @@ impl<'a> Walk<'a> {
         let mut world = Vec::with_capacity(instances.len());
         let mut paths: Vec<Vec<&str>> = Vec::with_capacity(instances.len());
         let mut closures = HashMap::new();
+        let mut scopes = Vec::<Vec<u64>>::with_capacity(instances.len());
         for (index, instance) in instances.iter().enumerate() {
             let definition = &self.structure.definitions[instance.definition];
             let product = &self.structure.products[definition.product];
@@ -117,7 +119,12 @@ impl<'a> Walk<'a> {
                 };
             validate_transform(&placement)?;
             let before = self.parts.len();
-            self.representations(reps, placement, &path, 0)?;
+            let mut scope = instance.parent.map(|parent| scopes[parent].clone()).unwrap_or_default();
+            if let Some(index) = instance.occurrence {
+                scope.push(self.structure.occurrences[index].entity);
+            }
+            self.representations(reps, placement, &path, &scope, 0)?;
+            scopes.push(scope);
             for part in &mut self.parts[before..] {
                 for body in &mut part.bodies {
                     body.definition = definition.entity;
@@ -150,7 +157,7 @@ impl<'a> Walk<'a> {
             let group = self.closure(&[index]);
             seen.extend(&group);
             let rep = &self.structure.representations[index];
-            self.representations(&group, IDENTITY, &[name(&rep.name, "Unnamed part")], 0)?;
+            self.representations(&group, IDENTITY, &[name(&rep.name, "Unnamed part")], &[], 0)?;
         }
         // Never label a body as millimetres when there is no length context.
         if self.parts.is_empty() {
@@ -175,6 +182,7 @@ impl<'a> Walk<'a> {
         reps: &BTreeSet<usize>,
         world: Matrix4,
         names: &[&str],
+        scopes: &[u64],
         depth: usize,
     ) -> Fallible<()> {
         if depth > product::MAX_ASSEMBLY_DEPTH || self.mapped_visits >= product::MAX_VISITS {
@@ -205,7 +213,9 @@ impl<'a> Walk<'a> {
                         let mut path = names.to_vec();
                         path.push(name(&item.name, name(&mapped.name, "Mapped item")));
                         let before = self.parts.len();
-                        self.representations(&group, placed, &path, depth + 1)?;
+                        let mut scopes = scopes.to_vec();
+                        scopes.push(item.entity);
+                        self.representations(&group, placed, &path, &scopes, depth + 1)?;
                         if self.parts.len() == before {
                             return Err(format!(
                                 "mapped item #{} has no supported body",
@@ -246,7 +256,7 @@ impl<'a> Walk<'a> {
             }
         }
         if !bodies.is_empty() {
-            self.add_part(names, bodies)?;
+            self.add_part(names, scopes, bodies)?;
         }
         Ok(())
     }
@@ -330,7 +340,7 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    fn add_part(&mut self, names: &[&str], bodies: Vec<Body>) -> Fallible<()> {
+    fn add_part(&mut self, names: &[&str], scopes: &[u64], bodies: Vec<Body>) -> Fallible<()> {
         if self.parts.len() == MAX_PARTS || bodies.len() > crate::MAX_TRIANGLES {
             return Err("too many parts or bodies".into());
         }
@@ -341,7 +351,7 @@ impl<'a> Walk<'a> {
         if path.len() > MAX_PATH {
             return Err("encoded occurrence path exceeds 8192 bytes".into());
         }
-        self.parts.push(Part { path, bodies });
+        self.parts.push(Part { path, scopes: scopes.to_vec(), bodies });
         Ok(())
     }
 }

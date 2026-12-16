@@ -11,15 +11,16 @@ namespace MachineMakerMcp;
 public static partial class OsdTools
 {
     [McpServerTool(Name = "create_kinematic_report", ReadOnly = false, Destructive = false, Idempotent = false),
-     Description("Сохранить локальный печатный HTML-отчёт по явному definition: три проекции, размеры и ход осей.")]
+     Description("Сохранить локальный печатный HTML-отчёт по явному definition: проекции, размеры, ход осей и дополнительные векторные листы SVG.")]
     public static Task<string> CreateKinematicReport(
         [Description("Явное definition с nodes. Подключённые локальные OSD читаются по path и sha256.")]
         JsonElement definition,
         [Description("Положения по адресам осей. По умолчанию используются home.")] JsonElement? positions = null,
         [Description("bounds — габариты, mesh — ортогональная проекция треугольников OSD с габаритами для деталей вне бюджета.")]
         string projectionMode = "bounds",
-        CancellationToken cancellationToken = default) =>
-        Run(cancellationToken, () => KinematicReport.Create(definition, positions, projectionMode, cancellationToken));
+        CancellationToken cancellationToken = default,
+        [Description("Листы SVG: {paper?:A4|A3, scale:{paper,model}, views?:[{name:Front|Side|Top, reverseHorizontal?}], documentNumber?, revision?, author?}. Масштаб задаётся целыми частями на бумаге и в модели.")] JsonElement? drawing = null) =>
+        Run(cancellationToken, () => KinematicReport.Create(definition, positions, projectionMode, cancellationToken, drawing));
 
     public static Task<string> CreateKinematicReport(JsonElement definition, JsonElement? positions,
         CancellationToken cancellationToken) => CreateKinematicReport(definition, positions, "bounds", cancellationToken);
@@ -39,11 +40,12 @@ internal static partial class KinematicReport
     private static XElement S(string name, params object?[] children) => new(Svg + name, children);
 
     internal static async Task<object> Create(JsonElement definition, JsonElement? positions, string projectionMode,
-        CancellationToken token)
+        CancellationToken token, JsonElement? drawing = null)
     {
         token.ThrowIfCancellationRequested();
         if (projectionMode is not ("bounds" or "mesh"))
             throw new McpException("KINEMATIC_REPORT_PROJECTION: use bounds or mesh.");
+        var drawingOptions = drawing.HasValue ? ReadDrawing(drawing.Value) : null;
         var tree = KinematicTree.Parse(definition);
         _ = KinematicXml.Build(tree, definition, "Preview", Guid.Empty, previewOnly: true);
         var poses = KinematicPoses.Solve(tree, positions).Where(pose => !tree.Equipment.IsInactive(pose.Node.Id)).ToArray();
@@ -125,10 +127,11 @@ internal static partial class KinematicReport
             const string filename = "kinematic-report.html";
             string sha256 = OsdTools.Hash(bytesOut);
             directory.Write(filename, bytesOut, sha256);
+            var drawingSheets = drawingOptions == null ? null : WriteDrawings(directory, drawingOptions, tree.Name, poses, bounds, dimensions, missing, token);
             token.ThrowIfCancellationRequested();
             return new { schema = "mm.kinematic-report/1", path = Path.Combine(directory.Path, filename),
                 sha256, nodeCount = poses.Length, geometryCount = bounds.Count, unavailableGeometry = missing,
-                projectionMode, meshVertexLimitPerNode = MeshNodeVertexLimit, meshVertexLimitPerReport = MeshReportVertexLimit,
+                drawingSheets, projectionMode, meshVertexLimitPerNode = MeshNodeVertexLimit, meshVertexLimitPerReport = MeshReportVertexLimit,
                 projections = bounds.Select(bound => new { node = bound.Node, mode = bound.Mesh == null ? "bounds" : "mesh",
                     triangleCount = bound.Mesh?.Triangles.Length, fallbackReason = bound.ProjectionFallback }) };
         }

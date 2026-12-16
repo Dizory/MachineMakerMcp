@@ -12,13 +12,20 @@ internal static partial class RobotTcpWorker
     private static readonly string[] Orientations = ["Default", "XPositive", "XNegative", "YPositive", "YNegative", "ZNegative"];
 
     internal sealed record Job(string? Template, double[]? Position, double[]? Rotation,
-        double? ToolLength, string? ToolOrientation, string? NodeId = null);
+        double? ToolLength, string? ToolOrientation, string? NodeId = null, JsonElement? MeasuredFrame = null);
 
     internal static void Validate(Job job, string? rotationUnits = null)
     {
         if (job.Template == null)
         {
-            if (job.Position != null || job.Rotation != null || job.ToolLength != null || job.ToolOrientation != null || job.NodeId != null)
+            if (job.Position != null || job.Rotation != null || job.ToolLength != null || job.ToolOrientation != null || job.NodeId != null || job.MeasuredFrame.HasValue)
+                throw new InvalidDataException(InputError);
+            return;
+        }
+
+        if (job.MeasuredFrame.HasValue)
+        {
+            if (job.Position != null || job.Rotation != null || job.ToolLength.HasValue || job.ToolOrientation != null)
                 throw new InvalidDataException(InputError);
             return;
         }
@@ -61,7 +68,9 @@ internal static partial class RobotTcpWorker
         if (profile?.Rules is not { } rules) throw new InvalidDataException(ProfileError);
         Validate(job, profile.RotationUnits);
         string orientation = job.ToolOrientation ?? "Default";
-        var pose = KinematicTcp.ComposeNative(profile, rules, job.Position!, job.Rotation!, job.ToolLength!.Value, orientation);
+        var pose = job.MeasuredFrame is { } measured
+            ? KinematicTcp.ComposeMeasuredNative(rules, measured)
+            : KinematicTcp.ComposeNative(profile, rules, job.Position!, job.Rotation!, job.ToolLength!.Value, orientation);
         if (!Numeric(pose.Frame) || !Numeric(pose.Visual) ||
             !AssemblyTools.IsRigid(pose.Frame) || !AssemblyTools.IsRigid(pose.Visual))
             throw new InvalidDataException(OutputError);
@@ -70,7 +79,7 @@ internal static partial class RobotTcpWorker
         {
             schema = Schema, editorVersion = (string?)null, profileBaseline = ProfileBaseline, standalone = true,
             profile.Template, profile.Brand, profile.RotationFields, profile.RotationUnits, profile.MappingStatus, orderSource = profile.Rules?.OrderSource,
-            positionUnits = "mm", toolOrientation = orientation, toolLength = job.ToolLength,
+            positionUnits = "mm", toolOrientation = job.MeasuredFrame.HasValue ? null : orientation, toolLength = job.ToolLength,
             tcpInToolOwner = pose.Frame, tcpVisualWithOwnerAtConnector = pose.Visual,
             frameEdit = KinematicTcp.FrameEdit(job.NodeId, pose.Frame)
         }, JsonSerializerOptions.Web);

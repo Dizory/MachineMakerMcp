@@ -1,0 +1,150 @@
+using System.Text;
+using System.Text.Json;
+using System.Xml.Linq;
+using ModelContextProtocol;
+
+namespace MachineMakerMcp;
+
+internal static partial class KinematicReport
+{
+    private sealed record SheetView(View View, bool ReverseHorizontal);
+    private sealed record DrawingOptions(string Paper, int Width, int Height, int PaperScale, int ModelScale,
+        SheetView[] Views, string? Number, string? Revision, string? Author);
+    private sealed record DrawingSheet(string View, bool ReverseHorizontal, string Path, string Sha256);
+
+    private static DrawingOptions ReadDrawing(JsonElement drawing)
+    {
+        var fields = KinematicTree.Fields(drawing, "drawing", "paper", "scale", "views", "documentNumber", "revision", "author");
+        string paper = KinematicTree.ReadText(fields["paper"], "drawing.paper", "A4");
+        var (width, height) = paper switch
+        {
+            "A4" => (297, 210),
+            "A3" => (420, 297),
+            _ => throw DrawingError("paper must be A4 or A3")
+        };
+        var scale = KinematicTree.Fields(fields["scale"], "drawing.scale", "paper", "model");
+        int paperScale = ReadScalePart(scale["paper"], "paper");
+        int modelScale = ReadScalePart(scale["model"], "model");
+        var viewInput = fields["views"];
+        if (viewInput.ValueKind != JsonValueKind.Undefined &&
+            (viewInput.ValueKind != JsonValueKind.Array || viewInput.GetArrayLength() is < 1 or > 3))
+            throw DrawingError("views requires one to three entries");
+        var views = viewInput.ValueKind == JsonValueKind.Undefined
+            ? Views.Select(view => new SheetView(view, false)).ToArray()
+            : viewInput.EnumerateArray().Select(ReadSheetView).ToArray();
+        if (views.Select(item => item.View.Name).Distinct(StringComparer.Ordinal).Count() != views.Length)
+            throw DrawingError("view names must be distinct");
+
+        return new(paper, width, height, paperScale, modelScale, views,
+            OptionalText("documentNumber"), OptionalText("revision"), OptionalText("author"));
+
+        string? OptionalText(string key)
+        {
+            var value = fields[key];
+            if (value.ValueKind == JsonValueKind.Undefined) return null;
+            string label = KinematicTree.ReadText(value, "drawing." + key);
+            if (label.Length > 40 || label.Any(char.IsControl) ||
+                label.Any(c => c is '\uFFFE' or '\uFFFF'))
+                throw DrawingError(key + " requires up to 40 printable characters");
+            return label;
+        }
+    }
+
+    private static int ReadScalePart(JsonElement value, string name) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int part) && part is >= 1 and <= 10000
+            ? part : throw DrawingError("scale." + name + " requires an integer from 1 to 10000");
+
+    private static SheetView ReadSheetView(JsonElement item)
+    {
+        var fields = KinematicTree.Fields(item, "drawing.views[]", "name", "reverseHorizontal");
+        var name = KinematicTree.ReadText(fields["name"], "drawing.views[].name");
+        var view = Views.SingleOrDefault(view => view.Name == name) ?? throw DrawingError("unknown view " + name);
+        bool reverse = fields["reverseHorizontal"].ValueKind switch
+        {
+            JsonValueKind.Undefined or JsonValueKind.False => false,
+            JsonValueKind.True => true,
+            _ => throw DrawingError("reverseHorizontal requires a boolean")
+        };
+        return new(view, reverse);
+    }
+
+    private static DrawingSheet[] WriteDrawings(StepImageDirectory directory, DrawingOptions drawing, string title,
+        KinematicPoses.Pose[] poses, List<Bounds> bounds, List<Dimension> dimensions, List<string> missing,
+        CancellationToken token)
+    {
+        var files = new List<DrawingSheet>(drawing.Views.Length);
+        for (int i = 0; i < drawing.Views.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var view = drawing.Views[i];
+            var sheet = DrawSheet(drawing, view, title, i + 1, poses, bounds, dimensions, missing, token);
+            byte[] bytes = Encoding.UTF8.GetBytes(sheet.ToString(SaveOptions.DisableFormatting));
+            string filename = "kinematic-" + view.View.Name.ToLowerInvariant() + ".svg";
+            string sha256 = OsdTools.Hash(bytes);
+            directory.Write(filename, bytes, sha256);
+            files.Add(new(view.View.Name, view.ReverseHorizontal, Path.Combine(directory.Path, filename), sha256));
+        }
+        return files.ToArray();
+    }
+
+    private static XElement DrawSheet(DrawingOptions drawing, SheetView sheetView, string title, int page,
+        KinematicPoses.Pose[] poses, List<Bounds> bounds, List<Dimension> dimensions, List<string> missing,
+        CancellationToken token)
+    {
+        int width = drawing.Width, height = drawing.Height;
+        double units = (width - 20d) / 720;
+        double modelScale = (double)drawing.PaperScale / drawing.ModelScale;
+        var projection = ProjectVector(sheetView.View, poses, bounds, dimensions, token,
+            modelScale / units, sheetView.ReverseHorizontal);
+        string signedHorizontal = (sheetView.ReverseHorizontal ? "−" : "+") + "XYZ"[sheetView.View.Horizontal];
+        string vertical = "+" + "XYZ"[sheetView.View.Vertical];
+        string format = FormattableString.Invariant($"{drawing.Paper} · {drawing.PaperScale}:{drawing.ModelScale}");
+        int fallbackCount = bounds.Count(bound => bound.ProjectionFallback != null);
+        int stampY = height - 31;
+        string viewName = $"{sheetView.View.Name} · {signedHorizontal} вправо · {vertical} вверх";
+
+        return S("svg", new XAttribute("width", $"{width}mm"), new XAttribute("height", $"{height}mm"),
+            new XAttribute("viewBox", $"0 0 {width} {height}"), S("title", title),
+            S("desc", $"{viewName}. {format}. Недоступная геометрия: {missing.Count}. Переход к габаритам: {fallbackCount}."),
+            S("g", new XAttribute("id", "sheet-frame"),
+                S("rect", new XAttribute("x", 5), new XAttribute("y", 5),
+                    new XAttribute("width", width - 10), new XAttribute("height", height - 10),
+                    new XAttribute("fill", "white"), new XAttribute("stroke", "#243444"), new XAttribute("stroke-width", "0.35")),
+                SheetText(10, 13, viewName)),
+            S("g", new XAttribute("id", "projection"),
+                new XAttribute("transform", $"translate(10 19) scale({V(units)})"), projection.Elements()),
+            S("g", new XAttribute("id", "print-check"),
+                SheetLine(10, stampY + 10, 60, stampY + 10),
+                SheetLine(10, stampY + 8, 10, stampY + 12), SheetLine(60, stampY + 8, 60, stampY + 12),
+                SheetText(10, stampY + 6, "50 мм на бумаге"),
+                SheetText(10, stampY + 20, $"Геометрия недоступна: {missing.Count}"),
+                SheetText(10, stampY + 24, $"Габарит вместо сетки: {fallbackCount}")),
+            S("g", new XAttribute("id", "title-block"),
+                SheetLine(width - 177, stampY, width - 5, stampY),
+                SheetLine(width - 177, stampY, width - 177, height - 5),
+                SheetLine(width - 177, stampY + 8, width - 5, stampY + 8),
+                SheetText(width - 173, stampY + 5.5, Abbreviate(title, 64)),
+                SheetText(width - 173, stampY + 13, $"Обозначение {drawing.Number ?? "—"}"),
+                SheetText(width - 78, stampY + 13, $"Ревизия {drawing.Revision ?? "—"}"),
+                SheetText(width - 173, stampY + 18, $"Автор {drawing.Author ?? "—"}"),
+                SheetText(width - 173, stampY + 23, $"{format} · лист {page}/{drawing.Views.Length}")));
+    }
+
+    private static string Abbreviate(string text, int limit)
+    {
+        var runes = text.EnumerateRunes().Take(limit + 1).ToArray();
+        return runes.Length <= limit ? text : string.Concat(runes.Take(limit - 1).Select(rune => rune.ToString())) + "…";
+    }
+
+    private static XElement SheetText(double x, double y, string text) =>
+        S("text", new XAttribute("x", F(x)), new XAttribute("y", F(y)),
+            new XAttribute("font-size", "3.1"), new XAttribute("font-family", "sans-serif"),
+            new XAttribute("fill", "#243444"), text);
+
+    private static XElement SheetLine(double x1, double y1, double x2, double y2) =>
+        S("line", new XAttribute("x1", F(x1)), new XAttribute("y1", F(y1)),
+            new XAttribute("x2", F(x2)), new XAttribute("y2", F(y2)),
+            new XAttribute("stroke", "#243444"), new XAttribute("stroke-width", "0.25"));
+
+    private static McpException DrawingError(string message) => new("KINEMATIC_REPORT_DRAWING: " + message);
+}

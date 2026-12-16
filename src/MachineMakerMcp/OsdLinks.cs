@@ -64,9 +64,11 @@ public static partial class OsdTools
     private static List<LinkOccurrence> ParseLinks(byte[] xml, CancellationToken token, bool includeSchemaPaths = false)
     {
         var links = new List<LinkOccurrence>();
-        var ids = new string?[LinksDepthLimit];
-        var names = new string[LinksDepthLimit];
-        var schemas = new (int Depth, int Index)?[LinksDepthLimit];
+        // Kinematic templates can contain up to 128 successive mechanism joints.
+        int depthLimit = includeSchemaPaths ? 144 : LinksDepthLimit;
+        var ids = new string?[depthLimit];
+        var names = new string[depthLimit];
+        var schemas = new (int Depth, int Index)?[depthLimit];
         int nextSchema = 0, remainingPathChars = 65_536;
         var pending = new Stack<PendingLink>();
         using var buffer = new MemoryStream(xml, writable: false);
@@ -84,7 +86,7 @@ public static partial class OsdTools
             {
                 token.ThrowIfCancellationRequested();
                 int depth = reader.Depth;
-                if (depth >= LinksDepthLimit)
+                if (depth >= depthLimit)
                     throw new McpException("OSD_LINKS_XML_DEPTH");
                 if (reader.NodeType == XmlNodeType.Element)
                 {

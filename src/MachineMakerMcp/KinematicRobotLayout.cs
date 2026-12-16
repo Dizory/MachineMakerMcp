@@ -14,7 +14,7 @@ public static partial class OsdTools
     public static string GenerateRobotLayout(
         [Description("Имя робота в definition.")] string name,
         [Description("{base?:{origin?,rotation?,referencePoints?,image?},joints:[{point,direction,address?,kind?,min,max,home?,design?," +
-            "control?,channel?,increment?,hasBrake?,scale?,parameterId?,priority?,order?,rapidFeed?,supportShortestPathRotation?,image?}]," +
+            "control?,channel?,increment?,hasBrake?,scale?,parameterId?,priority?,order?,rapidFeed?,supportShortestPathRotation?,image?,drive?}]," +
             "flange:{point,rotation?,image?},tcp:{origin?,rotation?,number?,channel?,applications?},assembly?}. " +
             "Суставы перечисляются от базы к фланцу. Их point и direction и точка и ориентация фланца заданы " +
             "в общей системе базы в позе design. База задаётся в системе станка, TCP — в системе фланца. " +
@@ -24,6 +24,7 @@ public static partial class OsdTools
             "scale задаёт знаковый коэффициент перемещения: для rotary ненулевое число в диапазоне float, для linear 1 или -1. " +
             "image:{path,sha256,frame?,allowEmptyAxis?}. Для общей системы станка задайте machineDesign или machineHome, " +
             "для системы узла используйте local. У оси эта система имеет начало в point и ориентацию базы в позе design. " +
+            "drive:{source,ratio,offset?} задаёт зависимость оси от ID другой оси для режима Internal. " +
             "assembly:{parallelJoints23?,connectedJoints34?,connectedJoints46?,connectedJoints56?}.")]
         JsonElement setup,
         [Description("Режим координат предпросмотра. Internal (по умолчанию) задаёт внутренние координаты. " +
@@ -69,12 +70,13 @@ internal static class KinematicRobotLayout
             string id = FormattableString.Invariant($"Joint{++jointIndex}");
             var joint = KinematicTree.Fields(input, context, "point", "direction", "address", "kind",
                 "min", "max", "unlimited", "home", "design", "control", "channel", "increment", "hasBrake", "scale",
-                "parameterId", "priority", "order", "rapidFeed", "supportShortestPathRotation", "image");
+                "parameterId", "priority", "order", "rapidFeed", "supportShortestPathRotation", "image", "drive");
             string kind = KinematicTree.ReadText(joint["kind"], context + ".kind", "rotary");
             if (kind is not ("rotary" or "linear")) throw Error(context + ".kind", "expected rotary or linear");
             var point = Point(joint["point"], context + ".point");
             var node = Node(id, kind, parent);
-            node["address"] = FormattableString.Invariant($"A{jointIndex}");
+            if (joint["drive"].ValueKind == JsonValueKind.Undefined)
+                node["address"] = FormattableString.Invariant($"A{jointIndex}");
             node["origin"] = Offset(point, parentPoint, context + ".point");
             Copy(node, joint, "point", "kind");
             nodes.Add(node);
@@ -99,6 +101,8 @@ internal static class KinematicRobotLayout
         var draftDefinition = JsonSerializer.SerializeToElement(definition);
         var tree = KinematicTree.ForPreview(draftDefinition);
         var axes = tree.Nodes.Where(node => node.IsMotion).ToArray();
+        if (model != "Internal" && axes.Any(axis => axis.Drive != null))
+            throw Error("model", "explicit drives require Internal coordinates");
         var robotInput = PreviewInput(model, axes);
         return new
         {

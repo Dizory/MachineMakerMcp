@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace MachineMakerMcp;
 
-internal sealed class ConveyorMotionDraft
+internal sealed partial class ConveyorMotionDraft
 {
     private const double Degrees = 180 / Math.PI;
     private const string PathAddress = "Path";
@@ -42,6 +42,12 @@ internal sealed class ConveyorMotionDraft
         if (routeAxisSection != null)
         {
             WriteRouteAxis(nodes, files, images, routeAxisSection, token);
+            return;
+        }
+
+        if (motion.Program is { } program)
+        {
+            WriteTimeAxis(nodes, files, images, program, token);
             return;
         }
 
@@ -129,7 +135,9 @@ internal sealed class ConveyorMotionDraft
             token.ThrowIfCancellationRequested();
             var visible = sample.Loads.ToDictionary(position => position.LoadId, StringComparer.Ordinal);
             var positions = new Dictionary<string, double>(bindings.Length * 5, StringComparer.Ordinal);
-            if (routeAxisSection != null)
+            if (motion.Program != null)
+                positions.Add(TimeAddress, sample.Time);
+            else if (routeAxisSection != null)
                 positions.Add(PathAddress, PathValue(sample.Loads.FirstOrDefault()?.RouteDistance ?? motion.Placements[0].Load.Distance));
             else
             {
@@ -157,11 +165,16 @@ internal sealed class ConveyorMotionDraft
                 address = PathAddress, units = routeAxisSection.Kind == "curvedBelt" ? "deg" : "mm", min = 0,
                 max = PathValue(routeAxisSection.PathLength)
             },
+            timeAxis = motion.Program is { } time ? new
+            {
+                address = TimeAddress, units = "s", min = 0, max = time.End,
+                positionToleranceMm = time.PositionTolerance, angleToleranceDeg = time.AngleTolerance
+            } : null,
             loads = bindings.Select(binding => new
             {
                 binding.LoadId, binding.NodeId,
                 model = "Images/" + binding.NodeId + ".osd",
-                axisAddresses = routeAxisSection == null
+                axisAddresses = motion.Program != null ? (object)new { time = TimeAddress } : routeAxisSection == null
                     ? (object)new { x = binding.Addresses[0], y = binding.Addresses[1], z = binding.Addresses[2],
                         yaw = binding.Addresses[3], pitch = binding.Addresses[4] }
                     : new { path = PathAddress }

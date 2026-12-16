@@ -49,9 +49,21 @@ internal static partial class KinematicTcp
             frame[row + 3] = NativeComponent(position, rules.Position[i]) + offset;
         }
 
+        return (frame, NativeVisual(rules, frame, additional));
+    }
+
+    internal static (double[] Frame, double[] Visual) ComposeMeasuredNative(RobotTcpWorker.PoseRules rules, System.Text.Json.JsonElement measured)
+    {
+        var frame = Vector(measured, "measuredFrame", 16);
+        if (!AssemblyTools.IsRigid(frame)) throw Error("measuredFrame must be a proper rigid transformation");
+        return (frame, NativeVisual(rules, frame, FixedXyz(rules.AdditionalRotation)));
+    }
+
+    private static double[] NativeVisual(RobotTcpWorker.PoseRules rules, double[] frame, double[] additional)
+    {
         var visual = rules.ApplyAdditionalToVisual ? KinematicPoses.Multiply(frame, additional) : frame;
         if (rules.Pivot is { } pivot) visual = KinematicPoses.Multiply(FixedXyz(pivot), visual);
-        return (frame, visual);
+        return visual;
     }
 
     private static double[] NativeOrderedRotation((int Axis, int Field)[] turns, double[] values)

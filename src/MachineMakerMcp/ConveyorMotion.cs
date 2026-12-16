@@ -18,7 +18,7 @@ public static class ConveyorMotionTools
             "startSectionId — первая секция расчётного маршрута. times — возрастающие секунды. " +
             "loads — [{id,startTime?,startDistance?,length,width,height?}], размеры в мм. " +
             "fallbackSpeed — мм/с вне зон, stationDwells — объект {ID станции: секунды}. " +
-            "axisMode для экспорта в XML: externalAxisPositions (по умолчанию) или routeAxis.")] JsonElement scenario,
+            "axisMode для экспорта в XML: externalAxisPositions (по умолчанию) или routeAxis, либо timeAxis с допусками positionToleranceMm и angleToleranceDeg.")] JsonElement scenario,
         CancellationToken cancellationToken = default)
     {
         try
@@ -31,7 +31,7 @@ public static class ConveyorMotionTools
 
 internal static partial class ConveyorMotion
 {
-    private sealed record Segment(ConveyorRoute.Section Section, double Start, double Yaw)
+    internal sealed record Segment(ConveyorRoute.Section Section, double Start, double Yaw)
     {
         internal double End => Start + Section.PathLength;
     }
@@ -42,7 +42,7 @@ internal static partial class ConveyorMotion
     private sealed record Station(string Id, double Position, double Dwell);
     private sealed record Sensor(string Id, double Position);
     internal sealed record Load(string Id, double StartTime, double Distance, double Length, double Width, double Height);
-    private sealed record Phase(double EndTime, double StartTime, double Distance, double Speed, string State);
+    internal sealed record Phase(double EndTime, double StartTime, double Distance, double Speed, string State);
     internal sealed record LoadFrame(double[] Position, double[] Rotation, double Yaw, double Pitch);
     internal sealed record Placement(Load Load, LoadFrame InitialFrame);
     internal sealed record LoadPosition(string LoadId, string SectionId, double SectionDistance, double RouteDistance,
@@ -50,7 +50,7 @@ internal static partial class ConveyorMotion
         [property: JsonIgnore] LoadFrame Frame);
     internal sealed record Sample(double Time, List<LoadPosition> Loads, List<object> Diagnostics);
     internal sealed record Result(string Schema, string Scope, double RouteLength, string[] Sections, List<Sample> Samples,
-        [property: JsonIgnore] Placement[] Placements, [property: JsonIgnore] string AxisMode);
+        [property: JsonIgnore] Placement[] Placements, [property: JsonIgnore] string AxisMode, [property: JsonIgnore] TimeProgram? Program);
 
     internal static Result Preview(JsonElement definition, JsonElement scenario, CancellationToken token,
         ConveyorRoute.Section[]? parsedSections = null)
@@ -58,7 +58,7 @@ internal static partial class ConveyorMotion
         token.ThrowIfCancellationRequested();
         var sections = (parsedSections ?? ConveyorRoute.Read(new("Conveyor preview", definition)))
             .ToDictionary(section => section.Id, StringComparer.Ordinal);
-        var input = KinematicTree.Fields(scenario, "scenario", "startSectionId", "times", "fallbackSpeed", "loads", "stationDwells", "axisMode");
+        var input = KinematicTree.Fields(scenario, "scenario", "startSectionId", "times", "fallbackSpeed", "loads", "stationDwells", "axisMode", "positionToleranceMm", "angleToleranceDeg");
         if (Encoding.UTF8.GetByteCount(scenario.GetRawText()) > 256 * 1024) throw Error("scenario exceeds 256 KiB");
         string first = Text(input["startSectionId"], "scenario.startSectionId");
         var successors = Collection(definition, "connections").ToDictionary(item => Name(item, "fromSectionId"), item => Name(item, "toSectionId"));
@@ -73,8 +73,18 @@ internal static partial class ConveyorMotion
             yaw += section.At(section.PathLength).Yaw;
         }
         string axisMode = KinematicTree.ReadText(input["axisMode"], "scenario.axisMode", "externalAxisPositions");
-        if (axisMode is not ("externalAxisPositions" or "routeAxis"))
-            throw Error("axisMode expects externalAxisPositions or routeAxis");
+        if (axisMode is not ("externalAxisPositions" or "routeAxis" or "timeAxis"))
+            throw Error("axisMode expects externalAxisPositions, routeAxis or timeAxis");
+
+        double positionTolerance = Number(input["positionToleranceMm"], "positionToleranceMm", 5);
+        double angleTolerance = Number(input["angleToleranceDeg"], "angleToleranceDeg", 12);
+        if (input["positionToleranceMm"].ValueKind != JsonValueKind.Undefined ||
+            input["angleToleranceDeg"].ValueKind != JsonValueKind.Undefined)
+        {
+            if (axisMode != "timeAxis") throw Error("motion tolerances require timeAxis");
+            if (positionTolerance <= 0 || angleTolerance is <= 0 or >= 180)
+                throw Error("timeAxis requires positive tolerances and angleToleranceDeg < 180");
+        }
 
         double fallback = Number(input["fallbackSpeed"], "scenario.fallbackSpeed", 0);
         var (zones, stations, sensors) = Devices(definition, input["stationDwells"], route);
@@ -144,7 +154,8 @@ internal static partial class ConveyorMotion
         }
         var placements = loads.Select(load => new Placement(load, Frame(AtDistance(load.Distance), load.Distance))).ToArray();
         return new("mm.conveyor-motion/1", "kinematicPreview", end, route.Select(segment => segment.Section.Id).ToArray(),
-            samples, placements, axisMode);
+            samples, placements, axisMode, axisMode == "timeAxis"
+                ? BuildTimeProgram(route, placements, timelines, previous, positionTolerance, angleTolerance, token) : null);
 
         Segment AtDistance(double distance) => route.FirstOrDefault(candidate => distance < candidate.End) ?? route[^1];
     }

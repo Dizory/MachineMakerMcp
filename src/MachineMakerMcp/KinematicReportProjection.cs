@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Xml.Linq;
+using ModelContextProtocol;
 
 namespace MachineMakerMcp;
 
@@ -50,7 +51,12 @@ internal static partial class KinematicReport
     }
 
     private static XElement Project(View view, KinematicPoses.Pose[] poses, List<Bounds> bounds, List<Dimension> dimensions,
-        CancellationToken token)
+        CancellationToken token) =>
+        H("figure", H("figcaption", view.Name + " · " + "XYZ"[view.Horizontal] + "/" + "XYZ"[view.Vertical]),
+            ProjectVector(view, poses, bounds, dimensions, token));
+
+    private static XElement ProjectVector(View view, KinematicPoses.Pose[] poses, List<Bounds> bounds,
+        List<Dimension> dimensions, CancellationToken token, double? drawingScale = null, bool reverseHorizontal = false)
     {
         int x = view.Horizontal, y = view.Vertical;
         var viewDims = dimensions.Where(dimension => dimension.View == view.Name).ToArray();
@@ -65,8 +71,10 @@ internal static partial class KinematicReport
         })).ToArray();
         double minX = extent.Min(p => p.X), maxX = extent.Max(p => p.X);
         double minY = extent.Min(p => p.Y), maxY = extent.Max(p => p.Y);
-        double scale = Math.Min(630 / Math.Max(1, maxX - minX), 254 / Math.Max(1, maxY - minY));
-        double X(double value) => (value - minX) * scale + (720 - (maxX - minX) * scale) / 2;
+        if (drawingScale is double requested && ((maxX - minX) * requested > 630 || (maxY - minY) * requested > 254))
+            throw DrawingError($"view {view.Name} does not fit the requested paper and scale");
+        double scale = drawingScale ?? Math.Min(630 / Math.Max(1, maxX - minX), 254 / Math.Max(1, maxY - minY));
+        double X(double value) => (reverseHorizontal ? maxX - value : value - minX) * scale + (720 - (maxX - minX) * scale) / 2;
         double Y(double value) => (maxY - value) * scale + (320 - (maxY - minY) * scale) / 2;
         var svg = S("svg", new XAttribute("viewBox", "0 0 720 320"), new XAttribute("role", "img"),
             S("title", view.Name + " " + "XYZ"[x] + "/" + "XYZ"[y]));
@@ -86,9 +94,9 @@ internal static partial class KinematicReport
             }
             string? fallbackLabel = FallbackLabel(bound.ProjectionFallback);
             svg.Add(S("rect", new XAttribute("data-node", bound.Node), new XAttribute("data-quality", "bounds"),
-                A("x", X(bound.Min[x])), A("y", Y(bound.Max[y])),
-                A("width", Math.Max(1, (bound.Max[x] - bound.Min[x]) * scale)),
-                A("height", Math.Max(1, (bound.Max[y] - bound.Min[y]) * scale)),
+                A("x", X(reverseHorizontal ? bound.Max[x] : bound.Min[x])), A("y", Y(bound.Max[y])),
+                A("width", Math.Max(drawingScale == null ? 1 : 0, (bound.Max[x] - bound.Min[x]) * scale)),
+                A("height", Math.Max(drawingScale == null ? 1 : 0, (bound.Max[y] - bound.Min[y]) * scale)),
                 fallbackLabel == null ? null : new XAttribute("stroke-dasharray", "5 3"),
                 new XAttribute("fill", "#006eb1"), new XAttribute("fill-opacity", "0.12"),
                 new XAttribute("stroke", "#006eb1"), S("title", fallbackLabel == null ? bound.Node :
@@ -108,8 +116,28 @@ internal static partial class KinematicReport
                 Line(a.X, a.Y, b.X, b.Y, "#205c3a"),
                 Label((X(a.X) + X(b.X)) / 2 + 3, (Y(a.Y) + Y(b.Y)) / 2 - 4,
                     F(Delta(dim, view).Length) + " мм", "#205c3a"));
+            if (drawingScale.HasValue)
+            {
+                double ax = X(a.X), ay = Y(a.Y), bx = X(b.X), by = Y(b.Y);
+                double length = double.Hypot(bx - ax, by - ay);
+                if (length > 0)
+                {
+                    double ux = (bx - ax) / length, uy = (by - ay) / length;
+                    double arrow = Math.Min(8, length / 3);
+                    svg.Add(Arrow(ax, ay, ux, uy, arrow), Arrow(bx, by, -ux, -uy, arrow));
+                }
+            }
         }
-        return H("figure", H("figcaption", view.Name + " · " + "XYZ"[x] + "/" + "XYZ"[y]), svg);
+        return svg;
+
+        static XElement Arrow(double x, double y, double ux, double uy, double size)
+        {
+            double backX = x + ux * size, backY = y + uy * size, half = size / 3;
+            string Point(double px, double py) => F(px) + "," + F(py);
+            return S("polygon", new XAttribute("fill", "#205c3a"), new XAttribute("points",
+                Point(x, y) + " " + Point(backX - uy * half, backY + ux * half) + " " +
+                Point(backX + uy * half, backY - ux * half)));
+        }
 
         XElement Line(double ax, double ay, double bx, double by, string stroke) =>
             S("line", A("x1", X(ax)), A("x2", X(bx)), A("y1", Y(ay)), A("y2", Y(by)), new XAttribute("stroke", stroke));

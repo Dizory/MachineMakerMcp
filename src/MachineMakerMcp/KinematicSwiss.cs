@@ -20,7 +20,7 @@ internal static class KinematicSwiss
 
     internal static KinematicPlan Build(JsonElement definition, string id, Guid guid, out KinematicTree tree)
     {
-        var fields = KinematicTree.Fields(definition, "definition", "name", "swiss", "images", "toolChange", "collisionPairs", "floorCS", "leads", "drawingDimensions", "visual");
+        var fields = KinematicTree.Fields(definition, "definition", "name", "swiss", "images", "toolChange", "collisionPairs", "floorCS", "leads", "drawingDimensions", "visual", "machineSettings");
         string name = KinematicTree.ReadText(fields["name"], "name");
         var swiss = KinematicTree.Fields(fields["swiss"], "swiss", "maxD", "maxZ", "axes", "bCenter", "thickness", "tools", "layout");
         string layout = KinematicTree.ReadText(swiss["layout"], "swiss.layout", "A");
@@ -137,6 +137,7 @@ internal static class KinematicSwiss
         KinematicDrawing.Apply(schema, fields["drawingDimensions"]);
         KinematicVisual.Apply(machine, fields["visual"], targets.Values.ToArray());
         KinematicCollisions.Apply(machine, definition);
+        KinematicMachineSettings.Apply(machine, fields["machineSettings"]);
         tree = new KinematicTree(name, "Swiss", targets.Values.Select(Node).ToArray()) { NativeSwiss = true };
         KinematicNode Node(XElement element)
         {

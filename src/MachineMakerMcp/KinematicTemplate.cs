@@ -68,7 +68,7 @@ public static partial class OsdTools
                 NonlinearDrives = DescribeDrives(tree, reports)
             };
         }
-        var fields = KinematicTree.Fields(definition, "definition", "name", "template", "images", "axes", "collisionPairs", "hulls", "machineDimensions", "holders", "submachines", "toolChange", "edits", "properties", "floorCS", "assembly", "leads", "drawingDimensions", "visual", "latheConnectors", "equipmentSelections");
+        var fields = KinematicTree.Fields(definition, "definition", "name", "template", "images", "axes", "collisionPairs", "hulls", "machineDimensions", "holders", "submachines", "toolChange", "edits", "properties", "floorCS", "assembly", "leads", "drawingDimensions", "visual", "latheConnectors", "equipmentSelections", "machineSettings");
         if (framesOnly)
         {
             if (fields["name"].ValueKind == JsonValueKind.Undefined)
@@ -188,6 +188,7 @@ public static partial class OsdTools
             KinematicClones.ValidateMotionLinks(schema);
         KinematicFloor.Apply(machine, fields["floorCS"]);
         KinematicAssembly.Apply(machine, fields["assembly"]);
+        KinematicMachineSettings.Apply(machine, fields["machineSettings"]);
         if (changes.BakedFrames.Count != 0)
         {
             if (!framesOnly && changes.BakedFrames.Keys.Any(key =>
