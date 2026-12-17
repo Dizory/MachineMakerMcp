@@ -140,5 +140,6 @@ if (args is ["--self-test"])
     Console.WriteLine(MachineTools.Version);
     return;
 }
+if (args.Length == 0) LegacyUpdateFeed.Migrate();
 try { await host.RunAsync(); }
 finally { await StepTools.EndSession(); }

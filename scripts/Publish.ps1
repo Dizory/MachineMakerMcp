@@ -2,7 +2,8 @@
 param([switch]$Push)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$repo = 'https://github.com/Dizory/MachineMakerMcp.git'
+$repo = 'https://gitflic.ru/project/ardent/machinemakermcp.git'
+$sshRepo = 'git@gitflic.ru:ardent/machinemakermcp.git'
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 $work = Join-Path $root "artifacts/$([guid]::NewGuid().ToString('N'))"
 $feed = Join-Path $work 'feed'
@@ -12,8 +13,21 @@ Push-Location $root
 try {
     if ($Push -and (git status --porcelain)) { throw 'Commit changes before publishing.' }
     $commit = git rev-parse HEAD
-    if ($Push -and (git ls-remote $repo refs/heads/main).Split()[0] -ne $commit) {
-        throw 'Push the tested source to main first.'
+    if ($Push) {
+        if ((git ls-remote $repo refs/heads/main).Split()[0] -ne $commit) {
+            throw 'Push the tested source to GitFlic main first.'
+        }
+        # A publisher can use a project deploy key. Readers always use public HTTPS.
+        $pushUrl = $repo
+        $pushOptions = @()
+        if ((git remote) -contains 'gitflic') {
+            $pushUrl = git remote get-url --push gitflic
+            if ($pushUrl -cnotin @($repo, $sshRepo)) { throw 'Unexpected GitFlic push URL.' }
+            if ($pushUrl -ceq $sshRepo) {
+                $sshCommand = git config --local --get --default '' core.sshCommand
+                if ($sshCommand) { $pushOptions = @('-c', "core.sshCommand=$sshCommand") }
+            }
+        }
     }
     & "$PSScriptRoot/Build-StepGeometry.ps1"
     dotnet restore --locked-mode
@@ -65,7 +79,10 @@ try {
         $name = git config user.name
         $email = git config user.email
         git -C $feed -c "user.name=$name" -c "user.email=$email" commit -q -m "MachineMakerMcp $version"
-        git -C $feed push origin HEAD:refs/heads/stable
+        if ((git ls-remote $repo refs/heads/main).Split()[0] -ne $commit) {
+            throw 'GitFlic main changed during publishing.'
+        }
+        git -C $feed @pushOptions push $pushUrl HEAD:refs/heads/stable
     }
     Write-Output $feed
 } finally {

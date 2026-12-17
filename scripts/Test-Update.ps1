@@ -23,7 +23,7 @@ $env:MM_MCP_CACHE = Join-Path $dir 'cache'
 $env:GIT_CONFIG_COUNT = '1'
 $url = ([Uri]$source).AbsoluteUri
 $env:GIT_CONFIG_KEY_0 = "url.$url.insteadOf"
-$env:GIT_CONFIG_VALUE_0 = 'https://github.com/Dizory/MachineMakerMcp.git'
+$env:GIT_CONFIG_VALUE_0 = 'https://gitflic.ru/project/ardent/machinemakermcp.git'
 if ((git ls-remote --get-url $env:GIT_CONFIG_VALUE_0) -ne $url) { throw 'Test feed not selected.' }
 $state = Join-Path $env:MM_MCP_CACHE 'active.json'
 [void][IO.Directory]::CreateDirectory($env:MM_MCP_CACHE)

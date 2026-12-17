@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-const string remote = "https://github.com/Dizory/MachineMakerMcp.git";
+const string remote = "https://gitflic.ru/project/ardent/machinemakermcp.git";
 string home = Path.GetFullPath(Environment.GetEnvironmentVariable("MM_MCP_CACHE") ??
     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MachineMakerMcp", "cache"));
 Directory.CreateDirectory(home);
@@ -33,7 +33,7 @@ if (!previous && (check || (!offline && (active == null || !File.Exists(Entry(ac
 }
 if (active is null)
 {
-    Console.Error.WriteLine("No installed server. Check access to GitHub and run --update-only.");
+    Console.Error.WriteLine("No installed server. Check access to GitFlic and run --update-only.");
     return 1;
 }
 var selected = previous ? active.Previous : active.Current;
@@ -64,7 +64,7 @@ void Update()
     if (!File.Exists(Path.Combine(repo,"HEAD"))) Run("git", home, "init", "--bare", "--quiet", repo);
     bool canStartOffline = active != null && File.Exists(Entry(active.Current));
     int timeoutMs = check || !canStartOffline ? 90_000 : 8_000;
-    RunWithTimeout(timeoutMs, "git", repo, "fetch", "--quiet", "--depth=1", "--no-tags", remote, "refs/heads/stable");
+    RunWithTimeout(timeoutMs, "git", repo, "-c", "credential.helper=", "fetch", "--quiet", "--depth=1", "--no-tags", remote, "refs/heads/stable");
     byte[] Blob(string file) => Run("git", repo, "cat-file", "blob", "FETCH_HEAD:" + file);
     byte[] json = Blob("manifest.json");
     using var rsa = RSA.Create();
@@ -74,6 +74,7 @@ void Update()
         throw new InvalidDataException("Invalid release signature.");
     var release = JsonSerializer.Deserialize<Release>(json)!;
     var version = Version.Parse(release.Version);
+    // Product is the signed protocol identity, independent of the Git host.
     if (version.ToString(3) != release.Version || release.Product != "Dizory/MachineMakerMcp")
         throw new InvalidDataException("Invalid release metadata.");
     if (active != null)
