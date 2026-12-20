@@ -18,7 +18,8 @@ public static partial class OsdTools
     private sealed record LinkTarget(string Status, string? Sha256 = null, string? PayloadSha256 = null,
         int? ByteCount = null, bool? MetadataOnly = null, int? SurfaceTriangles = null,
         ChStream.Summary? HullData = null, double[]? LocalMatrix = null, int SnapCount = 0,
-        List<OsdSnaps.Sample>? SnapSamples = null, Dictionary<int, OsdSnaps.Sample?>? ExtraPoints = null);
+        List<OsdSnaps.Sample>? SnapSamples = null, Dictionary<int, OsdSnaps.Sample?>? ExtraPoints = null,
+        string? ShadeWire = null);
     private sealed record LinkResult(LinkOccurrence Occurrence, string? RelativePath, LinkTarget Target);
     private sealed record PendingLink(int Depth, int Index, StringBuilder Text);
 
@@ -227,7 +228,8 @@ public static partial class OsdTools
                     surface.TriangleCount == surface.DegenerateCount ? "no_surface" : "ok";
                 return new LinkTarget(status, summary.sha256, summary.payloadSha256, bytes.Length, false,
                     surface.TriangleCount, LocalMatrix: summary.matrixRowMajor,
-                    SnapCount: summary.snapCount, SnapSamples: samples, ExtraPoints: extraPoints);
+                    SnapCount: summary.snapCount, SnapSamples: samples, ExtraPoints: extraPoints,
+                    ShadeWire: surface.ShadeWire);
             }
             return new LinkTarget(summary.metadataOnly ? "metadata_only" : "ok", summary.sha256,
                 summary.payloadSha256, bytes.Length, summary.metadataOnly);

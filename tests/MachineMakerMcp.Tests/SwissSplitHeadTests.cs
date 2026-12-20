@@ -7,7 +7,7 @@ namespace MachineMakerMcp.Tests;
 
 public sealed class SwissSplitHeadTests
 {
-    private const string ManifestPin = "ce821b43ce21520680463baff09890a0e4b134e2527adaad702fa48ce6f80237";
+    private const string ManifestPin = "4c87fd1ff81b71428a61ba5f9237155ca6a1d34a62620965ebf3c38368f87421";
     private static readonly string[] HeadFiles = ["part-0001.osd", "part-0002.osd"];
     private static readonly string[] SpindleAxes = ["C1", "C2"];
     private static readonly string[] NodeRoles = ["Base", "X2", "Y1", "Y2", "Z1", "Z2"];
@@ -254,8 +254,8 @@ public sealed class SwissSplitHeadTests
                     Assert.Equal(ReadString(image, "sha256"), hash);
                     final.Add(stem, hash);
                 }
-                Assert.Equal("4666d716d631f3ce11bfe82b12a51311ed957d13286e7c36fabf05e585335a95", final["AxisX1"]);
-                Assert.Equal("00c89bbec620afd5a7412ddf79a2a606e0b1721e4599b670e3bceeb5c4a36c99", final["AxisB"]);
+                Assert.Equal("7d44b7a0fb50f21b4399cd3b097dbdecf8df1367858286f2acc61c873ce6f2d6", final["AxisX1"]);
+                Assert.Equal("4371c2838e449cd8ace7f8e40f4c0dd5d26c2b632a18631656840c8a115c4416", final["AxisB"]);
             }
             finally { RemoveOutput(output, ["AxisX1.osd", "AxisB.osd"]); }
 

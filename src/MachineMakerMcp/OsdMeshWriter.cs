@@ -5,7 +5,7 @@ namespace MachineMakerMcp;
 
 internal static class OsdMeshWriter
 {
-    private const byte Begin = 0, End = 1, Normal = 2, Vertex = 3, Color = 4, Box = 6, Matrix = 7;
+    private const byte Begin = 0, End = 1, Normal = 2, Vertex = 3, Color = 4, ShadeWireMode = 5, Box = 6, Matrix = 7;
     private const int Lines = 1, Triangles = 4;
     private const double FloatTolerance = 0.001;
     private const double SharpAngle = Math.PI / 6;
@@ -109,23 +109,29 @@ internal static class OsdMeshWriter
             for (int row = 0; row < 4; row++)
                 writer.Write(matrixRowMajor[4 * row + column]);
 
-        writer.Write(Begin);
-        writer.Write(Triangles);
-        writer.Write(Color);
-        foreach (double component in color) writer.Write((float)component);
+        writer.Write(ShadeWireMode);
+        writer.Write((byte)1);
+        double[]? currentColor = null;
         for (int i = 0; i < triangles.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            if (triangleColors != null)
+            double[] nextColor = triangleColors?[i] ?? color;
+            if (currentColor == null || !currentColor.AsSpan().SequenceEqual(nextColor))
             {
+                if (currentColor != null) writer.Write(End);
                 writer.Write(Color);
-                foreach (double component in triangleColors[i]) writer.Write((float)component);
+                foreach (double component in nextColor) writer.Write((float)component);
+                writer.Write(Begin);
+                writer.Write(Triangles);
+                currentColor = nextColor;
             }
             Point normal = normals[i];
             WriteVector(writer, Normal, new Vector3((float)normal.X, (float)normal.Y, (float)normal.Z));
             foreach (int index in triangles[i]) WriteVector(writer, Vertex, points[index]);
         }
         writer.Write(End);
+        writer.Write(ShadeWireMode);
+        writer.Write((byte)0);
 
         bool hasLines = false;
         foreach (var (indices, edge) in edges)

@@ -41,14 +41,15 @@ public class OsdMeshWriterTests
         Assert.Equal((byte)7, image[170]);
         Assert.Equal(new double[] { 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 10, 20, 30, 1 },
             Enumerable.Range(0, 16).Select(i => BinaryPrimitives.ReadDoubleLittleEndian(image.AsSpan(171 + i * 8))));
-        Assert.Equal((byte)0, image[299]);
-        Assert.Equal(4, BinaryPrimitives.ReadInt32LittleEndian(image.AsSpan(300)));
-        Assert.Equal((byte)4, image[304]);
+        Assert.Equal(new byte[] { 5, 1 }, image[299..301]);
+        Assert.Equal((byte)0, image[314]);
+        Assert.Equal(4, BinaryPrimitives.ReadInt32LittleEndian(image.AsSpan(315)));
+        Assert.Equal((byte)4, image[301]);
         Assert.Equal(new float[] { 0.25f, 0.5f, 0.75f },
-            Enumerable.Range(0, 3).Select(i => BinaryPrimitives.ReadSingleLittleEndian(image.AsSpan(305 + i * 4))));
-        Assert.Equal((byte)2, image[317]);
-        float normalY = BinaryPrimitives.ReadSingleLittleEndian(image.AsSpan(322));
-        float normalZ = BinaryPrimitives.ReadSingleLittleEndian(image.AsSpan(326));
+            Enumerable.Range(0, 3).Select(i => BinaryPrimitives.ReadSingleLittleEndian(image.AsSpan(302 + i * 4))));
+        Assert.Equal((byte)2, image[319]);
+        float normalY = BinaryPrimitives.ReadSingleLittleEndian(image.AsSpan(324));
+        float normalZ = BinaryPrimitives.ReadSingleLittleEndian(image.AsSpan(328));
         Assert.InRange(normalY, -0.781f, -0.780f);
         Assert.InRange(normalZ, 0.624f, 0.625f);
 
@@ -80,6 +81,58 @@ public class OsdMeshWriterTests
         using var result = JsonDocument.Parse(lines.Report(metadataOnly));
         Assert.Equal(expected, result.RootElement.GetProperty("segments").GetInt32());
         Assert.Equal(0, result.RootElement.GetProperty("coincident").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WritesShadeWireSectionsWithColorOutsidePrimitive(bool writeWire)
+    {
+        double[][] colors = [[1, 0, 0], [1, 0, 0], [0, 0, 1]];
+        var mesh = new OsdMesh([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+            [[0, 1, 2], [0, 2, 3], [0, 1, 2]]);
+        byte[] image = OsdMeshWriter.Encode(mesh, Identity, "The CAM", Rgb, default, colors, writeWire);
+        int mode = 0, shade = -1, normals = 0, wireVertices = 0;
+        var facetColors = new List<float>();
+        float red = 0;
+        for (int i = 299; i < image.Length; i = MachineTools.NextRecord(image, i))
+        {
+            switch (image[i])
+            {
+                case 5:
+                    Assert.Equal(0, mode);
+                    Assert.Equal(shade < 0 ? 1 : 0, image[i + 1]);
+                    shade = image[i + 1];
+                    break;
+                case 4:
+                    Assert.Equal(0, mode);
+                    red = BinaryPrimitives.ReadSingleLittleEndian(image.AsSpan(i + 1));
+                    break;
+                case 0:
+                    Assert.Equal(0, mode);
+                    mode = BinaryPrimitives.ReadInt32LittleEndian(image.AsSpan(i + 1));
+                    Assert.Equal(shade == 1 ? 4 : 1, mode);
+                    break;
+                case 1:
+                    mode = 0;
+                    break;
+                case 2:
+                    Assert.Equal(4, mode);
+                    normals++;
+                    facetColors.Add(red);
+                    break;
+                case 3 when mode == 1:
+                    wireVertices++;
+                    break;
+            }
+        }
+        Assert.Equal(0, shade);
+        Assert.Equal("paired", OsdSurfaceOrder.Measure(image, 170, Identity, default).ShadeWire);
+        Assert.Equal(0, mode);
+        Assert.Equal(3, normals);
+        Assert.Equal(new float[] { 1, 1, 0 }, facetColors);
+        Assert.Equal(3, OsdMesh.Decode(image, false, default).Triangles.Length);
+        Assert.Equal(writeWire, wireVertices > 0);
     }
 
     [Fact]

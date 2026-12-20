@@ -72,6 +72,7 @@ public static partial class OsdTools
      Description("Проверить файлы модели по локальному XML. Читает все ImageFile и их CHFileName. " +
         "Для каждого обязательного узла нужны одна ссылка, поверхность OSD и оболочки CH v1. " +
         "Проверьте links[].ch.matchesOsdSibling. При false путь в XML отличается от соседнего CH с именем OSD. " +
+        "Для отрисовки проверьте links[].osd.shadeWire. missing означает отсутствие маркеров проходов, nonstandard — отклонение от двух проходов. " +
         "complete относится к файлам по ссылкам XML. Для контрольного Swiss с CH нужны complete=true, " +
         "imageComparison.matches=true для 10 моделей и xmlAxisComparison.matches=true для 9 осей. " +
         "collisionPairs показывает исключения и ссылки в явном XML. Без проверки соответствия формы, кинематики и столкновений.")]
@@ -216,7 +217,8 @@ public static partial class OsdTools
                 link.Source.ParentId, link.Source.SchemaPath, link.Source.SchemaIndex, link.ReferencesValid,
                 osd = new
                 {
-                    link.Source.Reference, link.Osd.Status, link.Osd.Sha256, link.Osd.ByteCount, link.Osd.SurfaceTriangles
+                    link.Source.Reference, link.Osd.Status, link.Osd.Sha256, link.Osd.ByteCount,
+                    link.Osd.SurfaceTriangles, link.Osd.ShadeWire
                 },
                 ch = new
                 {

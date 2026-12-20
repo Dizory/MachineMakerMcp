@@ -88,7 +88,7 @@ internal static class OsdGrouping
             if (summaries[i].metadataOnly) continue;
             CopyBody(output, members[i].AsSpan(offsets[i] + MatrixSize), matrices[i], ref error, token);
         }
-        var bytes = output.ToArray();
+        var bytes = MergePasses(output.GetBuffer().AsSpan(0, (int)output.Length), HeaderSize + MatrixSize, token);
         var summary = OsdExchange.Read(bytes, token, out int offset);
         var snaps = OsdSnaps.Scan(bytes, offset, summary, token);
         if (summary.surfaceVertices != summaries.Sum(s => s.surfaceVertices) ||
@@ -96,6 +96,63 @@ internal static class OsdGrouping
             (summary.snapCount > 0 && snaps.PlacedSha256 is null))
             throw new McpException("OSD_GROUP_RESULT");
         return new(bytes, matrices, error);
+    }
+
+    // SprutCAM 19 rejects concatenated Shade/Wire pairs even for individually valid members.
+    // Preserve primitive order per pass and the original global Snap order (indices are public).
+    internal static byte[] MergePasses(ReadOnlySpan<byte> data, int start, CancellationToken token,
+        string limitError = "OSD_GROUP_SIZE")
+    {
+        if (start == data.Length) return data.ToArray();
+        using var output = new MemoryStream(data.Length);
+        output.Write(data[..start]);
+        const int snaps = -1;
+        ReadOnlySpan<int> passes = [1, 0, snaps];
+        foreach (int pass in passes)
+        {
+            if (pass != snaps)
+            {
+                if (output.Length > MillingInventory.ImageLimit - 2) throw new McpException(limitError);
+                output.WriteByte(5);
+                output.WriteByte((byte)pass);
+            }
+            int color = -1, writtenColor = -1;
+            bool copying = false;
+            for (int i = start, end; i < data.Length; i = end)
+            {
+                token.ThrowIfCancellationRequested();
+                end = MachineTools.NextRecord(data, i);
+                int op = data[i];
+                if (op is 8 or 9 or 10)
+                {
+                    if (pass == snaps) output.Write(data[i..end]);
+                }
+                else if (pass == snaps || op == 5) continue;
+                else
+                {
+                    if (op == 0)
+                    {
+                        int mode = BinaryPrimitives.ReadInt32LittleEndian(data[(i + 1)..]);
+                        copying = pass == (mode >= 4 ? 1 : 0);
+                        // Wire blocks can inherit RGB from the surface of their own member.
+                        if (copying && color != writtenColor)
+                        {
+                            output.Write(data.Slice(color, 13));
+                            writtenColor = color;
+                        }
+                    }
+                    if (op == 4)
+                    {
+                        color = i;
+                        if (copying) writtenColor = color;
+                    }
+                    if (copying) output.Write(data[i..end]);
+                    if (op == 1) copying = false;
+                }
+                if (output.Length > MillingInventory.ImageLimit) throw new McpException(limitError);
+            }
+        }
+        return output.ToArray();
     }
 
     private static double[] Relative(double[] frame, double[] pose)

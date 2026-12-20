@@ -1,6 +1,6 @@
 {
   "path": "{{HEAD}}/assembly.mm.json",
-  "manifestSha256": "ce821b43ce21520680463baff09890a0e4b134e2527adaad702fa48ce6f80237",
+  "manifestSha256": "4c87fd1ff81b71428a61ba5f9237155ca6a1d34a62620965ebf3c38368f87421",
   "setup": {
     "initialDeg": 45.25,
     "designDeg": 0,

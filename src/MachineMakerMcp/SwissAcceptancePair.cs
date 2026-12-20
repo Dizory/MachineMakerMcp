@@ -15,7 +15,7 @@ internal sealed record SwissAcceptancePair(string Path, string SourceSha256, ChP
     private const string ImageSet = "5d953d4b668cbfeaa4cf3982bfd95efad829f357de8de8d3e3a45309fe1ffaa5";
 
     // Full 10 OSD + 10 CH inventory of the built-in Type A control generator.
-    private const string StandaloneImageSet = "dee75f39e27dd6e75128085506b2ffc5bb931e531854850ffd6d156daa0d70a8";
+    private const string StandaloneImageSet = "07062c804d8b393c0ddb6687d7cc3b56fd7acec5ef1270b90df97af0de562a3e";
 
     internal static void AddToResponse(JsonObject response, string xmlPath, MillingInventory inventory,
         JsonElement request)
