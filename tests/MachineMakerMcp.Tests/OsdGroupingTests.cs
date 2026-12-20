@@ -31,6 +31,7 @@ public class OsdGroupingTests
         var group = OsdGrouping.Combine([empty, first, second], null, default);
         var summary = OsdExchange.Read(group.Bytes, default, out _);
         Assert.Equal(Pose, group.RelativeMatrices[2]);
+        Assert.Equal("paired", OsdSurfaceOrder.Measure(group.Bytes, 105, Identity, default).ShadeWire);
         Assert.Equal(6, summary.surfaceVertices);
         Assert.Equal(1, summary.snapCount);
         Assert.InRange(group.MaxFloat32Error, 1e-8, 2e-6);
@@ -39,6 +40,37 @@ public class OsdGroupingTests
         OsdSnapRecord.Project(8, group.Bytes.AsSpan(group.Bytes.Length - 48), null, snapValues);
         Assert.Equal(new double[] {10.6, 20.8, 30, 0.6, 0.8, 0}, snapValues);
         Assert.True(OsdExchange.Read(OsdGrouping.Combine([empty, empty], null, default).Bytes, default, out _).metadataOnly);
+    }
+
+    [Fact]
+    public void GroupKeepsWireColorsAndSnapOrderAcrossMembers()
+    {
+        byte[] Member(float red)
+        {
+            byte[] body = Triangle(Identity);
+            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(302), red);
+            byte[] snap = new byte[49];
+            snap[0] = 8;
+            BinaryPrimitives.WriteDoubleLittleEndian(snap.AsSpan(1), red);
+            BinaryPrimitives.WriteDoubleLittleEndian(snap.AsSpan(25), 1);
+            // The stroke inherits the last surface color in each member.
+            return [.. body, .. snap];
+        }
+        byte[] bytes = OsdGrouping.Combine([Member(0.1f), Member(0.9f)], null, default).Bytes;
+        var colors = new List<float>();
+        var snaps = new List<double>();
+        var passes = new List<byte>();
+        float red = 0;
+        for (int i = 234; i < bytes.Length; i = MachineTools.NextRecord(bytes, i))
+        {
+            if (bytes[i] == 5) passes.Add(bytes[i + 1]);
+            if (bytes[i] == 4) red = BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(i + 1));
+            if (bytes[i] == 0) colors.Add(red);
+            if (bytes[i] == 8) snaps.Add(BinaryPrimitives.ReadDoubleLittleEndian(bytes.AsSpan(i + 1)));
+        }
+        Assert.Equal(new byte[] { 1, 0 }, passes);
+        Assert.Equal(new float[] { 0.1f, 0.9f, 0.1f, 0.9f }, colors);
+        Assert.Equal(new double[] { 0.1f, 0.9f }, snaps);
     }
 
     [Fact]

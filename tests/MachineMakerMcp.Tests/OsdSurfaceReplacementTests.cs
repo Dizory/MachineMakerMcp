@@ -6,6 +6,49 @@ namespace MachineMakerMcp.Tests;
 public class OsdSurfaceReplacementTests
 {
     [Fact]
+    public async Task ReplacesLegacyWireFirstSurfaceAndPreservesImplicitWireColor()
+    {
+        double[] pose = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        var mesh = new OsdMesh([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]]);
+        byte[] image = OsdMeshWriter.Encode(mesh, pose, "The CAM", [1, 0, 0], default);
+        int wireMode = 301;
+        while (image[wireMode] != 5) wireMode = MachineTools.NextRecord(image, wireMode);
+        byte[] source = [..image[..299], ..image[(wireMode + 2)..], ..image[301..wireMode]];
+        var directory = Directory.CreateTempSubdirectory("osd-wire-first-");
+        string target = Path.Combine(directory.FullName, "source.osd");
+        string? published = null;
+        try
+        {
+            await File.WriteAllBytesAsync(target, source);
+            string hash = OsdTools.Hash(source);
+            using var response = JsonDocument.Parse(await OsdTools.ReplaceSurface(target, hash,
+                target, hash, "osd-local", triangleColors: [[0, 0, 1]]));
+            published = response.RootElement.GetProperty("path").GetString()!;
+            byte[] result = await File.ReadAllBytesAsync(published);
+            Assert.Equal(new byte[] { 5, 1 }, result[299..301]);
+            int mode = 0, wireCount = 0;
+            float red = 0;
+            for (int i = 301; i < result.Length; i = MachineTools.NextRecord(result, i))
+            {
+                if (result[i] == 4) red = BinaryPrimitives.ReadSingleLittleEndian(result.AsSpan(i + 1));
+                if (result[i] == 0) mode = BinaryPrimitives.ReadInt32LittleEndian(result.AsSpan(i + 1));
+                if (result[i] == 1) mode = 0;
+                if (result[i] == 3 && mode == 1)
+                {
+                    Assert.Equal(0.6f, red);
+                    wireCount++;
+                }
+            }
+            Assert.Equal(6, wireCount);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+            if (published != null) Directory.Delete(Path.GetDirectoryName(published)!, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task RigidReplacementPreservesVertexGradientWhenLocalFacetsMatch()
     {
         double[] identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -13,7 +56,7 @@ public class OsdSurfaceReplacementTests
         var mesh = new OsdMesh([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]]);
         byte[] source = OsdMeshWriter.Encode(mesh, identity, "The CAM", [1, 0, 0], default, writeWire: false);
         OsdExchange.Read(source, default, out int matrix);
-        int secondVertex = MachineTools.NextRecord(source, matrix) + 5 + 13 + 13 + 13;
+        int secondVertex = MachineTools.NextRecord(source, matrix) + 2 + 5 + 13 + 13 + 13;
         byte[] blue = new byte[13];
         blue[0] = 4;
         BinaryPrimitives.WriteSingleLittleEndian(blue.AsSpan(9), 1);
@@ -47,8 +90,8 @@ public class OsdSurfaceReplacementTests
         var original = new OsdMesh([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0, 1, 2], [0, 2, 3]]);
         byte[] source = OsdMeshWriter.Encode(original, pose, "The CAM", red, default, [red, blue]);
         int wireStart = 299;
-        while (source[wireStart] != 1) wireStart = MachineTools.NextRecord(source, wireStart);
-        wireStart++;
+        while (source[wireStart] != 5 || source[wireStart + 1] != 0) wireStart = MachineTools.NextRecord(source, wireStart);
+        wireStart += 2;
         byte[] snap = new byte[49];
         snap[0] = 8;
         BinaryPrimitives.WriteDoubleLittleEndian(snap.AsSpan(1), 0.5);
@@ -74,12 +117,13 @@ public class OsdSurfaceReplacementTests
             Assert.Equal(4, placed.Triangles.Length);
             Assert.Contains(placed.Vertices, point => point.SequenceEqual(new double[] { 9.5, 20.5, 30 }));
             int wire = MachineTools.NextRecord(data, matrix);
-            while (data[wire] != 0) wire = MachineTools.NextRecord(data, wire);
+            while (data[wire] != 0 || BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(wire + 1)) != 1)
+                wire = MachineTools.NextRecord(data, wire);
             Assert.True(source.AsSpan(wireStart).SequenceEqual(data.AsSpan(wire, source.Length - wireStart)));
-            int surface = wire + source.Length - wireStart;
+            int surface = MachineTools.NextRecord(data, matrix);
             var surfaceColors = new List<(float Red, float Blue)>();
             (float Red, float Blue) color = default;
-            for (int i = MachineTools.NextRecord(data, surface); data[i] != 1; i = MachineTools.NextRecord(data, i))
+            for (int i = surface; data[i] != 5 || data[i + 1] != 0; i = MachineTools.NextRecord(data, i))
             {
                 if (data[i] == 4)
                     color = (BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(i + 1)),
@@ -108,7 +152,7 @@ public class OsdSurfaceReplacementTests
         byte[] source = OsdMeshWriter.Encode(mesh, identity, "The CAM", [1, 0, 0], default, writeWire: false);
         OsdExchange.Read(source, default, out int matrix);
         int start = MachineTools.NextRecord(source, matrix);
-        int secondVertex = start + 5 + 13 + 13 + 13;
+        int secondVertex = start + 2 + 5 + 13 + 13 + 13;
         byte[] blue = new byte[13];
         blue[0] = 4;
         BinaryPrimitives.WriteSingleLittleEndian(blue.AsSpan(9), 1);
@@ -164,8 +208,8 @@ public class OsdSurfaceReplacementTests
         var originalMesh = new OsdMesh([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]]);
         byte[] source = OsdMeshWriter.Encode(originalMesh, pose, "The CAM", [0.25, 0.5, 0.75], default);
         int wireStart = 299;
-        while (source[wireStart] != 1) wireStart = MachineTools.NextRecord(source, wireStart);
-        wireStart++;
+        while (source[wireStart] != 5 || source[wireStart + 1] != 0) wireStart = MachineTools.NextRecord(source, wireStart);
+        wireStart += 2;
         byte[] snap = new byte[49];
         snap[0] = 8;
         BinaryPrimitives.WriteDoubleLittleEndian(snap.AsSpan(1), 0.5);
@@ -190,11 +234,12 @@ public class OsdSurfaceReplacementTests
             Assert.Equal(1, info.snapCount);
             Assert.True(OsdTools.SameSurface(edited, OsdMesh.Decode(result, true, default), default));
             int resultWire = 299;
-            while (result[resultWire] != 0) resultWire = MachineTools.NextRecord(result, resultWire);
+            while (result[resultWire] != 0 || BinaryPrimitives.ReadInt32LittleEndian(result.AsSpan(resultWire + 1)) != 1)
+                resultWire = MachineTools.NextRecord(result, resultWire);
             Assert.True(source.AsSpan(wireStart).SequenceEqual(result.AsSpan(resultWire, source.Length - wireStart)));
-            int color = resultWire + source.Length - wireStart + 5;
+            int color = 301;
             Assert.Equal(4, result[color]);
-            Assert.Equal(source.AsSpan(305, 12).ToArray(), result.AsSpan(color + 1, 12).ToArray());
+            Assert.Equal(source.AsSpan(302, 12).ToArray(), result.AsSpan(color + 1, 12).ToArray());
             Assert.Equal(3, BinaryPrimitives.ReadDoubleLittleEndian(result.AsSpan(146)));
         }
         finally

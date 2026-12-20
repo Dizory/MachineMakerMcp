@@ -197,7 +197,7 @@ internal static class SwissControlPreset
     internal static JsonObject Split(JsonObject assembly)
     {
         var split = JsonNode.Parse(Resource("type-a-split-head.json",
-            "399948765cfbdebe06af52590f09f472fcb557fc815813913f9689d7e09094d2"))!.AsObject();
+            "b244ea7f31604143ac03e4fe2f75037dfd6e91503f3e4d31f66abe1774b0a2d8"))!.AsObject();
         foreach (string key in new[] { "expectedAxes", "spindleImages", "nodeImages" })
             split[key] = assembly[key]!.DeepClone();
         return split;

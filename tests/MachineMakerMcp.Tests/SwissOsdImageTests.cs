@@ -345,7 +345,7 @@ public sealed class SwissOsdImageTests
         byte[] snapRecords = [.. first[^PointSnapSize..], .. second[^PointSnapSize..]];
         AssertGroupedImage(output, fixedImage, "AxisX1", "ok", fixedPose, 2, Digest(snapRecords));
 
-        byte[] expectedFixed = [.. first, .. second[MeshPayloadOffset..]];
+        byte[] expectedFixed = ExpectedPair(first, second);
         double[] union = [-4, -1, -3, 6, 8, 5];
         for (int i = 0; i < union.Length; i++)
             BinaryPrimitives.WriteDoubleLittleEndian(expectedFixed.AsSpan(106 + i * sizeof(double)), union[i]);
@@ -520,7 +520,7 @@ public sealed class SwissOsdImageTests
     {
         byte[] mesh = MeshWithSnap([[0,0,0], [1,0,0], [0,1,0]], SourcePose, [1,0,0], 1);
         byte[] unboxed = [.. mesh[..105], .. mesh[170..]];
-        byte[] expected = [.. unboxed, .. unboxed[234..]];
+        byte[] expected = ExpectedPair(unboxed, unboxed, 234);
         Assert.Equal(expected, SwissOsdGroup.Combine([unboxed, unboxed], default));
 
         byte[] large = [.. unboxed[..234], .. Enumerable.Repeat(unboxed[234..], 1024).SelectMany(b => b)];
@@ -541,12 +541,12 @@ public sealed class SwissOsdImageTests
     {
         byte[] mesh = MeshWithSnap([[0,0,0], [1,0,0], [0,1,0]], SourcePose, [1,0,0], 1);
         byte[] second = (byte[])mesh.Clone();
-        int color = MeshPayloadOffset + 5;
-        int normal = color + 13;
-        int lineVertex = normal + 4 * 13 + 1 + 5;
+        int color = MeshPayloadOffset + 2;
+        int normal = color + 13 + 5;
+        int lineVertex = normal + 4 * 13 + 1 + 2 + 5;
         switch (change)
         {
-            case "color": second = [.. mesh[..color], .. mesh[normal..]]; break;
+            case "color": second = [.. mesh[..color], .. mesh[(color + 13)..]]; break;
             case "normal": second = [.. mesh[..normal], .. mesh[(normal + 13)..]]; break;
             case "shade": second = [.. mesh, 5, 0]; break;
             case "odd-line": second = [.. mesh[..lineVertex], .. mesh[(lineVertex + 13)..]]; break;
@@ -614,7 +614,7 @@ public sealed class SwissOsdImageTests
                 snap[i]);
         byte[] snapRecords = [.. first[^PointSnapSize..], .. second[^PointSnapSize..]];
         AssertGroupedImage(output, fixedImage, "AxisX1", "ok", SourcePose, 2, Digest(snapRecords));
-        byte[] expected = [.. first, .. second[MeshPayloadOffset..]];
+        byte[] expected = ExpectedPair(first, second);
         Assert.Equal(expected, File.ReadAllBytes(Path.Combine(output.Directory, "AxisX1.osd")));
     }
 
@@ -681,15 +681,15 @@ public sealed class SwissOsdImageTests
 
         Assert.Equal([0d, 0d, 0d, 2d, 4d, 5d], Enumerable.Range(0, 6).Select(i =>
             BinaryPrimitives.ReadDoubleLittleEndian(result.AsSpan(106 + i * sizeof(double)))));
-        Assert.Equal(first.Length + second.Length - MeshPayloadOffset, result.Length);
-        for (int i = MeshPayloadOffset; i < expectedMesh.Length; i = MachineTools.NextRecord(expectedMesh, i))
+        byte[] expected = ExpectedPair(first, [.. expectedMesh, .. result[^PointSnapSize..]]);
+        Assert.Equal(expected.Length, result.Length);
+        for (int i = MeshPayloadOffset; i < expected.Length; i = MachineTools.NextRecord(expected, i))
         {
-            int offset = first.Length + i - MeshPayloadOffset;
-            Assert.Equal(expectedMesh[i], result[offset]);
-            if (expectedMesh[i] is not (2 or 3)) continue;
+            Assert.Equal(expected[i], result[i]);
+            if (expected[i] is not (2 or 3)) continue;
             for (int field = 1; field < 1 + 3 * sizeof(float); field += sizeof(float))
-                Assert.Equal(BinaryPrimitives.ReadSingleLittleEndian(expectedMesh.AsSpan(i + field)),
-                    BinaryPrimitives.ReadSingleLittleEndian(result.AsSpan(offset + field)));
+                Assert.Equal(BinaryPrimitives.ReadSingleLittleEndian(expected.AsSpan(i + field)),
+                    BinaryPrimitives.ReadSingleLittleEndian(result.AsSpan(i + field)));
         }
         Assert.Equal(8, result[^PointSnapSize]);
         Assert.Equal([2d, 3d, 5d, 0d, 0d, 1d], Enumerable.Range(0, 6).Select(i =>
@@ -804,11 +804,22 @@ public sealed class SwissOsdImageTests
 
         byte[] result = SwissOsdGroup.Combine([member, member], default, true, out var translations);
 
-        byte[] expected = [.. member, .. member[MeshPayloadOffset..]];
+        byte[] expected = ExpectedPair(member, member);
         Assert.Equal(expected, result);
         Assert.Collection(translations,
             firstTranslation => Assert.Equal([0d, 0d, 0d], firstTranslation),
             secondTranslation => Assert.Equal([0d, 0d, 0d], secondTranslation));
+    }
+
+    // Each fixture has one RGB, one triangle with its normal, three edges and one Snap.
+    private static byte[] ExpectedPair(byte[] a, byte[] b, int start = MeshPayloadOffset)
+    {
+        int color = start + 2;
+        int split = color + 13 + 5 + 4 * 13 + 1;
+        return [.. a[..color], .. a[color..split], .. b[color..split], 5, 0,
+            .. a[color..(color + 13)], .. a[(split + 2)..^PointSnapSize],
+            .. b[color..(color + 13)], .. b[(split + 2)..^PointSnapSize],
+            .. a[^PointSnapSize..], .. b[^PointSnapSize..]];
     }
 
     private static byte[] GroupMember(double[] pose)

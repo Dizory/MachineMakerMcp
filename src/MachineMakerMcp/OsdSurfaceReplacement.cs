@@ -110,12 +110,13 @@ public static partial class OsdTools
     {
         int start = MachineTools.NextRecord(source, matrixOffset);
         using var output = new MemoryStream();
-        output.Write(source.AsSpan(0, start));
+        using var retained = new MemoryStream();
         var bounds = new OsdExchange.SurfaceBounds(Identity);
         int mode = 0;
         int colorOffset = -1;
         int firstSurfaceColor = -1;
         bool mixed = false;
+        bool usesDefaultWireColor = false;
         for (int i = start; i < source.Length;)
         {
             token.ThrowIfCancellationRequested();
@@ -131,9 +132,13 @@ public static partial class OsdTools
                     mixed = true;
             }
             // Drop old facet normals along with their vertices. Preserve color state for later wire records.
-            if (mode < 4 || op is not (0 or 1 or 2 or 3))
-                output.Write(source.AsSpan(i, end - i));
-            if (op == 3 && mode is >= 1 and <= 3) AddBounds(source.AsSpan(i + 1), bounds);
+            if (op != 5 && (mode < 4 || op is not (0 or 1 or 2 or 3)))
+                retained.Write(source.AsSpan(i, end - i));
+            if (op == 3 && mode is >= 1 and <= 3)
+            {
+                usesDefaultWireColor |= colorOffset < 0;
+                AddBounds(source.AsSpan(i + 1), bounds);
+            }
             if (op == 1) mode = 0;
             i = end;
         }
@@ -172,13 +177,23 @@ public static partial class OsdTools
         // The replacement contains only a surface. Bounds also include the original wire.
         int surface = MachineTools.NextRecord(encoded, replacementMatrix);
         int next = surface;
-        while (encoded[next] != 1)
+        while (next < encoded.Length)
         {
             token.ThrowIfCancellationRequested();
             if (encoded[next] == 3) AddBounds(encoded.AsSpan(next + 1), bounds);
             next = MachineTools.NextRecord(encoded, next);
         }
-        output.Write(encoded.AsSpan(surface, next + 1 - surface));
+        output.Write(source.AsSpan(0, start));
+        output.Write(encoded.AsSpan(surface));
+        if (usesDefaultWireColor)
+        {
+            Span<byte> defaultColor = stackalloc byte[13];
+            defaultColor[0] = 4;
+            for (int i = 0; i < 3; i++)
+                BinaryPrimitives.WriteSingleLittleEndian(defaultColor[(1 + i * 4)..], (float)Gray[i]);
+            output.Write(defaultColor);
+        }
+        retained.WriteTo(output);
         if (output.Length > FileLimit) throw new McpException("OSD_REPLACEMENT_LIMIT");
         byte[] result = output.ToArray();
         if (matrixOffset != 105)

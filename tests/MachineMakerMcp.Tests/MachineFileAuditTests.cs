@@ -151,6 +151,43 @@ public sealed class MachineFileAuditTests : IDisposable
         Assert.Equal("OSD_LINKS_BYTE_LIMIT", error.Message);
     }
 
+    [Theory]
+    [InlineData("", "", "missing")]
+    [InlineData("0501", "0500", "paired")]
+    [InlineData("0500", "0501", "nonstandard")]
+    [InlineData("0501", "", "nonstandard")]
+    [InlineData("05010500", "", "nonstandard")]
+    [InlineData("0501", "050005010500", "nonstandard")]
+    [InlineData("0502", "0500", "nonstandard")]
+    public async Task ReportsDrawPassesIndependentlyOfFileCompleteness(string before, string after, string expected)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (image, _) = WritePair();
+        // Keep only the fixture header, Box and Matrix. The payload is a single triangle.
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        writer.Write(image, 0, 299);
+        writer.Write(Convert.FromHexString(before));
+        writer.Write((byte)0);
+        writer.Write(4);
+        for (int i = 0; i < 3; i++)
+        {
+            writer.Write((byte)3);
+            writer.Write(i == 1 ? 1f : 0f);
+            writer.Write(i == 2 ? 1f : 0f);
+            writer.Write(0f);
+        }
+        writer.Write((byte)1);
+        writer.Write(Convert.FromHexString(after));
+        File.WriteAllBytes(Path.Combine(folder.FullName, "Images", "body.osd"), buffer.ToArray());
+        var report = await Audit(Pair, "AxisX1");
+        Assert.True(report.GetProperty("complete").GetBoolean());
+        var links = report.GetProperty("links");
+        Assert.Equal(expected, links[0].GetProperty("osd").GetProperty("shadeWire").GetString());
+        Assert.Equal(expected, links[1].GetProperty("osd").GetProperty("shadeWire").GetString());
+        Assert.Equal(JsonValueKind.Null, links[2].GetProperty("osd").GetProperty("shadeWire").ValueKind);
+    }
+
     private async Task<JsonElement> Audit(string xml, params string[] bodies)
     {
         string path = Path.Combine(folder.FullName, "machine.xml");

@@ -5,7 +5,7 @@ namespace MachineMakerMcp;
 
 internal static class OsdSurfaceOrder
 {
-    internal sealed record Result(int TriangleCount, int? DegenerateCount, string? OrderedSha256);
+    internal sealed record Result(int TriangleCount, int? DegenerateCount, string? OrderedSha256, string? ShadeWire = null);
 
     private const int PointSize = 3 * sizeof(float);
     private const int TriangleSize = 3 * PointSize;
@@ -17,6 +17,10 @@ internal static class OsdSurfaceOrder
         Span<byte> buffer = stackalloc byte[128 * TriangleSize];
         int mode = 0, count = 0, triangleCount = 0, degenerateCount = 0, buffered = 0;
         bool representable = true;
+        // Report the observed two-pass profile separately from triangle validity.
+        // Legacy imports may omit markers or concatenate several draw streams.
+        int passes = 0;
+        bool profile = true;
         Point first = default, penultimate = default, previous = default;
         for (int offset = MachineTools.NextRecord(data, matrixOffset); offset < data.Length;)
         {
@@ -24,8 +28,13 @@ internal static class OsdSurfaceOrder
             int end = MachineTools.NextRecord(data, offset);
             switch (data[offset])
             {
+                case 5:
+                    profile &= mode == 0 && passes < 2 && data[offset + 1] == 1 - passes;
+                    passes++;
+                    break;
                 case 0:
                     mode = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(offset + 1));
+                    profile &= passes == (mode >= 4 ? 1 : 2);
                     count = 0;
                     break;
                 case 1:
@@ -68,10 +77,11 @@ internal static class OsdSurfaceOrder
         }
 
         token.ThrowIfCancellationRequested();
-        if (!representable) return new Result(triangleCount, null, null);
+        string shadeWire = passes == 0 ? "missing" : passes == 2 && profile ? "paired" : "nonstandard";
+        if (!representable) return new Result(triangleCount, null, null, shadeWire);
         if (triangleCount == 0) return new Result(0, 0, null);
         hash.AppendData(buffer[..buffered]);
-        return new Result(triangleCount, degenerateCount, Convert.ToHexStringLower(hash.GetHashAndReset()));
+        return new Result(triangleCount, degenerateCount, Convert.ToHexStringLower(hash.GetHashAndReset()), shadeWire);
     }
 
     private static Point ReadPoint(ReadOnlySpan<byte> payload, double[] matrix)

@@ -4,7 +4,7 @@ using ModelContextProtocol;
 namespace MachineMakerMcp;
 
 // Inputs are snapshots already validated by ReadPackage. Keep a single local coordinate
-// system and copy complete command streams so lines retain their color and Snap order.
+// system while transforming members. Merge their draw passes after placement.
 internal static class SwissOsdGroup
 {
     private const int Header = 105, Box = 65, Matrix = 129;
@@ -91,7 +91,7 @@ internal static class SwissOsdGroup
             PlaceBody(target, boxed ? bounds : [], axes, delta, ref blocks, ref surfaceVertices, token);
             start += target.Length;
         }
-        return output;
+        return OsdGrouping.MergePasses(output, body, token, "SWISS_OSD_GROUP_SIZE");
     }
 
     private static bool HasFreeOrientation(byte[] member)
@@ -226,6 +226,8 @@ internal static class SwissOsdGroup
     {
         int mode = 0, vertices = 0;
         bool surface = false, color = false, normal = false;
+        bool explicitShadeWire = data.Length >= 2 && data[0] == 5 && data[1] == 1;
+        bool wire = false;
         bool shift = delta[0] != 0 || delta[1] != 0 || delta[2] != 0;
         bool rotate = axes[0] != new Component(0, 1) || axes[1] != new Component(1, 1) ||
             axes[2] != new Component(2, 1);
@@ -238,9 +240,14 @@ internal static class SwissOsdGroup
                 case 0 when mode == 0:
                     mode = BinaryPrimitives.ReadInt32LittleEndian(payload);
                     if (mode is not (1 or 4) || mode == 1 && !surface) throw Profile();
+                    if (explicitShadeWire && (mode == 1) != wire) throw Profile();
                     if (++blocks > 250_000) throw new McpException("SWISS_OSD_GROUP_SIZE");
                     // Mesh-writer lines inherit color from this member's preceding triangles.
-                    if (mode == 4) color = normal = false;
+                    if (mode == 4)
+                    {
+                        normal = false;
+                        if (!explicitShadeWire) color = false;
+                    }
                     vertices = 0;
                     break;
                 case 1 when mode != 0:
@@ -262,7 +269,14 @@ internal static class SwissOsdGroup
                         TransformVector(payload, axes, single: true, delta, bounds);
                     vertices++;
                     break;
-                case 4 when mode != 0:
+                case 5 when explicitShadeWire && mode == 0 && payload[0] == 1 && (i == 0 || wire):
+                    wire = false;
+                    color = false;
+                    break;
+                case 5 when explicitShadeWire && mode == 0 && surface && !wire && payload[0] == 0:
+                    wire = true;
+                    break;
+                case 4 when mode != 0 || explicitShadeWire:
                     color = true;
                     break;
                 case 8 or 9 or 10 when mode == 0:
@@ -276,7 +290,7 @@ internal static class SwissOsdGroup
                     throw Profile();
             }
         }
-        if (!surface || mode != 0) throw Profile();
+        if (!surface || mode != 0 || explicitShadeWire && !wire) throw Profile();
     }
 
     private static McpException Profile() => new("SWISS_OSD_GROUP_PROFILE");
